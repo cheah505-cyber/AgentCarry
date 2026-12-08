@@ -1,0 +1,419 @@
+import { execFileSync, spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { lstatSync, readlinkSync } from "node:fs";
+import { join } from "node:path";
+
+import { buildSanitizedGitEnv } from "../scope/git-scope.js";
+import { getManifestRelativePath } from "../scope/manifest.js";
+import {
+  UnsafeFileError,
+  readSmallRegularBytesUnderRoot,
+} from "../scope/path-safety.js";
+import {
+  VerificationGateError,
+  findUnexpectedDirtyProtectedPaths,
+  normalizePosixRelPath,
+  validateAcceptanceCommand,
+  type VerificationEvidence,
+} from "./policy.js";
+
+const GIT_SNAPSHOT_TIMEOUT_MS = 10_000;
+const DEFAULT_VERIFY_TIMEOUT_MS = 120_000;
+const MAX_VERIFY_OUTPUT_BYTES = 4 * 1024 * 1024;
+const MAX_OUTPUT_SNIPPET_CHARS = 1024;
+const MAX_CONFIG_HASH_BYTES = 1024 * 1024;
+const MAX_SINGLE_FINGERPRINT_FILE_BYTES = 4 * 1024 * 1024;
+const MAX_TOTAL_FINGERPRINT_BYTES = 32 * 1024 * 1024;
+
+export interface DirtyFileFingerprint {
+  readonly path: string;
+  readonly status: string;
+  readonly kind: "file" | "symlink" | "dir" | "deleted";
+  readonly digest: string;
+}
+
+export interface WorktreeContentSnapshot {
+  readonly gitHeadSha: string;
+  readonly gitRef: string;
+  readonly dirtyPaths: readonly string[];
+  readonly dirtyEntries: readonly DirtyFileFingerprint[];
+  readonly stagedDiffSha256: string;
+  readonly worktreeDiffSha256: string;
+  readonly manifestDigest: string;
+  readonly packageJsonDigest: string;
+  readonly nodeModulesLockDigest: string;
+  readonly contentTreeDigest: string;
+}
+
+function sha256Buffer(bytes: Buffer): string {
+  return createHash("sha256").update(bytes).digest("hex");
+}
+
+function sha256Text(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+function runGitBuffer(worktreePath: string, args: readonly string[]): Buffer {
+  return execFileSync("git", ["-c", "core.fsmonitor=false", ...args], {
+    cwd: worktreePath,
+    env: buildSanitizedGitEnv(),
+    timeout: GIT_SNAPSHOT_TIMEOUT_MS,
+    maxBuffer: 16 * 1024 * 1024,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
+function tryRunGitUtf8(worktreePath: string, args: readonly string[]): string | null {
+  try {
+    return runGitBuffer(worktreePath, args).toString("utf8").replace(/\r?\n$/, "");
+  } catch {
+    return null;
+  }
+}
+
+function readOptionalConfigDigest(worktreePath: string, relativePath: string): string {
+  try {
+    const read = readSmallRegularBytesUnderRoot(
+      worktreePath,
+      relativePath,
+      MAX_CONFIG_HASH_BYTES,
+      { allowEmpty: true },
+    );
+    return read.contentSha256;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return "ABSENT";
+    }
+    throw error;
+  }
+}
+
+/**
+ * Detects tracked files hidden from `git status` via `git update-index --assume-unchanged`
+ * (lowercase tag in `git ls-files -v`) or `--skip-worktree` (`S` tag) and fails closed.
+ */
+function assertNoHiddenGitIndexFlags(worktreePath: string): void {
+  const raw = runGitBuffer(worktreePath, ["ls-files", "-v", "-z"]);
+  if (raw.length === 0) {
+    return;
+  }
+  const flagged: string[] = [];
+  for (const token of raw.toString("utf8").split("\0")) {
+    if (token.length < 3 || token[1] !== " ") {
+      continue;
+    }
+    const tag = token[0]!;
+    // Uppercase H/M/R/C/K are normal; lowercase letters denote assume-unchanged, 'S' denotes skip-worktree.
+    if (tag === "S" || (tag >= "a" && tag <= "z")) {
+      flagged.push(`${tag}:${token.slice(2)}`);
+    }
+  }
+  if (flagged.length > 0) {
+    throw new VerificationGateError(
+      "GIT_INDEX_FLAGGED_PATHS",
+      `Refusing snapshot: Git index has assume-unchanged or skip-worktree flagged path(s): ${flagged.slice(0, 5).join(", ")}`,
+      { flaggedPaths: flagged },
+    );
+  }
+}
+
+function parsePorcelainZ(raw: Buffer): Array<{ readonly status: string; readonly path: string }> {
+  if (raw.length === 0) {
+    return [];
+  }
+  const tokens = raw.toString("utf8").split("\0");
+  const results: Array<{ readonly status: string; readonly path: string }> = [];
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const entry = tokens[i];
+    if (!entry || entry.length < 4) {
+      continue;
+    }
+    const status = entry.slice(0, 2);
+    const primaryPath = normalizePosixRelPath(entry.slice(3));
+    if (primaryPath.length > 0) {
+      results.push({ status, path: primaryPath });
+    }
+    // Renames/copies in `git status --porcelain=v1 -z` emit the original path as the next token.
+    if (status[0] === "R" || status[0] === "C" || status[1] === "R" || status[1] === "C") {
+      const origToken = tokens[i + 1];
+      i += 1;
+      if (origToken) {
+        const origPath = normalizePosixRelPath(origToken);
+        if (origPath.length > 0 && origPath !== primaryPath) {
+          results.push({ status: `${status}:orig`, path: origPath });
+        }
+      }
+    }
+  }
+
+  return results;
+}
+
+function fingerprintWorktreePath(
+  worktreePath: string,
+  relPath: string,
+  status: string,
+  budget: { remainingBytes: number },
+): DirtyFileFingerprint {
+  const absPath = join(worktreePath, relPath);
+  let stat;
+  try {
+    stat = lstatSync(absPath);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return { path: relPath, status, kind: "deleted", digest: "DELETED" };
+    }
+    throw error;
+  }
+
+  if (stat.isSymbolicLink()) {
+    const target = readlinkSync(absPath, "utf8");
+    return { path: relPath, status, kind: "symlink", digest: sha256Text(target) };
+  }
+  if (stat.isDirectory()) {
+    return { path: relPath, status, kind: "dir", digest: "DIR" };
+  }
+  if (stat.isFile()) {
+    const maxForThisFile = Math.min(MAX_SINGLE_FINGERPRINT_FILE_BYTES, budget.remainingBytes);
+    if (maxForThisFile <= 0) {
+      throw new UnsafeFileError(
+        "FILE_TOO_LARGE",
+        `Cumulative dirty file size exceeds ${MAX_TOTAL_FINGERPRINT_BYTES} bytes at "${relPath}"`,
+      );
+    }
+    // Uses kernel-pinned O_NOFOLLOW | O_NONBLOCK bounded reads to prevent FIFO hangs & OOM.
+    const read = readSmallRegularBytesUnderRoot(worktreePath, relPath, maxForThisFile, {
+      allowEmpty: true,
+    });
+    budget.remainingBytes -= read.size;
+    return { path: relPath, status, kind: "file", digest: read.contentSha256 };
+  }
+  // Fail closed on FIFOs, sockets, or device nodes sitting in dirty paths.
+  throw new UnsafeFileError(
+    "INVALID_FILE_TYPE",
+    `Unsupported non-regular file in worktree snapshot: "${relPath}"`,
+  );
+}
+
+/**
+ * Computes a deterministic fingerprint of the live Git HEAD, ref, staged/unstaged diffs,
+ * and every non-ignored dirty/untracked file in `worktreePath` so any post-verify
+ * edit deterministically invalidates stale evidence. Fails closed if Git index flags
+ * (`assume-unchanged` / `skip-worktree`) hide tracked edits.
+ */
+export function computeWorktreeContentSnapshot(
+  worktreePath: string,
+  gitRef: string,
+): WorktreeContentSnapshot {
+  assertNoHiddenGitIndexFlags(worktreePath);
+
+  const gitHeadSha = tryRunGitUtf8(worktreePath, ["rev-parse", "--verify", "HEAD"]) ?? "UNBORN";
+  const porcelainRaw = runGitBuffer(worktreePath, [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    "--untracked-files=all",
+  ]);
+  const parsed = parsePorcelainZ(porcelainRaw);
+  const budget = { remainingBytes: MAX_TOTAL_FINGERPRINT_BYTES };
+
+  const dirtyEntries = parsed
+    .map((item) => fingerprintWorktreePath(worktreePath, item.path, item.status, budget))
+    .sort((a, b) => {
+      const pathCmp = a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+      if (pathCmp !== 0) {
+        return pathCmp;
+      }
+      return a.status < b.status ? -1 : a.status > b.status ? 1 : 0;
+    });
+
+  const dirtyPaths = [...new Set(dirtyEntries.map((entry) => entry.path))].sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+
+  const stagedDiffSha256 = sha256Buffer(
+    runGitBuffer(worktreePath, ["diff", "--no-ext-diff", "--no-color", "--binary", "--staged"]),
+  );
+  const worktreeDiffSha256 = sha256Buffer(
+    runGitBuffer(worktreePath, ["diff", "--no-ext-diff", "--no-color", "--binary"]),
+  );
+  const manifestDigest = readOptionalConfigDigest(worktreePath, getManifestRelativePath());
+  const packageJsonDigest = readOptionalConfigDigest(worktreePath, "package.json");
+  const nodeModulesLockDigest = readOptionalConfigDigest(
+    worktreePath,
+    "node_modules/.package-lock.json",
+  );
+
+  const contentTreeDigest = sha256Text(
+    JSON.stringify({
+      gitHeadSha,
+      gitRef,
+      stagedDiffSha256,
+      worktreeDiffSha256,
+      manifestDigest,
+      packageJsonDigest,
+      nodeModulesLockDigest,
+      dirtyEntries,
+    }),
+  );
+
+  return {
+    gitHeadSha,
+    gitRef,
+    dirtyPaths,
+    dirtyEntries,
+    stagedDiffSha256,
+    worktreeDiffSha256,
+    manifestDigest,
+    packageJsonDigest,
+    nodeModulesLockDigest,
+    contentTreeDigest,
+  };
+}
+
+export function computeCommandVersionDigest(args: {
+  readonly acceptanceCommand: string;
+  readonly manifestDigest: string;
+  readonly packageJsonDigest: string;
+  readonly nodeModulesLockDigest?: string;
+  readonly allowDirtyProtectedPaths: readonly string[];
+}): string {
+  const normalizedAllowed = [
+    ...new Set(args.allowDirtyProtectedPaths.map(normalizePosixRelPath).filter(Boolean)),
+  ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  return sha256Text(
+    JSON.stringify({
+      acceptanceCommand: args.acceptanceCommand,
+      manifestDigest: args.manifestDigest,
+      packageJsonDigest: args.packageJsonDigest,
+      nodeModulesLockDigest: args.nodeModulesLockDigest ?? "ABSENT",
+      allowDirtyProtectedPaths: normalizedAllowed,
+    }),
+  );
+}
+
+function buildOutputSnippet(stdout: string, stderr: string): string {
+  const combined = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n---\n");
+  if (combined.length <= MAX_OUTPUT_SNIPPET_CHARS) {
+    return combined;
+  }
+  return `${combined.slice(0, MAX_OUTPUT_SNIPPET_CHARS)}\n...(truncated)`;
+}
+
+export interface ExecuteAcceptanceVerificationInput {
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly taskId: string;
+  readonly worktreePath: string;
+  readonly gitRef: string;
+  readonly acceptanceCommand: string;
+  readonly allowDirtyProtectedPaths?: readonly string[];
+  readonly timeoutMs?: number;
+}
+
+export interface ExecuteAcceptanceVerificationResult {
+  readonly evidence: VerificationEvidence;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+/**
+ * Runs a task's trusted acceptance command in `worktreePath` after checking for
+ * unexpected dirty test/config files, then requires the pre-run and post-run content
+ * tree digests to match identically so untested post-execution mutations never pass.
+ */
+export function executeAcceptanceVerification(
+  input: ExecuteAcceptanceVerificationInput,
+): ExecuteAcceptanceVerificationResult {
+  const acceptanceCommand = validateAcceptanceCommand(input.acceptanceCommand);
+  const normalizedAllowed = [
+    ...new Set((input.allowDirtyProtectedPaths ?? []).map(normalizePosixRelPath).filter(Boolean)),
+  ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  const preSnapshot = computeWorktreeContentSnapshot(input.worktreePath, input.gitRef);
+  const unexpectedPre = findUnexpectedDirtyProtectedPaths(
+    preSnapshot.dirtyPaths,
+    normalizedAllowed,
+  );
+  if (unexpectedPre.length > 0) {
+    throw new VerificationGateError(
+      "PROTECTED_PATH_DIRTY",
+      `Refusing to run verification: unexpected dirty test/config path(s): ${unexpectedPre.join(", ")}`,
+      { unexpectedDirtyProtectedPaths: unexpectedPre },
+    );
+  }
+
+  const shell = process.platform === "win32" ? "cmd.exe" : "/bin/sh";
+  const shellArgs =
+    process.platform === "win32" ? ["/d", "/s", "/c", acceptanceCommand] : ["-c", acceptanceCommand];
+
+  const startMs = Date.now();
+  const child = spawnSync(shell, shellArgs, {
+    cwd: input.worktreePath,
+    env: buildSanitizedGitEnv(),
+    encoding: "utf8",
+    timeout: input.timeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS,
+    killSignal: "SIGKILL",
+    maxBuffer: MAX_VERIFY_OUTPUT_BYTES,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  const durationMs = Math.max(0, Date.now() - startMs);
+
+  const stdout = typeof child.stdout === "string" ? child.stdout : "";
+  const stderr = typeof child.stderr === "string" ? child.stderr : "";
+  const signal = child.signal ?? null;
+  const exitCode = typeof child.status === "number" ? child.status : -1;
+
+  const postSnapshot = computeWorktreeContentSnapshot(input.worktreePath, input.gitRef);
+  const unexpectedPost = findUnexpectedDirtyProtectedPaths(
+    postSnapshot.dirtyPaths,
+    normalizedAllowed,
+  );
+  const mutatedDuringVerify =
+    preSnapshot.contentTreeDigest !== postSnapshot.contentTreeDigest ||
+    preSnapshot.gitHeadSha !== postSnapshot.gitHeadSha;
+
+  const commandVersionDigest = computeCommandVersionDigest({
+    acceptanceCommand,
+    manifestDigest: preSnapshot.manifestDigest,
+    packageJsonDigest: preSnapshot.packageJsonDigest,
+    nodeModulesLockDigest: preSnapshot.nodeModulesLockDigest,
+    allowDirtyProtectedPaths: normalizedAllowed,
+  });
+
+  // Fail closed: any content mutation during verify invalidates the run (B1 / Codex Blocker 2).
+  const passed =
+    exitCode === 0 &&
+    signal === null &&
+    child.error === undefined &&
+    unexpectedPost.length === 0 &&
+    !mutatedDuringVerify;
+  const verifiedAt = new Date().toISOString();
+
+  const evidence: VerificationEvidence = {
+    schemaVersion: 1,
+    taskId: input.taskId,
+    projectId: input.projectId,
+    scopeId: input.scopeId,
+    acceptanceCommand,
+    commandVersionDigest,
+    gitHeadSha: preSnapshot.gitHeadSha,
+    gitRef: preSnapshot.gitRef,
+    contentTreeDigest: preSnapshot.contentTreeDigest,
+    allowDirtyProtectedPaths: normalizedAllowed,
+    unexpectedDirtyProtectedPaths: unexpectedPost,
+    mutatedDuringVerify,
+    passed,
+    exitCode,
+    signal,
+    durationMs,
+    stdoutSha256: sha256Text(stdout),
+    stderrSha256: sha256Text(stderr),
+    outputSnippet: buildOutputSnippet(stdout, stderr),
+    verifiedAt,
+  };
+
+  return { evidence, stdout, stderr };
+}

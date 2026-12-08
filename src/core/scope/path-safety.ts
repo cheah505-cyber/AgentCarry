@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -10,6 +10,7 @@ import {
   openSync,
   readSync,
   realpathSync,
+  renameSync,
   unlinkSync,
   writeFileSync,
   writeSync,
@@ -252,12 +253,20 @@ function openPinnedDirectoryOnLinux(
   }
 }
 
-function readBoundedFromFd(
+export interface RegularFileReadResult {
+  readonly bytes: Buffer;
+  readonly contentSha256: string;
+  readonly dev: number;
+  readonly ino: number;
+  readonly size: number;
+}
+
+function readBoundedBytesFromFd(
   fd: number,
   filePath: string,
   maxBytes: number,
   options: { readonly allowEmpty?: boolean } = {},
-): string {
+): RegularFileReadResult {
   const stat = fstatSync(fd);
   if (!stat.isFile()) {
     throw new UnsafeFileError("INVALID_FILE_TYPE", `Expected a regular file at "${filePath}"`);
@@ -292,7 +301,24 @@ function readBoundedFromFd(
     throw new UnsafeFileError("EMPTY_FILE", `File is empty: "${filePath}"`);
   }
 
-  return buffer.subarray(0, offset).toString("utf8");
+  const bytes = Buffer.from(buffer.subarray(0, offset));
+  const contentSha256 = createHash("sha256").update(bytes).digest("hex");
+  return {
+    bytes,
+    contentSha256,
+    dev: Number(stat.dev),
+    ino: Number(stat.ino),
+    size: offset,
+  };
+}
+
+function readBoundedFromFd(
+  fd: number,
+  filePath: string,
+  maxBytes: number,
+  options: { readonly allowEmpty?: boolean } = {},
+): string {
+  return readBoundedBytesFromFd(fd, filePath, maxBytes, options).bytes.toString("utf8");
 }
 
 /**
@@ -317,7 +343,11 @@ export function readSmallRegularFileNoFollow(
  * without re-canonicalizing the root. On Linux, pins every directory segment via
  * `/proc/self/fd/<fd>` (blocking root replacement, ancestor swap, symlink swap, and FIFO hangs).
  */
-export function readSmallRegularFileUnderRoot(
+/**
+ * Safely reads raw bytes plus inode metadata of a bounded regular file under an
+ * already-authorized canonical root (blocks symlinks, root swaps, and FIFO hangs).
+ */
+export function readSmallRegularBytesUnderRoot(
   authorizedRootPath: string,
   relativeTarget: string,
   maxBytes: number,
@@ -326,7 +356,7 @@ export function readSmallRegularFileUnderRoot(
     /** Optional hook used strictly by white-box TOCTOU tests between pre-check and open. */
     readonly onBeforeOpenForTest?: () => void;
   } = {},
-): string {
+): RegularFileReadResult {
   if (!isAbsolute(authorizedRootPath)) {
     throw new PathEscapeError(`Authorized root must be absolute: "${authorizedRootPath}"`);
   }
@@ -353,7 +383,7 @@ export function readSmallRegularFileUnderRoot(
             `Opened descriptor resolved to "${openedCanonicalPath}", escaping "${expectedPath}"`,
           );
         }
-        return readBoundedFromFd(fd, expectedPath, maxBytes, options);
+        return readBoundedBytesFromFd(fd, expectedPath, maxBytes, options);
       } finally {
         closeSync(fd);
       }
@@ -374,10 +404,28 @@ export function readSmallRegularFileUnderRoot(
         `Path "${expectedPath}" changed inode during open (possible ancestor swap)`,
       );
     }
-    return readBoundedFromFd(fd, expectedPath, maxBytes, options);
+    return readBoundedBytesFromFd(fd, expectedPath, maxBytes, options);
   } finally {
     closeSync(fd);
   }
+}
+
+export function readSmallRegularFileUnderRoot(
+  authorizedRootPath: string,
+  relativeTarget: string,
+  maxBytes: number,
+  options: {
+    readonly allowEmpty?: boolean;
+    /** Optional hook used strictly by white-box TOCTOU tests between pre-check and open. */
+    readonly onBeforeOpenForTest?: () => void;
+  } = {},
+): string {
+  return readSmallRegularBytesUnderRoot(
+    authorizedRootPath,
+    relativeTarget,
+    maxBytes,
+    options,
+  ).bytes.toString("utf8");
 }
 
 /**
@@ -475,6 +523,130 @@ export function publishFileExclusiveUnderRoot(args: {
     } catch {
       // Ignore temp cleanup errors.
     }
+  }
+  return targetPath;
+}
+
+/**
+ * Atomically replaces an existing verified regular file under `authorizedRootPath`
+ * only if its current `(dev, ino)` AND raw content SHA-256 still match the verified
+ * snapshot (blocking both inode swaps and same-inode in-place editor saves).
+ */
+export function replaceExistingFileUnderRoot(args: {
+  readonly authorizedRootPath: string;
+  readonly relativeTarget: string;
+  readonly content: string;
+  readonly expectedDev: number;
+  readonly expectedIno: number;
+  readonly expectedContentSha256?: string;
+  readonly maxCheckBytes?: number;
+  readonly fileMode?: number;
+  readonly onBeforeReplaceForTest?: () => void;
+}): string {
+  if (!isAbsolute(args.authorizedRootPath)) {
+    throw new PathEscapeError(`Authorized root must be absolute: "${args.authorizedRootPath}"`);
+  }
+  const segments = splitSafeRelativeTarget(args.relativeTarget);
+  const dirSegments = segments.slice(0, -1);
+  const fileName = segments[segments.length - 1]!;
+  const expectedPath = join(args.authorizedRootPath, ...segments);
+  const tmpName = `.${fileName}.${process.pid}.${randomUUID()}.tmp`;
+  const fileMode = args.fileMode ?? 0o644;
+  const maxCheckBytes = args.maxCheckBytes ?? 1024 * 1024;
+
+  const assertTargetUnchangedAtPath = (targetPathToCheck: string): void => {
+    const fd = openNonBlockingNoFollow(targetPathToCheck);
+    try {
+      const latest = readBoundedBytesFromFd(fd, expectedPath, maxCheckBytes, { allowEmpty: true });
+      if (latest.dev !== args.expectedDev || latest.ino !== args.expectedIno) {
+        throw new UnsafeFileError(
+          "TARGET_MODIFIED_CONCURRENTLY",
+          `Target file "${expectedPath}" changed inode concurrently before replace`,
+        );
+      }
+      if (
+        args.expectedContentSha256 !== undefined &&
+        latest.contentSha256 !== args.expectedContentSha256
+      ) {
+        throw new UnsafeFileError(
+          "TARGET_MODIFIED_CONCURRENTLY",
+          `Target file "${expectedPath}" was modified in place concurrently before replace`,
+        );
+      }
+    } finally {
+      closeSync(fd);
+    }
+  };
+
+  if (args.onBeforeReplaceForTest) {
+    args.onBeforeReplaceForTest();
+  }
+
+  if (supportsProcSelfFd()) {
+    const { dirFd } = openPinnedDirectoryOnLinux(args.authorizedRootPath, dirSegments);
+    const tmpViaFd = `/proc/self/fd/${dirFd}/${tmpName}`;
+    const targetViaFd = `/proc/self/fd/${dirFd}/${fileName}`;
+
+    try {
+      assertTargetUnchangedAtPath(targetViaFd);
+
+      const writeFlags =
+        constants.O_CREAT |
+        constants.O_EXCL |
+        constants.O_WRONLY |
+        (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0);
+
+      const tmpFd = openSync(tmpViaFd, writeFlags, fileMode);
+      try {
+        const tmpActual = realpathSync.native(`/proc/self/fd/${tmpFd}`);
+        if (!isPathInsideRoot(tmpActual, args.authorizedRootPath)) {
+          throw new PathEscapeError(
+            `Temporary replace file "${tmpActual}" escaped "${args.authorizedRootPath}"`,
+          );
+        }
+        const bytes = Buffer.from(args.content, "utf8");
+        let offset = 0;
+        while (offset < bytes.length) {
+          offset += writeSync(tmpFd, bytes, offset, bytes.length - offset);
+        }
+      } finally {
+        closeSync(tmpFd);
+      }
+
+      try {
+        assertTargetUnchangedAtPath(targetViaFd);
+        renameSync(tmpViaFd, targetViaFd);
+      } catch (error) {
+        try {
+          unlinkSync(tmpViaFd);
+        } catch {
+          // Ignore temp cleanup errors.
+        }
+        throw error;
+      }
+
+      return expectedPath;
+    } finally {
+      closeSync(dirFd);
+    }
+  }
+
+  // Portable fallback for non-Linux platforms without `/proc/self/fd`.
+  const targetPath = assertNoSymlinkSegments(args.authorizedRootPath, args.relativeTarget);
+  assertTargetUnchangedAtPath(targetPath);
+  const dirPath = dirname(targetPath);
+  const tmpPath = join(dirPath, tmpName);
+  writeFileSync(tmpPath, args.content, { encoding: "utf8", mode: fileMode, flag: "wx" });
+  try {
+    assertTargetUnchangedAtPath(targetPath);
+    renameSync(tmpPath, targetPath);
+  } catch (error) {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // Ignore temp cleanup errors.
+    }
+    throw error;
   }
   return targetPath;
 }

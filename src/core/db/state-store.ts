@@ -1,6 +1,13 @@
 import { createHash, randomUUID } from "node:crypto";
 
 import type { DbAdapter } from "../index.js";
+import {
+  VerificationGateError,
+  validateAcceptanceCommand,
+  validateEntityId,
+  validateVerificationTimestamp,
+  type VerificationEvidence,
+} from "../verify/policy.js";
 import { SCHEMA_VERSION } from "./migrations.js";
 
 export type ActorType = "human" | "agent" | "system_hook" | "cli_unverified";
@@ -63,6 +70,7 @@ export interface TaskRecord {
   readonly verificationEvidenceJson: string | null;
   readonly resumeTrigger: string | null;
   readonly discoveredFromTaskId: string | null;
+  readonly adrRef: string | null;
   readonly revision: number;
   readonly schemaVersion: number;
   readonly contentHash: string;
@@ -283,6 +291,7 @@ function mapTaskRow(row: Record<string, unknown>): TaskRecord {
     resumeTrigger: row.resume_trigger === null ? null : String(row.resume_trigger),
     discoveredFromTaskId:
       row.discovered_from_task_id === null ? null : String(row.discovered_from_task_id),
+    adrRef: row.adr_ref === null || row.adr_ref === undefined ? null : String(row.adr_ref),
     revision: Number(row.revision),
     schemaVersion: Number(row.schema_version),
     contentHash: String(row.content_hash),
@@ -370,6 +379,31 @@ export interface CreateTaskInput {
   readonly priority?: TaskPriority;
   readonly acceptanceCommand?: string;
   readonly discoveredFromTaskId?: string;
+  readonly adrRef?: string;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface RecordTaskVerificationInput {
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly taskId: string;
+  readonly expectedRevision: number;
+  readonly evidence: VerificationEvidence;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface CompleteTaskInput {
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly taskId: string;
+  readonly expectedRevision: number;
+  readonly currentGitHeadSha: string;
+  readonly currentGitRef: string;
+  readonly currentContentTreeDigest: string;
+  readonly currentCommandVersionDigest: string;
+  readonly unexpectedDirtyProtectedPaths: readonly string[];
   readonly actor: ActorContext;
   readonly idempotencyKey?: string;
 }
@@ -415,6 +449,25 @@ export interface SaveHandoffInput {
   readonly tokenCount?: number;
   readonly actor: ActorContext;
   readonly idempotencyKey?: string;
+}
+
+function computeTaskContentHash(args: {
+  readonly taskId: string;
+  readonly workspaceId: string;
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly title: string;
+  readonly status: TaskStatus;
+  readonly priority: TaskPriority;
+  readonly claimedByActorId: string | null;
+  readonly acceptanceCommand: string | null;
+  readonly verificationEvidenceJson: string | null;
+  readonly resumeTrigger: string | null;
+  readonly discoveredFromTaskId: string | null;
+  readonly adrRef: string | null;
+  readonly revision: number;
+}): string {
+  return sha256Hex(args);
 }
 
 function computeHandoffContentHash(args: {
@@ -712,17 +765,23 @@ export class AgentCarryStore {
   }
 
   createTask(input: CreateTaskInput): MutationResult<TaskRecord> {
+    if (input.taskId !== undefined) {
+      validateEntityId(input.taskId, "taskId");
+    }
     const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
     const workspaceId = input.workspaceId ?? "local-default";
     const priority = input.priority ?? "P1";
-    const acceptanceCommand = input.acceptanceCommand ?? null;
+    const rawAcceptanceCommand = input.acceptanceCommand ?? null;
     const discoveredFromTaskId = input.discoveredFromTaskId ?? null;
-    if (acceptanceCommand !== null && input.actor.actorType !== "human") {
+    const adrRef = input.adrRef?.trim() ? input.adrRef.trim() : null;
+    if (rawAcceptanceCommand !== null && input.actor.actorType !== "human") {
       throw new StoreError(
         "UNTRUSTED_ACCEPTANCE_POLICY",
         `Only human-verified policy may set acceptanceCommand on task creation (actorType=${input.actor.actorType})`,
       );
     }
+    const acceptanceCommand =
+      rawAcceptanceCommand === null ? null : validateAcceptanceCommand(rawAcceptanceCommand);
     const fingerprint = sha256Hex({
       op: "createTask",
       taskId: input.taskId ?? null,
@@ -733,6 +792,7 @@ export class AgentCarryStore {
       priority,
       acceptanceCommand,
       discoveredFromTaskId,
+      adrRef,
       actor: actorFingerprint(input.actor),
     });
 
@@ -749,7 +809,7 @@ export class AgentCarryStore {
 
       const taskId = input.taskId ?? `task_${randomUUID()}`;
       const now = new Date().toISOString();
-      const contentHash = sha256Hex({
+      const contentHash = computeTaskContentHash({
         taskId,
         workspaceId,
         projectId: input.projectId,
@@ -757,8 +817,12 @@ export class AgentCarryStore {
         title: input.title,
         status: "ready",
         priority,
+        claimedByActorId: null,
         acceptanceCommand,
+        verificationEvidenceJson: null,
+        resumeTrigger: null,
         discoveredFromTaskId,
+        adrRef,
         revision: 1,
       });
 
@@ -766,9 +830,9 @@ export class AgentCarryStore {
         `INSERT INTO tasks (
           task_id, workspace_id, project_id, scope_id, title, status, priority,
           claimed_by_actor_id, claimed_at, acceptance_command, verification_evidence_json,
-          resume_trigger, discovered_from_task_id, revision, schema_version, content_hash,
+          resume_trigger, discovered_from_task_id, adr_ref, revision, schema_version, content_hash,
           created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, 'ready', ?, NULL, NULL, ?, NULL, NULL, ?, 1, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, 'ready', ?, NULL, NULL, ?, NULL, NULL, ?, ?, 1, ?, ?, ?, ?)`,
         [
           taskId,
           workspaceId,
@@ -778,6 +842,7 @@ export class AgentCarryStore {
           priority,
           acceptanceCommand,
           discoveredFromTaskId,
+          adrRef,
           SCHEMA_VERSION,
           contentHash,
           now,
@@ -834,7 +899,7 @@ export class AgentCarryStore {
 
       const now = new Date().toISOString();
       const nextRevision = before.revision + 1;
-      const contentHash = sha256Hex({
+      const contentHash = computeTaskContentHash({
         taskId: before.taskId,
         workspaceId: before.workspaceId,
         projectId: before.projectId,
@@ -844,7 +909,10 @@ export class AgentCarryStore {
         priority: before.priority,
         claimedByActorId: input.actor.actorId,
         acceptanceCommand: before.acceptanceCommand,
+        verificationEvidenceJson: before.verificationEvidenceJson,
+        resumeTrigger: before.resumeTrigger,
         discoveredFromTaskId: before.discoveredFromTaskId,
+        adrRef: before.adrRef,
         revision: nextRevision,
       });
 
@@ -955,10 +1023,11 @@ export class AgentCarryStore {
         input.resumeTrigger === undefined ? before.resumeTrigger : input.resumeTrigger;
       const claimedByActorId = status === "ready" ? null : before.claimedByActorId;
       const claimedAt = status === "ready" ? null : before.claimedAt;
+      const verificationEvidenceJson = status === "ready" ? null : before.verificationEvidenceJson;
 
       const now = new Date().toISOString();
       const nextRevision = before.revision + 1;
-      const contentHash = sha256Hex({
+      const contentHash = computeTaskContentHash({
         taskId: before.taskId,
         workspaceId: before.workspaceId,
         projectId: before.projectId,
@@ -968,8 +1037,10 @@ export class AgentCarryStore {
         priority,
         claimedByActorId,
         acceptanceCommand: before.acceptanceCommand,
+        verificationEvidenceJson,
         resumeTrigger,
         discoveredFromTaskId: before.discoveredFromTaskId,
+        adrRef: before.adrRef,
         revision: nextRevision,
       });
 
@@ -980,6 +1051,7 @@ export class AgentCarryStore {
              status = ?,
              claimed_by_actor_id = ?,
              claimed_at = ?,
+             verification_evidence_json = ?,
              resume_trigger = ?,
              revision = ?,
              content_hash = ?,
@@ -994,6 +1066,7 @@ export class AgentCarryStore {
           status,
           claimedByActorId,
           claimedAt,
+          verificationEvidenceJson,
           resumeTrigger,
           nextRevision,
           contentHash,
@@ -1032,7 +1105,353 @@ export class AgentCarryStore {
     });
   }
 
+  /**
+   * Persists content-tree and command-version-bound verification evidence onto an
+   * `in_progress` task in the same transaction as its audit event.
+   */
+  recordTaskVerification(input: RecordTaskVerificationInput): MutationResult<TaskRecord> {
+    const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    const evidenceJson = stableJson(input.evidence);
+    const fingerprint = sha256Hex({
+      op: "recordTaskVerification",
+      projectId: input.projectId,
+      scopeId: input.scopeId,
+      taskId: input.taskId,
+      expectedRevision: input.expectedRevision,
+      evidenceJson,
+      actor: actorFingerprint(input.actor),
+    });
+
+    return this.#db.transaction(() => {
+      const replay = this.#findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
+      if (replay) {
+        return replay;
+      }
+
+      const before = this.#requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+      if (before.status !== "in_progress") {
+        throw new StoreError(
+          "INVALID_STATUS_TRANSITION",
+          `Task ${before.taskId} must be in_progress to record verification (current=${before.status})`,
+        );
+      }
+      if (before.revision !== input.expectedRevision) {
+        throw new RevisionConflictError(before.taskId, input.expectedRevision, before.revision);
+      }
+      if (!before.acceptanceCommand) {
+        throw new VerificationGateError(
+          "MISSING_ACCEPTANCE_COMMAND",
+          `Task ${before.taskId} has no trusted acceptanceCommand configured`,
+        );
+      }
+
+      const ev = input.evidence;
+      if (
+        ev.taskId !== before.taskId ||
+        ev.projectId !== before.projectId ||
+        ev.scopeId !== before.scopeId ||
+        ev.acceptanceCommand !== before.acceptanceCommand
+      ) {
+        throw new VerificationGateError(
+          "INVALID_VERIFICATION_EVIDENCE",
+          `Verification evidence metadata does not match task ${before.taskId}`,
+        );
+      }
+
+      validateAcceptanceCommand(ev.acceptanceCommand);
+      const nowMs = Date.now();
+      validateVerificationTimestamp({
+        verifiedAt: ev.verifiedAt,
+        nowMs,
+        notBeforeIso: before.claimedAt ?? before.createdAt,
+      });
+
+      const now = new Date(nowMs).toISOString();
+      const nextRevision = before.revision + 1;
+      const contentHash = computeTaskContentHash({
+        taskId: before.taskId,
+        workspaceId: before.workspaceId,
+        projectId: before.projectId,
+        scopeId: before.scopeId,
+        title: before.title,
+        status: before.status,
+        priority: before.priority,
+        claimedByActorId: before.claimedByActorId,
+        acceptanceCommand: before.acceptanceCommand,
+        verificationEvidenceJson: evidenceJson,
+        resumeTrigger: before.resumeTrigger,
+        discoveredFromTaskId: before.discoveredFromTaskId,
+        adrRef: before.adrRef,
+        revision: nextRevision,
+      });
+
+      const updated = this.#db.run(
+        `UPDATE tasks
+         SET verification_evidence_json = ?,
+             revision = ?,
+             content_hash = ?,
+             updated_at = ?
+         WHERE task_id = ?
+           AND project_id = ?
+           AND scope_id = ?
+           AND status = 'in_progress'
+           AND revision = ?`,
+        [
+          evidenceJson,
+          nextRevision,
+          contentHash,
+          now,
+          before.taskId,
+          before.projectId,
+          before.scopeId,
+          input.expectedRevision,
+        ],
+      );
+
+      if (updated.changes !== 1) {
+        const latest = this.#requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+        throw new RevisionConflictError(latest.taskId, input.expectedRevision, latest.revision);
+      }
+
+      const after = this.#requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+      const eventId = this.#appendEvent({
+        workspaceId: after.workspaceId,
+        projectId: after.projectId,
+        scopeId: after.scopeId,
+        entityType: "task",
+        entityId: after.taskId,
+        entityRevision: after.revision,
+        eventType: ev.passed ? "task.verified_passed" : "task.verified_failed",
+        actor: input.actor,
+        idempotencyKey,
+        requestFingerprint: idempotencyKey ? fingerprint : null,
+        before,
+        after,
+        payload: {
+          passed: ev.passed,
+          exitCode: ev.exitCode,
+          gitHeadSha: ev.gitHeadSha,
+          contentTreeDigest: ev.contentTreeDigest,
+          commandVersionDigest: ev.commandVersionDigest,
+          verifiedAt: ev.verifiedAt,
+        },
+        now,
+      });
+
+      return { record: after, eventId, replayed: false };
+    });
+  }
+
+  /**
+   * Transitions an `in_progress` task to `done` ONLY when stored verification evidence
+   * passed, matches the live worktree content tree + HEAD + command version digest,
+   * has zero unexpected dirty protected paths, and passes timestamp ordering checks.
+   */
+  completeTask(input: CompleteTaskInput): MutationResult<TaskRecord> {
+    const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    const fingerprint = sha256Hex({
+      op: "completeTask",
+      projectId: input.projectId,
+      scopeId: input.scopeId,
+      taskId: input.taskId,
+      expectedRevision: input.expectedRevision,
+      currentGitHeadSha: input.currentGitHeadSha,
+      currentGitRef: input.currentGitRef,
+      currentContentTreeDigest: input.currentContentTreeDigest,
+      currentCommandVersionDigest: input.currentCommandVersionDigest,
+      unexpectedDirtyProtectedPaths: [...input.unexpectedDirtyProtectedPaths],
+      actor: actorFingerprint(input.actor),
+    });
+
+    return this.#db.transaction(() => {
+      const replay = this.#findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
+      if (replay) {
+        return replay;
+      }
+
+      const before = this.#requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+      if (before.status !== "in_progress") {
+        throw new StoreError(
+          "INVALID_STATUS_TRANSITION",
+          `Task ${before.taskId} must be in_progress to mark done (current=${before.status})`,
+        );
+      }
+      if (before.revision !== input.expectedRevision) {
+        throw new RevisionConflictError(before.taskId, input.expectedRevision, before.revision);
+      }
+      if (!before.acceptanceCommand) {
+        throw new VerificationGateError(
+          "MISSING_ACCEPTANCE_COMMAND",
+          `Task ${before.taskId} cannot be completed without a trusted acceptanceCommand`,
+        );
+      }
+      if (input.unexpectedDirtyProtectedPaths.length > 0) {
+        throw new VerificationGateError(
+          "PROTECTED_PATH_DIRTY",
+          `Cannot complete task ${before.taskId}: unexpected dirty test/config path(s): ${input.unexpectedDirtyProtectedPaths.join(", ")}`,
+          { unexpectedDirtyProtectedPaths: [...input.unexpectedDirtyProtectedPaths] },
+        );
+      }
+      if (!before.verificationEvidenceJson) {
+        throw new VerificationGateError(
+          "VERIFICATION_REQUIRED",
+          `Task ${before.taskId} has no recorded verification evidence. Run "ac verify ${before.taskId}" first.`,
+        );
+      }
+
+      let ev: VerificationEvidence;
+      try {
+        ev = JSON.parse(before.verificationEvidenceJson) as VerificationEvidence;
+      } catch {
+        throw new VerificationGateError(
+          "INVALID_VERIFICATION_EVIDENCE",
+          `Task ${before.taskId} has corrupted verification_evidence_json`,
+        );
+      }
+
+      if (
+        ev.schemaVersion !== 1 ||
+        ev.taskId !== before.taskId ||
+        ev.projectId !== before.projectId ||
+        ev.scopeId !== before.scopeId ||
+        ev.acceptanceCommand !== before.acceptanceCommand
+      ) {
+        throw new VerificationGateError(
+          "INVALID_VERIFICATION_EVIDENCE",
+          `Stored verification evidence does not match task ${before.taskId}`,
+        );
+      }
+
+      validateAcceptanceCommand(ev.acceptanceCommand);
+
+      if (ev.mutatedDuringVerify) {
+        throw new VerificationGateError(
+          "VERIFICATION_MUTATED_CONTENT",
+          `Task ${before.taskId} cannot be completed because repository content mutated during verification. Re-run "ac verify ${before.taskId}" on stable code.`,
+        );
+      }
+      if (!ev.passed || ev.exitCode !== 0) {
+        throw new VerificationGateError(
+          "VERIFICATION_FAILED",
+          `Task ${before.taskId} cannot be completed because the latest verification failed (exitCode=${ev.exitCode})`,
+          { exitCode: ev.exitCode, verifiedAt: ev.verifiedAt },
+        );
+      }
+      if (ev.unexpectedDirtyProtectedPaths.length > 0) {
+        throw new VerificationGateError(
+          "PROTECTED_PATH_DIRTY",
+          `Stored verification evidence recorded unexpected dirty protected paths: ${ev.unexpectedDirtyProtectedPaths.join(", ")}`,
+        );
+      }
+
+      const nowMs = Date.now();
+      const verifiedMs = validateVerificationTimestamp({
+        verifiedAt: ev.verifiedAt,
+        nowMs,
+        notBeforeIso: before.claimedAt ?? before.createdAt,
+      });
+      // Enforce verifiedAt <= completedAt (SG-03 last_verified_at <= updated_at invariant).
+      const completedMs = Math.max(nowMs, verifiedMs);
+
+      const staleReasons: string[] = [];
+      if (ev.commandVersionDigest !== input.currentCommandVersionDigest) {
+        staleReasons.push("acceptance command or project/package config changed");
+      }
+      if (ev.gitHeadSha !== input.currentGitHeadSha) {
+        staleReasons.push(`Git HEAD changed (${ev.gitHeadSha} -> ${input.currentGitHeadSha})`);
+      }
+      if (ev.gitRef !== input.currentGitRef) {
+        staleReasons.push(`Git ref changed (${ev.gitRef} -> ${input.currentGitRef})`);
+      }
+      if (ev.contentTreeDigest !== input.currentContentTreeDigest) {
+        staleReasons.push("working tree content changed after verification");
+      }
+      if (staleReasons.length > 0) {
+        throw new VerificationGateError(
+          "VERIFICATION_EVIDENCE_STALE",
+          `Verification evidence for task ${before.taskId} is stale (${staleReasons.join("; ")}). Re-run "ac verify ${before.taskId}".`,
+          { staleReasons },
+        );
+      }
+
+      const now = new Date(completedMs).toISOString();
+      const nextRevision = before.revision + 1;
+      const contentHash = computeTaskContentHash({
+        taskId: before.taskId,
+        workspaceId: before.workspaceId,
+        projectId: before.projectId,
+        scopeId: before.scopeId,
+        title: before.title,
+        status: "done",
+        priority: before.priority,
+        claimedByActorId: before.claimedByActorId,
+        acceptanceCommand: before.acceptanceCommand,
+        verificationEvidenceJson: before.verificationEvidenceJson,
+        resumeTrigger: null,
+        discoveredFromTaskId: before.discoveredFromTaskId,
+        adrRef: before.adrRef,
+        revision: nextRevision,
+      });
+
+      const updated = this.#db.run(
+        `UPDATE tasks
+         SET status = 'done',
+             resume_trigger = NULL,
+             revision = ?,
+             content_hash = ?,
+             updated_at = ?
+         WHERE task_id = ?
+           AND project_id = ?
+           AND scope_id = ?
+           AND status = 'in_progress'
+           AND revision = ?`,
+        [
+          nextRevision,
+          contentHash,
+          now,
+          before.taskId,
+          before.projectId,
+          before.scopeId,
+          input.expectedRevision,
+        ],
+      );
+
+      if (updated.changes !== 1) {
+        const latest = this.#requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+        throw new RevisionConflictError(latest.taskId, input.expectedRevision, latest.revision);
+      }
+
+      const after = this.#requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+      const eventId = this.#appendEvent({
+        workspaceId: after.workspaceId,
+        projectId: after.projectId,
+        scopeId: after.scopeId,
+        entityType: "task",
+        entityId: after.taskId,
+        entityRevision: after.revision,
+        eventType: "task.completed",
+        actor: input.actor,
+        idempotencyKey,
+        requestFingerprint: idempotencyKey ? fingerprint : null,
+        before,
+        after,
+        payload: {
+          verifiedAt: ev.verifiedAt,
+          gitHeadSha: ev.gitHeadSha,
+          contentTreeDigest: ev.contentTreeDigest,
+          commandVersionDigest: ev.commandVersionDigest,
+        },
+        now,
+      });
+
+      return { record: after, eventId, replayed: false };
+    });
+  }
+
   saveHandoff(input: SaveHandoffInput): MutationResult<HandoffRecord> {
+    if (input.handoffId !== undefined) {
+      validateEntityId(input.handoffId, "handoffId");
+    }
     const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
     const workspaceId = input.workspaceId ?? "local-default";
     const openQuestions = input.openQuestions ?? "";
@@ -1218,6 +1637,25 @@ export class AgentCarryStore {
 
       return { record, eventId, replayed: false };
     });
+  }
+
+  getProject(projectId: string): ProjectRecord | undefined {
+    const row = this.#db.get("SELECT * FROM projects WHERE project_id = ?", [projectId]);
+    return row ? mapProjectRow(row) : undefined;
+  }
+
+  getScope(projectId: string, scopeId: string): ScopeRecord | undefined {
+    const row = this.#db.get(
+      "SELECT * FROM scopes WHERE project_id = ? AND scope_id = ?",
+      [projectId, scopeId],
+    );
+    return row ? mapScopeRow(row) : undefined;
+  }
+
+  listScopes(projectId: string): ScopeRecord[] {
+    return this.#db
+      .all("SELECT * FROM scopes WHERE project_id = ? ORDER BY scope_id ASC", [projectId])
+      .map(mapScopeRow);
   }
 
   getTask(projectId: string, scopeId: string, taskId: string): TaskRecord | undefined {

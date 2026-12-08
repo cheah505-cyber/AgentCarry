@@ -1,0 +1,523 @@
+import { lstatSync } from "node:fs";
+import { isAbsolute } from "node:path";
+
+import { runMigrations } from "../db/migrations.js";
+import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
+import {
+  AgentCarryStore,
+  EntityNotFoundError,
+  StoreError,
+  type ActorContext,
+  type HandoffRecord,
+  type MutationResult,
+  type TaskPriority,
+  type TaskRecord,
+} from "../db/state-store.js";
+import { resolveBoundScope, type BoundScopeResolution } from "../scope/init.js";
+import { assertNoSymlinkSegments } from "../scope/path-safety.js";
+import {
+  VerificationGateError,
+  findUnexpectedDirtyProtectedPaths,
+  normalizePosixRelPath,
+  type VerificationEvidence,
+} from "./policy.js";
+import {
+  computeCommandVersionDigest,
+  computeWorktreeContentSnapshot,
+  executeAcceptanceVerification,
+} from "./verifier.js";
+
+export interface ScopedCommandBaseOptions {
+  readonly cwd?: string;
+  readonly homeDir?: string;
+  readonly actor?: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+function defaultCliActor(sourceOrigin: string): ActorContext {
+  return {
+    actorType: "cli_unverified",
+    actorId: "cli:local",
+    sourceOrigin,
+  };
+}
+
+function openWritableStore(bound: BoundScopeResolution): {
+  readonly db: ReturnType<typeof openNodeSqliteAdapter>;
+  readonly store: AgentCarryStore;
+} {
+  const db = openNodeSqliteAdapter(bound.dbPath);
+  try {
+    runMigrations(db);
+    return { db, store: new AgentCarryStore(db) };
+  } catch (error) {
+    db.close();
+    throw error;
+  }
+}
+
+function validateAdrRefUnderWorktree(worktreePath: string, rawAdrRef: string): string {
+  const trimmed = rawAdrRef.trim();
+  if (trimmed.length === 0 || isAbsolute(trimmed)) {
+    throw new VerificationGateError(
+      "INVALID_ADR_REF",
+      `ADR reference must be a non-empty repository-relative file path: "${rawAdrRef}"`,
+    );
+  }
+  const normalized = normalizePosixRelPath(trimmed);
+  const checkedAbs = assertNoSymlinkSegments(worktreePath, normalized);
+  let stat;
+  try {
+    stat = lstatSync(checkedAbs);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      throw new VerificationGateError(
+        "INVALID_ADR_REF",
+        `Referenced ADR file does not exist in worktree: "${normalized}"`,
+      );
+    }
+    throw error;
+  }
+  if (!stat.isFile()) {
+    throw new VerificationGateError(
+      "INVALID_ADR_REF",
+      `Referenced ADR path is not a regular file: "${normalized}"`,
+    );
+  }
+  return normalized;
+}
+
+export interface SaveScopedHandoffOptions extends ScopedCommandBaseOptions {
+  readonly handoffId?: string;
+  readonly taskId?: string;
+  readonly doneSummary: string;
+  readonly nextFirstAction: string;
+  readonly openQuestions?: string;
+  readonly blockers?: string;
+}
+
+export function saveScopedHandoff(
+  options: SaveScopedHandoffOptions,
+): MutationResult<HandoffRecord> & { readonly scope: BoundScopeResolution } {
+  const bound = resolveBoundScope({
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+  });
+  const { db, store } = openWritableStore(bound);
+  try {
+    const result = store.saveHandoff({
+      ...(options.handoffId !== undefined ? { handoffId: options.handoffId } : {}),
+      projectId: bound.projectId,
+      scopeId: bound.scopeId,
+      ...(options.taskId !== undefined ? { taskId: options.taskId } : {}),
+      doneSummary: options.doneSummary,
+      nextFirstAction: options.nextFirstAction,
+      ...(options.openQuestions !== undefined ? { openQuestions: options.openQuestions } : {}),
+      ...(options.blockers !== undefined ? { blockers: options.blockers } : {}),
+      actor: options.actor ?? defaultCliActor("cli:handoff:save"),
+      ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+    });
+    return { ...result, scope: bound };
+  } finally {
+    db.close();
+  }
+}
+
+/**
+ * Strictly read-only inspection of the active handoff in the bound scope.
+ */
+export function showScopedHandoff(options: {
+  readonly cwd?: string;
+  readonly homeDir?: string;
+} = {}): { readonly scope: BoundScopeResolution; readonly handoff: HandoffRecord | null } {
+  const bound = resolveBoundScope({
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+  });
+  const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
+  try {
+    const store = new AgentCarryStore(db);
+    const handoff = store.getActiveHandoff(bound.projectId, bound.scopeId) ?? null;
+    return { scope: bound, handoff };
+  } finally {
+    db.close();
+  }
+}
+
+export interface AddScopedTaskOptions extends ScopedCommandBaseOptions {
+  readonly taskId?: string;
+  readonly title: string;
+  readonly priority?: TaskPriority;
+  readonly acceptanceCommand?: string;
+  readonly discoveredFromTaskId?: string;
+  readonly adrRef?: string;
+}
+
+export function addScopedTask(
+  options: AddScopedTaskOptions,
+): MutationResult<TaskRecord> & { readonly scope: BoundScopeResolution } {
+  const bound = resolveBoundScope({
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+  });
+  const validatedAdrRef =
+    options.adrRef !== undefined
+      ? validateAdrRefUnderWorktree(bound.worktreePath, options.adrRef)
+      : undefined;
+
+  const { db, store } = openWritableStore(bound);
+  try {
+    const result = store.createTask({
+      ...(options.taskId !== undefined ? { taskId: options.taskId } : {}),
+      projectId: bound.projectId,
+      scopeId: bound.scopeId,
+      title: options.title,
+      ...(options.priority !== undefined ? { priority: options.priority } : {}),
+      ...(options.acceptanceCommand !== undefined
+        ? { acceptanceCommand: options.acceptanceCommand }
+        : {}),
+      ...(options.discoveredFromTaskId !== undefined
+        ? { discoveredFromTaskId: options.discoveredFromTaskId }
+        : {}),
+      ...(validatedAdrRef !== undefined ? { adrRef: validatedAdrRef } : {}),
+      actor: options.actor ?? defaultCliActor("cli:task:add"),
+      ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+    });
+    return { ...result, scope: bound };
+  } finally {
+    db.close();
+  }
+}
+
+export function listScopedTasks(options: {
+  readonly cwd?: string;
+  readonly homeDir?: string;
+} = {}): { readonly scope: BoundScopeResolution; readonly tasks: readonly TaskRecord[] } {
+  const bound = resolveBoundScope({
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+  });
+  const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
+  try {
+    const store = new AgentCarryStore(db);
+    return { scope: bound, tasks: store.listTasks(bound.projectId, bound.scopeId) };
+  } finally {
+    db.close();
+  }
+}
+
+export function showScopedTask(options: {
+  readonly cwd?: string;
+  readonly homeDir?: string;
+  readonly taskId: string;
+}): { readonly scope: BoundScopeResolution; readonly task: TaskRecord } {
+  const bound = resolveBoundScope({
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+  });
+  const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
+  try {
+    const store = new AgentCarryStore(db);
+    const task = store.getTask(bound.projectId, bound.scopeId, options.taskId);
+    if (!task) {
+      throw new EntityNotFoundError("task", options.taskId);
+    }
+    return { scope: bound, task };
+  } finally {
+    db.close();
+  }
+}
+
+export interface ClaimScopedTaskOptions extends ScopedCommandBaseOptions {
+  readonly taskId: string;
+  readonly expectedRevision?: number;
+}
+
+export function claimScopedTask(
+  options: ClaimScopedTaskOptions,
+): MutationResult<TaskRecord> & { readonly scope: BoundScopeResolution } {
+  const bound = resolveBoundScope({
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+  });
+  const { db, store } = openWritableStore(bound);
+  try {
+    const existing = store.getTask(bound.projectId, bound.scopeId, options.taskId);
+    if (!existing) {
+      throw new EntityNotFoundError("task", options.taskId);
+    }
+    const result = store.claimTask({
+      projectId: bound.projectId,
+      scopeId: bound.scopeId,
+      taskId: options.taskId,
+      expectedRevision: options.expectedRevision ?? existing.revision,
+      actor: options.actor ?? defaultCliActor("cli:task:claim"),
+      ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+    });
+    return { ...result, scope: bound };
+  } finally {
+    db.close();
+  }
+}
+
+export interface SuspendScopedTaskOptions extends ScopedCommandBaseOptions {
+  readonly taskId: string;
+  readonly resumeTrigger?: string;
+  readonly expectedRevision?: number;
+}
+
+export function suspendScopedTask(
+  options: SuspendScopedTaskOptions,
+): MutationResult<TaskRecord> & { readonly scope: BoundScopeResolution } {
+  const bound = resolveBoundScope({
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+  });
+  const { db, store } = openWritableStore(bound);
+  try {
+    const existing = store.getTask(bound.projectId, bound.scopeId, options.taskId);
+    if (!existing) {
+      throw new EntityNotFoundError("task", options.taskId);
+    }
+    if (existing.status !== "ready" && existing.status !== "in_progress") {
+      throw new StoreError(
+        "INVALID_STATUS_TRANSITION",
+        `Task ${existing.taskId} cannot be suspended from status "${existing.status}"`,
+      );
+    }
+    const result = store.updateTask({
+      projectId: bound.projectId,
+      scopeId: bound.scopeId,
+      taskId: options.taskId,
+      expectedRevision: options.expectedRevision ?? existing.revision,
+      status: "suspended",
+      resumeTrigger: options.resumeTrigger ?? null,
+      actor: options.actor ?? defaultCliActor("cli:task:suspend"),
+      ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+    });
+    return { ...result, scope: bound };
+  } finally {
+    db.close();
+  }
+}
+
+export interface ResumeScopedTaskOptions extends ScopedCommandBaseOptions {
+  readonly taskId: string;
+  readonly expectedRevision?: number;
+}
+
+export function resumeScopedTask(
+  options: ResumeScopedTaskOptions,
+): MutationResult<TaskRecord> & { readonly scope: BoundScopeResolution } {
+  const bound = resolveBoundScope({
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+  });
+  const { db, store } = openWritableStore(bound);
+  try {
+    const existing = store.getTask(bound.projectId, bound.scopeId, options.taskId);
+    if (!existing) {
+      throw new EntityNotFoundError("task", options.taskId);
+    }
+    if (existing.status !== "suspended") {
+      throw new StoreError(
+        "INVALID_STATUS_TRANSITION",
+        `Task ${existing.taskId} can only be resumed from status "suspended" (current="${existing.status}")`,
+      );
+    }
+    const result = store.updateTask({
+      projectId: bound.projectId,
+      scopeId: bound.scopeId,
+      taskId: options.taskId,
+      expectedRevision: options.expectedRevision ?? existing.revision,
+      status: "ready",
+      resumeTrigger: null,
+      actor: options.actor ?? defaultCliActor("cli:task:resume"),
+      ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+    });
+    return { ...result, scope: bound };
+  } finally {
+    db.close();
+  }
+}
+
+export interface VerifyScopedTaskOptions extends ScopedCommandBaseOptions {
+  readonly taskId: string;
+  readonly expectedRevision?: number;
+  readonly allowDirtyProtectedPaths?: readonly string[];
+  readonly timeoutMs?: number;
+}
+
+export interface VerifyScopedTaskResult extends MutationResult<TaskRecord> {
+  readonly scope: BoundScopeResolution;
+  readonly evidence: VerificationEvidence;
+  readonly stdout: string;
+  readonly stderr: string;
+}
+
+export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScopedTaskResult {
+  const bound = resolveBoundScope({
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+  });
+  const { db, store } = openWritableStore(bound);
+  try {
+    const existing = store.getTask(bound.projectId, bound.scopeId, options.taskId);
+    if (!existing) {
+      throw new EntityNotFoundError("task", options.taskId);
+    }
+    if (existing.status !== "in_progress") {
+      throw new StoreError(
+        "INVALID_STATUS_TRANSITION",
+        `Task ${existing.taskId} must be in_progress before running verify (current="${existing.status}")`,
+      );
+    }
+    if (!existing.acceptanceCommand) {
+      throw new VerificationGateError(
+        "MISSING_ACCEPTANCE_COMMAND",
+        `Task ${existing.taskId} has no trusted acceptanceCommand configured`,
+      );
+    }
+
+    const actor = options.actor ?? defaultCliActor("cli:task:verify");
+    if (
+      options.allowDirtyProtectedPaths &&
+      options.allowDirtyProtectedPaths.length > 0 &&
+      actor.actorType !== "human"
+    ) {
+      throw new StoreError(
+        "UNTRUSTED_PROTECTED_PATH_OVERRIDE",
+        `Only human-verified policy may allow dirty protected test/config paths during verify (actorType=${actor.actorType})`,
+      );
+    }
+
+    const expectedRevision = options.expectedRevision ?? existing.revision;
+    if (existing.revision !== expectedRevision) {
+      throw new StoreError(
+        "REVISION_CONFLICT",
+        `Stale revision for ${existing.taskId}: expected ${expectedRevision}, actual ${existing.revision}`,
+      );
+    }
+
+    const execRes = executeAcceptanceVerification({
+      projectId: bound.projectId,
+      scopeId: bound.scopeId,
+      taskId: existing.taskId,
+      worktreePath: bound.worktreePath,
+      gitRef: bound.gitRef,
+      acceptanceCommand: existing.acceptanceCommand,
+      ...(options.allowDirtyProtectedPaths !== undefined
+        ? { allowDirtyProtectedPaths: options.allowDirtyProtectedPaths }
+        : {}),
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+    });
+
+    const recorded = store.recordTaskVerification({
+      projectId: bound.projectId,
+      scopeId: bound.scopeId,
+      taskId: existing.taskId,
+      expectedRevision,
+      evidence: execRes.evidence,
+      actor,
+      ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+    });
+
+    if (execRes.evidence.unexpectedDirtyProtectedPaths.length > 0) {
+      throw new VerificationGateError(
+        "PROTECTED_PATH_DIRTY",
+        `Verification command dirtied protected test/config path(s): ${execRes.evidence.unexpectedDirtyProtectedPaths.join(", ")}`,
+        {
+          unexpectedDirtyProtectedPaths: execRes.evidence.unexpectedDirtyProtectedPaths,
+          evidence: execRes.evidence,
+        },
+      );
+    }
+    if (execRes.evidence.mutatedDuringVerify) {
+      throw new VerificationGateError(
+        "VERIFICATION_MUTATED_CONTENT",
+        `Repository content mutated during verification for task ${existing.taskId}; re-run verify on a stable tree`,
+        { evidence: execRes.evidence },
+      );
+    }
+
+    return {
+      ...recorded,
+      scope: bound,
+      evidence: execRes.evidence,
+      stdout: execRes.stdout,
+      stderr: execRes.stderr,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+export interface CompleteScopedTaskOptions extends ScopedCommandBaseOptions {
+  readonly taskId: string;
+  readonly expectedRevision?: number;
+}
+
+export function completeScopedTask(
+  options: CompleteScopedTaskOptions,
+): MutationResult<TaskRecord> & { readonly scope: BoundScopeResolution } {
+  const bound = resolveBoundScope({
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+  });
+  const { db, store } = openWritableStore(bound);
+  try {
+    const existing = store.getTask(bound.projectId, bound.scopeId, options.taskId);
+    if (!existing) {
+      throw new EntityNotFoundError("task", options.taskId);
+    }
+    if (!existing.acceptanceCommand) {
+      throw new VerificationGateError(
+        "MISSING_ACCEPTANCE_COMMAND",
+        `Task ${existing.taskId} cannot be completed without a trusted acceptanceCommand`,
+      );
+    }
+
+    let allowDirtyProtectedPaths: readonly string[] = [];
+    if (existing.verificationEvidenceJson) {
+      try {
+        const parsed = JSON.parse(existing.verificationEvidenceJson) as Partial<VerificationEvidence>;
+        if (Array.isArray(parsed.allowDirtyProtectedPaths)) {
+          allowDirtyProtectedPaths = parsed.allowDirtyProtectedPaths.map((p) => String(p));
+        }
+      } catch {
+        // Leave empty; store.completeTask will reject corrupted JSON explicitly.
+      }
+    }
+
+    const liveSnapshot = computeWorktreeContentSnapshot(bound.worktreePath, bound.gitRef);
+    const unexpectedDirtyProtectedPaths = findUnexpectedDirtyProtectedPaths(
+      liveSnapshot.dirtyPaths,
+      allowDirtyProtectedPaths,
+    );
+    const currentCommandVersionDigest = computeCommandVersionDigest({
+      acceptanceCommand: existing.acceptanceCommand,
+      manifestDigest: liveSnapshot.manifestDigest,
+      packageJsonDigest: liveSnapshot.packageJsonDigest,
+      nodeModulesLockDigest: liveSnapshot.nodeModulesLockDigest,
+      allowDirtyProtectedPaths,
+    });
+
+    const result = store.completeTask({
+      projectId: bound.projectId,
+      scopeId: bound.scopeId,
+      taskId: existing.taskId,
+      expectedRevision: options.expectedRevision ?? existing.revision,
+      currentGitHeadSha: liveSnapshot.gitHeadSha,
+      currentGitRef: liveSnapshot.gitRef,
+      currentContentTreeDigest: liveSnapshot.contentTreeDigest,
+      currentCommandVersionDigest,
+      unexpectedDirtyProtectedPaths,
+      actor: options.actor ?? defaultCliActor("cli:task:done"),
+      ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+    });
+
+    return { ...result, scope: bound };
+  } finally {
+    db.close();
+  }
+}

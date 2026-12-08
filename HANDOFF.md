@@ -1,7 +1,7 @@
 # HANDOFF — AgentCarry（智续）
 
 - **Updated**: 2026-12-08
-- **Stage**: Phase 0（`AC-001` ~ `AC-004`）已验收结案并推送至 `origin/main` → 准备启动 Phase 1 / v0.1a（`AC-005`）
+- **Stage**: Phase 1 / v0.1a（`AC-005` + `AC-006` + Codex/GLM 双盲体检闭环修复）已验收并提交至本地 `main`（32/32 全绿） → 准备启动 `v0.1b`（`AC-007`）
 - **Branch / Workspace**: `<repo-root>`
 
 ## 已完成（Done）
@@ -18,6 +18,9 @@
 7. 完成 **`AC-003`** 数据库底座：`src/core/db/node-sqlite-adapter.ts`、`src/core/db/migrations.ts`、`src/core/db/state-store.ts` 及 `test/state-store.test.ts`（幂等迁移、WAL 并发认领竞态、事务回滚、旧修订拒绝、审计只追加）。
 8. 完成 **`AC-004`** 作用域与初始化底座：`src/core/scope/{path-safety,git-scope,manifest,init}.ts`、`ac init` CLI 接入与 `test/scope-init.test.ts`（18/18 全绿，覆盖子目录、外部软链、出根软链与 Manifest 软链逃逸、恶意 `project_id` 穿越、嵌套 Marker、双 Worktree 隔离、新克隆空初始化与克隆间硬隔离、Detached HEAD）。
 9. 完成 **Phase 0 双盲代码体检 + Codex 终检全部闭环修复**（`docs/reviews/2026-12-08-phase0-audit.md`）：关闭双形态 `v1 → v2` 迁移升级、`O_NONBLOCK` 防 FIFO 挂死、Linux `/proc/self/fd/<dirFd>` 锚定目录句柄防根目录/子目录替换读写、可撤销作用域 `tx` + 原生 Promise 隔离 + 违规写锁定防异步/自定义 thenable 漏写，22/22 测试全绿。
+10. 完成 **ShiftGate 资产审阅 + 2026 御三家/开源竞品佐证归档**（`docs/reviews/2026-12-08-shiftgate-and-ecosystem-benchmark.md`），确定暂停 ShiftGate 并将精华按阶段吸收进 AgentCarry。
+11. 完成 **`AC-005`**（含 `[SG-01]`/`[SG-02]`）：`src/core/prime/compiler.ts`、`src/core/prime/export-index.ts`、`src/core/scope/git-scope.ts` 只读禁锁加固、`src/core/scope/path-safety.ts` 字节读与 inode 锚定原子替换、`ac prime` / `ac export-index` CLI 接入与 `test/prime-export.test.ts`（28/28 全绿）。
+12. 完成 **`AC-006`**（含 `[SG-03]`）与 **`v0.1a` Codex + GLM-5.4 双盲只读代码体检全部闭环修复**（`docs/reviews/2026-12-08-v01a-audit.md`）：修复验中改源码放行（`mutatedDuringVerify` 阻断）、`--human-approved-policy` 强制真实交互 TTY 审批、导出同 inode 原地编辑内容哈希校验与 UTF-8 BOM/1 MiB 门禁、`git ls-files -v` 防 `skip-worktree`/`assume-unchanged`、`GIT_CONFIG_*` 全量剥离、安全有界指纹读取、子目录测试/配置保护、实体 ID 注入防线、12 条黑名单对抗加固、当前认领时间下限与公历校验，复测 `npm run typecheck` 零报错、`npm test` 32/32 全绿。
 
 ## 关键已否决事项（What NOT to Do）
 - ❌ **不做纯通用记忆中间件**（如 Mem0 模式，易被大厂原生记忆吞噬）。
@@ -30,4 +33,4 @@
 - *暂无阻塞项*
 
 ## 下一步第一动作（Next First Action）
-认领 `TASKS.md` 中的 `AC-005`（实现 `ac prime` 静态前缀 + 动态尾缀编译器与单向只读导出 `PROJECT_INDEX.md`），启动 Phase 1 / v0.1a 第 2 周自用接班闭环。
+认领 `TASKS.md` 中的 `AC-007`（L1 `memory_entries` 结构化证据锚点 + 零和置换 + 写前安全不变量），启动 `v0.1b`（后续双盲体检仅出任务卡，由用户手动指派 Codex/GLM；按需确认是否将本地 `main` 推送至 `origin/main`）。

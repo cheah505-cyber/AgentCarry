@@ -18,7 +18,7 @@ export interface MigrationRunResult {
   readonly currentVersion: number;
 }
 
-export const SCHEMA_VERSION = 2;
+export const SCHEMA_VERSION = 3;
 
 function runV2Upgrade(db: DbAdapter): void {
   const scopeCols = db.all<{ name: string }>("PRAGMA table_info(scopes)");
@@ -281,6 +281,17 @@ export const CORE_MIGRATIONS: readonly Migration[] = [
     name: "v01a_instance_binding_and_handoff_guard",
     requiresForeignKeysOff: true,
     up: runV2Upgrade,
+  },
+  {
+    version: 3,
+    name: "v01a_task_adr_ref",
+    up: (db: DbAdapter) => {
+      const taskCols = db.all<{ name: string }>("PRAGMA table_info(tasks)");
+      const colNames = new Set(taskCols.map((c) => String(c.name)));
+      if (!colNames.has("adr_ref")) {
+        db.exec("ALTER TABLE tasks ADD COLUMN adr_ref TEXT;");
+      }
+    },
   },
 ];
 

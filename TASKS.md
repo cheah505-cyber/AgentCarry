@@ -32,13 +32,13 @@
 
 ### v0.1a（第 2 周：先打穿跨宿主接班与版本化验收闭环）
 
-- [ ] **`AC-005`** | status: `ready` | priority: `P0` | depends_on: `AC-004`
+- [x] **`AC-005`** | status: `done` | priority: `P0` | depends_on: `AC-004`
   - **目标**：实现 `ac prime` 与单向只读导出 `PROJECT_INDEX.md`（静态稳定前缀 + 动态现场后缀，保护 Prompt Cache；按确定性优先级选材，内置中英文保守 Token 估算器 ASCII `0.25` / 非 ASCII `1.8`；禁用启动反向同步，导出目标被手改时提示差异不静默覆盖）。
-  - **DoD**：同一状态多次执行 `ac prime` 静态前缀字节一致；超预算可复现裁剪或红线超限显式失败；导出不覆盖用户手改文件。
+  - **DoD**：同一状态多次执行 `ac prime` 静态前缀字节一致；超预算可复现裁剪或红线超限显式失败；导出不覆盖用户手改文件。（已验证：28/28 全绿，含 6 组 `AC-005` 专项测试覆盖前缀缓存稳定、中英预算裁剪/红线超限报错、Worktree 硬隔离、CRLF 保留、手改/BOM/软链/TOCTOU 拒绝与零反向写回）
 
-- [ ] **`AC-006`** | status: `ready` | priority: `P0` | depends_on: `AC-003, AC-004`
+- [x] **`AC-006`** | status: `done` | priority: `P0` | depends_on: `AC-003, AC-004`
   - **目标**：实现 `ac handoff save/show`（≤500 tokens，按 `scope_id` 隔离）与最小任务状态机（`claim / add / suspend / resume / verify / done`，ADR 先引用已有 Git 文档，支持 `--discovered-from` 枝节分流）；`ac verify` 执行受信验收命令并将证据绑定受验内容树/diff 及命令版本，代码或测试变动后旧证据自动失效。
-  - **DoD**：未通过验证、测试/配置存在未预期脏改动、或验收后又改代码再调 `done` 均被确定性拒绝；并发重复 `claim` 被拒绝。
+  - **DoD**：未通过验证、测试/配置存在未预期脏改动、或验收后又改代码再调 `done` 均被确定性拒绝；并发重复 `claim` 被拒绝。（已验证：32/32 全绿，含 4 组 `AC-006` 红队单测覆盖 Worktree 交接隔离、≤500 tokens 硬拦截、生命周期/空操作黑名单、ADR 软链拒绝、重复认领拒绝、测试/配置未预期脏改动拦截、验收后改代码失效与命令自篡改测试拦截）
 
 ### v0.1b（第 3–4 周：叠加防膨胀写入门禁、核心安全防线与跨宿主 MCP/能力适配）
 
@@ -56,7 +56,7 @@
 
 - [ ] **`AC-009`** [Phase 2] 实现项目级 `ac hibernate / ac wake` 冷启动休眠胶囊与多项目零串味验证。
 - [ ] **`AC-010`** [Phase 2] 实现轻量本地 Web 控制台（`ac ui`：多项目总控、Proposal 一键审批、健康度、安全审计回滚）。
-- [ ] **`AC-011`** [Phase 2] 实现 `ac doctor`（膨胀体检/死链引用检测）、`ac distill`（冷热自动降级）与 `ac import`（从 `CLAUDE.md`/`AGENTS.md` 一键迁移）。
+- [ ] **`AC-011`** [Phase 2] 实现 `ac doctor`（吸收原 ShiftGate `SG-DOC-01..06` 跨宿主污染/膨胀/混合运行时/死链体检，遵循 84 仓调研“服从仓库自身声明”降噪原则）、`ac distill`（借鉴 Auto Dream / Gemini Auto Memory 不可变输入 → 候选收件箱 → 人工审核晋升）与 `ac import`（从 `CLAUDE.md`/`AGENTS.md` 一键迁移）。
 - [ ] **`AC-012`** [Phase 2] 补齐 Cursor / Antigravity / Gemini CLI 适配，跑通 `evals/` 公开防漂移与 Token 节省基准测试。
 - [ ] **`AC-013`** [Phase 3] 开源 v1.0 发布（Demo 视频 + Benchmark + 全平台冷启动宣发）。
 - [ ] **`AC-014`** [Phase 3] 上线 `AgentCarry Pro` 端到端加密云同步（Event Log E2EE Sync）与订阅支付闭环。
@@ -67,4 +67,8 @@
 - *暂无*
 
 ## Backlog / Tangents（探索中发现的新枝节）
-- *暂无*（示例格式：`- [ ] [T-01] 描述 | discovered_from: AC-005`）
+- [x] `[SG-01]` 只读 `git` 调用统一追加 `-c core.fsmonitor=false` 与 `GIT_OPTIONAL_LOCKS=0`（已随 `AC-005` 加固 `src/core/scope/git-scope.ts`） | discovered_from: ShiftGate-Audit
+- [x] `[SG-02]` `AC-005` `ac prime` 动态区加信任边界头（上下文≠自动提权指令），默认输出严控预算，导出 `PROJECT_INDEX.md` 复用 BOM/EOL 与非覆盖保护（已随 `AC-005` 落地） | discovered_from: ShiftGate-Audit
+- [x] `[SG-03]` `AC-006` `ac verify` 加入生命周期命令黑名单（防用 `ac init`/`handoff`/`prime` 冒充验收命令）与时间戳防倒挂/未来漂移检查（已随 `AC-006` 落地 `src/core/verify/policy.ts`） | discovered_from: ShiftGate-Audit
+- [ ] `[SG-04]` `AC-007`/`AC-008` 复用 ShiftGate 高置信度密钥正则基线 + `coldread` 5 问形式回归基准检验跨模型接班保真度 | discovered_from: ShiftGate-Audit
+- [ ] `[ECO-01]` Phase 2 评估引入 `.claude/rules/` 风格路径作用域 L2 规则按需注入与 Entire CLI 风格 Commit Trailer 弱绑定溯源 | discovered_from: Ecosystem-Benchmark-2026

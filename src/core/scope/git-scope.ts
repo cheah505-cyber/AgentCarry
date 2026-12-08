@@ -50,11 +50,20 @@ export interface LocalInstanceIdentity {
   readonly worktreeInstanceId: string;
 }
 
-function buildSanitizedGitEnv(): NodeJS.ProcessEnv {
+export function buildSanitizedGitEnv(): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = { ...process.env };
   for (const key of GIT_ENV_STRIP_KEYS) {
     delete env[key];
   }
+  // Strip all GIT_CONFIG / GIT_CONFIG_* overrides (including GIT_CONFIG_COUNT/KEY_n/VALUE_n)
+  // so callers cannot inject core.excludesFile to hide modified or untracked files.
+  for (const key of Object.keys(env)) {
+    if (key === "GIT_CONFIG" || key.startsWith("GIT_CONFIG_")) {
+      delete env[key];
+    }
+  }
+  // Prevent read-only git probes from acquiring optional index locks (SG-01).
+  env.GIT_OPTIONAL_LOCKS = "0";
   return env;
 }
 
@@ -63,7 +72,7 @@ function stripSingleTrailingNewline(output: string): string {
 }
 
 function runGit(cwd: string, args: readonly string[]): string {
-  const out = execFileSync("git", args, {
+  const out = execFileSync("git", ["-c", "core.fsmonitor=false", ...args], {
     cwd,
     encoding: "utf8",
     env: buildSanitizedGitEnv(),
