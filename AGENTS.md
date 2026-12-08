@@ -13,7 +13,7 @@
 
 ## 3. 核心架构与研发红线（不可静默违反）
 - **单人项目克制原则**：MVP Phase 1 严禁引入重型基础设施（无向量库、无云端强依赖），坚持 `SQLite WAL + Append-Only Event Log + Git Markdown 投影` 混合双态。
-- **Day 1 预留铁律**：所有核心业务表必须保留 `workspace_id`, `project_id`, `actor_type`, `actor_id`, `trust_level`, `provenance_event_id`, `hlc_ts`, `content_hash`，支撑未来多机同步与多租户演进。
+- **Day 1 预留铁律（已按 `DEC-03` 修订）**：所有核心业务表保留稳定实体/事件 ID、作用域（`workspace_id`, `project_id`, `scope_id`）、实体修订 `revision`、事件格式版本与 `content_hash`，操作者与来源附着于同事务事件日志；`hlc_ts` 与外部防篡改锚点待 Phase 2/3 按真实同步与合规需求立项。
 - **确定性安全优先**：安全边界由代码与 Hook 强制执行，绝不依赖 Prompt 软约束；绝不把 `project_id` 暴露给模型自由跨项目切换。
 - **防膨胀铁律**：写入摘要/规则必须附带 `origin_why`（触发原因/失败来源）与 `trigger_cond`（触发场景）；已废弃决策只标记 `superseded`，不静默覆盖。
 - **验证闭环**：声称任务完成前必须跑通确定性测试/检查并给出原始输出；不可逆操作（删除、覆写、提交、推送）前须向用户确认。

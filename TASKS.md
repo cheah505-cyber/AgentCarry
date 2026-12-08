@@ -18,13 +18,13 @@
   - **目标**：初始化单包模块化 TypeScript 骨架（`src/core`, `src/security`, `src/adapters`, `src/mcp`, `src/cli`，不预建空 `web-ui` / `evals` 包）与 `typecheck` / `test` / CLI 可执行入口。
   - **DoD**：安装依赖后 `typecheck`、`test` 及 `ac --help` 均零报错退出（exit code 0）。（已验证：5/5 单测通过，含 `node:sqlite` 探针与 CLI 入口测试）
 
-- [ ] **`AC-003`** | status: `ready` | priority: `P0` | depends_on: `AC-002`
+- [x] **`AC-003`** | status: `done` | priority: `P0` | depends_on: `AC-002`
   - **目标**：实现薄 `DbAdapter`（默认 `node:sqlite`，WAL + 有限忙等待短事务）与 v0.1a 极简核心表（`projects` / `scopes`、`tasks`、`handoffs`、`audit_events`），业务变更与事件同事务落盘（State-First，延后 `hlc_ts`、`capsules`、完整 `task_deps` DAG 与哈希链硬门槛）。
-  - **DoD**：迁移可幂等重复执行；通过重复请求幂等、并发认领防重、失败回滚与旧 `revision` 拒绝单测。
+  - **DoD**：迁移可幂等重复执行；通过重复请求幂等、并发认领防重、失败回滚与旧 `revision` 拒绝单测。（已验证：11/11 全绿，含双连接及多工作线程 WAL 竞态、中断回滚、旧修订拒绝、作用域隔离与只追加审计触发器）
 
-- [ ] **`AC-004`** | status: `ready` | priority: `P0` | depends_on: `AC-003`
+- [x] **`AC-004`** | status: `done` | priority: `P0` | depends_on: `AC-003`
   - **目标**：实现 `realpath` + Git 根 / Worktree 路由解析器与 `ac init`（生成 `.agentcarry/project.toml` 稳定 UUID，DB 落在 `~/.agentcarry/projects/<project_id>/state.db`，按 `clone + worktree + branch` 绑定 `scope_id`，不覆盖既有文件、不自动修改宿主全局配置）。
-  - **DoD**：通过子目录启动、软链接、出根软链拒绝、双 worktree 现场隔离与新克隆初始化单测。
+  - **DoD**：通过子目录启动、软链接、出根软链拒绝、双 worktree 现场隔离与新克隆初始化单测。（已验证：18/18 全绿，另覆盖 Manifest 软链逃逸、恶意 `project_id` 穿越、嵌套 Marker 歧义、Detached HEAD 与 `ac init --json`）
 
 ---
 

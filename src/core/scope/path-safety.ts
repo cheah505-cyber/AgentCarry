@@ -1,0 +1,480 @@
+import { randomUUID } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readSync,
+  realpathSync,
+  unlinkSync,
+  writeFileSync,
+  writeSync,
+} from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+
+export class PathEscapeError extends Error {
+  readonly code = "PATH_ESCAPE";
+
+  constructor(message: string) {
+    super(message);
+    this.name = "PathEscapeError";
+  }
+}
+
+export class UnsafeFileError extends Error {
+  readonly code: string;
+
+  constructor(code: string, message: string) {
+    super(message);
+    this.name = "UnsafeFileError";
+    this.code = code;
+  }
+}
+
+function isRelativeEscape(rel: string): boolean {
+  return (
+    rel === ".." ||
+    rel.startsWith(`..${sep}`) ||
+    rel.startsWith("../") ||
+    isAbsolute(rel)
+  );
+}
+
+/**
+ * Resolves the canonical real path of an existing path, or resolves the nearest
+ * existing ancestor and appends the remaining non-existent segments.
+ */
+export function resolveCanonicalPath(targetPath: string): string {
+  const abs = resolve(targetPath);
+  if (existsSync(abs)) {
+    return realpathSync.native(abs);
+  }
+
+  const missingSegments: string[] = [];
+  let cursor = abs;
+  while (!existsSync(cursor)) {
+    const parent = dirname(cursor);
+    if (parent === cursor) {
+      return abs;
+    }
+    missingSegments.unshift(cursor.slice(parent.length).replace(/^[/\\]+/, ""));
+    cursor = parent;
+  }
+
+  const canonicalAncestor = realpathSync.native(cursor);
+  return resolve(canonicalAncestor, ...missingSegments);
+}
+
+/**
+ * Directory-boundary safe containment check:
+ * avoids both prefix collisions (/repo/app vs /repo/app2) and dot-prefixed
+ * legitimate names (such as `..cache`).
+ */
+export function isPathInsideRoot(candidateCanonicalPath: string, rootCanonicalPath: string): boolean {
+  const rel = relative(rootCanonicalPath, candidateCanonicalPath);
+  return rel === "" || !isRelativeEscape(rel);
+}
+
+/**
+ * Ensures `candidatePath` stays strictly inside `rootCanonicalPath` after symlink resolution.
+ */
+export function assertPathWithinRoot(rootCanonicalPath: string, candidatePath: string): string {
+  const canonicalRoot = resolveCanonicalPath(rootCanonicalPath);
+  const canonicalCandidate = resolveCanonicalPath(candidatePath);
+  if (!isPathInsideRoot(canonicalCandidate, canonicalRoot)) {
+    throw new PathEscapeError(
+      `Path "${candidatePath}" resolves to "${canonicalCandidate}", outside root "${canonicalRoot}"`,
+    );
+  }
+  return canonicalCandidate;
+}
+
+/**
+ * Rejects any symlink along the relative path from `rootCanonicalPath` to `targetPath`
+ * (used for security-sensitive control files and managed storage subdirectories).
+ */
+export function assertNoSymlinkSegments(rootCanonicalPath: string, targetPath: string): string {
+  const canonicalRoot = resolveCanonicalPath(rootCanonicalPath);
+  const absTarget = resolve(canonicalRoot, targetPath);
+  const rel = relative(canonicalRoot, absTarget);
+  if (isRelativeEscape(rel)) {
+    throw new PathEscapeError(`Target "${targetPath}" escapes root "${canonicalRoot}"`);
+  }
+
+  const segments = rel === "" ? [] : rel.split(sep).filter(Boolean);
+  let cursor = canonicalRoot;
+  for (const segment of segments) {
+    cursor = resolve(cursor, segment);
+    if (!existsSync(cursor)) {
+      break;
+    }
+    const stat = lstatSync(cursor);
+    if (stat.isSymbolicLink()) {
+      throw new PathEscapeError(
+        `Symlink segment is not allowed for managed path: "${cursor}"`,
+      );
+    }
+  }
+
+  return assertPathWithinRoot(canonicalRoot, absTarget);
+}
+
+function splitSafeRelativeTarget(relativeTarget: string): readonly string[] {
+  if (!relativeTarget || isAbsolute(relativeTarget)) {
+    throw new PathEscapeError(`Relative target must be non-empty and relative: "${relativeTarget}"`);
+  }
+  const normalized = relativeTarget.replaceAll("\\", "/");
+  const rawSegments = normalized.split("/").filter((s) => s.length > 0 && s !== ".");
+  if (rawSegments.length === 0) {
+    throw new PathEscapeError(`Relative target resolved to empty path: "${relativeTarget}"`);
+  }
+  for (const seg of rawSegments) {
+    if (seg === "..") {
+      throw new PathEscapeError(`Parent traversal is forbidden in target "${relativeTarget}"`);
+    }
+  }
+  return rawSegments;
+}
+
+function openNonBlockingNoFollow(filePath: string): number {
+  const flags =
+    constants.O_RDONLY |
+    (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0) |
+    (typeof constants.O_NONBLOCK === "number" ? constants.O_NONBLOCK : 0);
+
+  try {
+    return openSync(filePath, flags);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === "ELOOP") {
+      throw new PathEscapeError(`Refusing to follow symlink while reading "${filePath}"`);
+    }
+    throw error;
+  }
+}
+
+function openDirectoryNoFollow(dirPath: string): number {
+  const flags =
+    constants.O_RDONLY |
+    (typeof constants.O_DIRECTORY === "number" ? constants.O_DIRECTORY : 0) |
+    (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0);
+
+  try {
+    return openSync(dirPath, flags);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (code === "ELOOP") {
+      throw new PathEscapeError(`Refusing to traverse symlink directory "${dirPath}"`);
+    }
+    if (code === "ENOTDIR") {
+      try {
+        if (lstatSync(dirPath).isSymbolicLink()) {
+          throw new PathEscapeError(`Refusing to traverse symlink directory "${dirPath}"`);
+        }
+      } catch (statError) {
+        if (statError instanceof PathEscapeError) {
+          throw statError;
+        }
+      }
+      throw new UnsafeFileError("INVALID_FILE_TYPE", `Expected a directory at "${dirPath}"`);
+    }
+    throw error;
+  }
+}
+
+function supportsProcSelfFd(): boolean {
+  return process.platform === "linux" && existsSync("/proc/self/fd");
+}
+
+/**
+ * Walks from `authorizedRootPath` (never re-canonicalizing the root!) down
+ * `dirSegments` using kernel-pinned `/proc/self/fd/<fd>` descriptors on Linux.
+ * Rejects root replacement, ancestor replacement, or child symlink swaps.
+ */
+function openPinnedDirectoryOnLinux(
+  authorizedRootPath: string,
+  dirSegments: readonly string[],
+  options: { readonly createIfMissing?: boolean; readonly dirMode?: number } = {},
+): { readonly dirFd: number; readonly expectedDirPath: string } {
+  if (!isAbsolute(authorizedRootPath)) {
+    throw new PathEscapeError(`Authorized root must be absolute: "${authorizedRootPath}"`);
+  }
+
+  let curFd = openDirectoryNoFollow(authorizedRootPath);
+  let expectedDirPath = authorizedRootPath;
+  try {
+    const rootActual = realpathSync.native(`/proc/self/fd/${curFd}`);
+    if (rootActual !== authorizedRootPath) {
+      throw new PathEscapeError(
+        `Authorized root "${authorizedRootPath}" resolved to "${rootActual}" (possible root/ancestor replacement)`,
+      );
+    }
+
+    for (const seg of dirSegments) {
+      const nextExpected = join(expectedDirPath, seg);
+      const viaFdPath = `/proc/self/fd/${curFd}/${seg}`;
+
+      if (options.createIfMissing) {
+        try {
+          mkdirSync(viaFdPath, { mode: options.dirMode ?? 0o755 });
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException)?.code !== "EEXIST") {
+            throw error;
+          }
+        }
+      }
+
+      const nextFd = openDirectoryNoFollow(viaFdPath);
+      closeSync(curFd);
+      curFd = nextFd;
+      expectedDirPath = nextExpected;
+
+      const actualDir = realpathSync.native(`/proc/self/fd/${curFd}`);
+      if (actualDir !== expectedDirPath || !isPathInsideRoot(actualDir, authorizedRootPath)) {
+        throw new PathEscapeError(
+          `Directory "${expectedDirPath}" resolved to "${actualDir}", escaping "${authorizedRootPath}"`,
+        );
+      }
+    }
+
+    return { dirFd: curFd, expectedDirPath };
+  } catch (error) {
+    try {
+      closeSync(curFd);
+    } catch {
+      // Preserve original error.
+    }
+    throw error;
+  }
+}
+
+function readBoundedFromFd(
+  fd: number,
+  filePath: string,
+  maxBytes: number,
+  options: { readonly allowEmpty?: boolean } = {},
+): string {
+  const stat = fstatSync(fd);
+  if (!stat.isFile()) {
+    throw new UnsafeFileError("INVALID_FILE_TYPE", `Expected a regular file at "${filePath}"`);
+  }
+  if (!options.allowEmpty && stat.size === 0) {
+    throw new UnsafeFileError("EMPTY_FILE", `File is empty: "${filePath}"`);
+  }
+  if (stat.size > maxBytes) {
+    throw new UnsafeFileError(
+      "FILE_TOO_LARGE",
+      `File "${filePath}" exceeds ${maxBytes} bytes (size=${stat.size})`,
+    );
+  }
+
+  const buffer = Buffer.alloc(maxBytes + 1);
+  let offset = 0;
+  while (offset < buffer.length) {
+    const bytesRead = readSync(fd, buffer, offset, buffer.length - offset, null);
+    if (bytesRead === 0) {
+      break;
+    }
+    offset += bytesRead;
+  }
+
+  if (offset > maxBytes) {
+    throw new UnsafeFileError(
+      "FILE_TOO_LARGE",
+      `File "${filePath}" exceeded ${maxBytes} bytes while reading`,
+    );
+  }
+  if (!options.allowEmpty && offset === 0) {
+    throw new UnsafeFileError("EMPTY_FILE", `File is empty: "${filePath}"`);
+  }
+
+  return buffer.subarray(0, offset).toString("utf8");
+}
+
+/**
+ * Safely opens and reads a bounded regular UTF-8 file using O_NOFOLLOW | O_NONBLOCK
+ * so FIFOs never hang and symlinks are rejected at open() time.
+ */
+export function readSmallRegularFileNoFollow(
+  filePath: string,
+  maxBytes: number,
+  options: { readonly allowEmpty?: boolean } = {},
+): string {
+  const fd = openNonBlockingNoFollow(filePath);
+  try {
+    return readBoundedFromFd(fd, filePath, maxBytes, options);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Safely reads a bounded regular file under an already-authorized canonical root
+ * without re-canonicalizing the root. On Linux, pins every directory segment via
+ * `/proc/self/fd/<fd>` (blocking root replacement, ancestor swap, symlink swap, and FIFO hangs).
+ */
+export function readSmallRegularFileUnderRoot(
+  authorizedRootPath: string,
+  relativeTarget: string,
+  maxBytes: number,
+  options: {
+    readonly allowEmpty?: boolean;
+    /** Optional hook used strictly by white-box TOCTOU tests between pre-check and open. */
+    readonly onBeforeOpenForTest?: () => void;
+  } = {},
+): string {
+  if (!isAbsolute(authorizedRootPath)) {
+    throw new PathEscapeError(`Authorized root must be absolute: "${authorizedRootPath}"`);
+  }
+  const segments = splitSafeRelativeTarget(relativeTarget);
+  const dirSegments = segments.slice(0, -1);
+  const fileName = segments[segments.length - 1]!;
+  const expectedPath = join(authorizedRootPath, ...segments);
+
+  if (options.onBeforeOpenForTest) {
+    options.onBeforeOpenForTest();
+  }
+
+  if (supportsProcSelfFd()) {
+    const { dirFd } = openPinnedDirectoryOnLinux(authorizedRootPath, dirSegments);
+    try {
+      const fd = openNonBlockingNoFollow(`/proc/self/fd/${dirFd}/${fileName}`);
+      try {
+        const openedCanonicalPath = realpathSync.native(`/proc/self/fd/${fd}`);
+        if (
+          openedCanonicalPath !== expectedPath ||
+          !isPathInsideRoot(openedCanonicalPath, authorizedRootPath)
+        ) {
+          throw new PathEscapeError(
+            `Opened descriptor resolved to "${openedCanonicalPath}", escaping "${expectedPath}"`,
+          );
+        }
+        return readBoundedFromFd(fd, expectedPath, maxBytes, options);
+      } finally {
+        closeSync(fd);
+      }
+    } finally {
+      closeSync(dirFd);
+    }
+  }
+
+  // Portable fallback for non-Linux platforms without `/proc/self/fd`.
+  assertNoSymlinkSegments(authorizedRootPath, relativeTarget);
+  const fd = openNonBlockingNoFollow(expectedPath);
+  try {
+    const fdStat = fstatSync(fd);
+    assertNoSymlinkSegments(authorizedRootPath, relativeTarget);
+    const pathStat = lstatSync(expectedPath);
+    if (pathStat.dev !== fdStat.dev || pathStat.ino !== fdStat.ino) {
+      throw new PathEscapeError(
+        `Path "${expectedPath}" changed inode during open (possible ancestor swap)`,
+      );
+    }
+    return readBoundedFromFd(fd, expectedPath, maxBytes, options);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/**
+ * Atomically publishes a new file under `authorizedRootPath` without overwriting
+ * existing targets (`EEXIST` on collision). On Linux, all directory creation, temp
+ * file writes, hard-link publication, and cleanup happen strictly through a
+ * kernel-pinned `/proc/self/fd/<dirFd>` descriptor so neither root replacement
+ * nor managed subdirectory replacement can redirect writes outside `authorizedRootPath`.
+ */
+export function publishFileExclusiveUnderRoot(args: {
+  readonly authorizedRootPath: string;
+  readonly relativeTarget: string;
+  readonly content: string;
+  readonly fileMode?: number;
+  readonly dirMode?: number;
+  /** Optional hook used strictly by white-box TOCTOU tests right before directory/file ops. */
+  readonly onBeforePublishForTest?: () => void;
+}): string {
+  if (!isAbsolute(args.authorizedRootPath)) {
+    throw new PathEscapeError(`Authorized root must be absolute: "${args.authorizedRootPath}"`);
+  }
+  const segments = splitSafeRelativeTarget(args.relativeTarget);
+  const dirSegments = segments.slice(0, -1);
+  const fileName = segments[segments.length - 1]!;
+  const expectedPath = join(args.authorizedRootPath, ...segments);
+  const tmpName = `.${fileName}.${process.pid}.${randomUUID()}.tmp`;
+  const fileMode = args.fileMode ?? 0o644;
+
+  if (args.onBeforePublishForTest) {
+    args.onBeforePublishForTest();
+  }
+
+  if (supportsProcSelfFd()) {
+    const { dirFd } = openPinnedDirectoryOnLinux(args.authorizedRootPath, dirSegments, {
+      createIfMissing: true,
+      ...(args.dirMode !== undefined ? { dirMode: args.dirMode } : {}),
+    });
+    const tmpViaFd = `/proc/self/fd/${dirFd}/${tmpName}`;
+    const targetViaFd = `/proc/self/fd/${dirFd}/${fileName}`;
+
+    try {
+      const writeFlags =
+        constants.O_CREAT |
+        constants.O_EXCL |
+        constants.O_WRONLY |
+        (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0);
+
+      const tmpFd = openSync(tmpViaFd, writeFlags, fileMode);
+      try {
+        const tmpActual = realpathSync.native(`/proc/self/fd/${tmpFd}`);
+        if (!isPathInsideRoot(tmpActual, args.authorizedRootPath)) {
+          throw new PathEscapeError(
+            `Temporary publish file "${tmpActual}" escaped "${args.authorizedRootPath}"`,
+          );
+        }
+        const bytes = Buffer.from(args.content, "utf8");
+        let offset = 0;
+        while (offset < bytes.length) {
+          offset += writeSync(tmpFd, bytes, offset, bytes.length - offset);
+        }
+      } finally {
+        closeSync(tmpFd);
+      }
+
+      try {
+        linkSync(tmpViaFd, targetViaFd);
+      } finally {
+        try {
+          unlinkSync(tmpViaFd);
+        } catch {
+          // Ignore temp cleanup errors.
+        }
+      }
+
+      return expectedPath;
+    } finally {
+      closeSync(dirFd);
+    }
+  }
+
+  // Portable fallback for non-Linux platforms without `/proc/self/fd`.
+  const dirPath =
+    dirSegments.length > 0
+      ? assertNoSymlinkSegments(args.authorizedRootPath, join(...dirSegments))
+      : args.authorizedRootPath;
+  mkdirSync(dirPath, { recursive: true, mode: args.dirMode ?? 0o755 });
+  const targetPath = assertNoSymlinkSegments(args.authorizedRootPath, args.relativeTarget);
+  const tmpPath = join(dirPath, tmpName);
+  writeFileSync(tmpPath, args.content, { encoding: "utf8", mode: fileMode, flag: "wx" });
+  try {
+    linkSync(tmpPath, targetPath);
+  } finally {
+    try {
+      unlinkSync(tmpPath);
+    } catch {
+      // Ignore temp cleanup errors.
+    }
+  }
+  return targetPath;
+}

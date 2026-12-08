@@ -1,0 +1,357 @@
+import type { DbAdapter } from "../index.js";
+
+export interface Migration {
+  readonly version: number;
+  readonly name: string;
+  readonly upSql?: string;
+  readonly up?: (db: DbAdapter) => void;
+  /**
+   * Required by SQLite's 12-step ALTER TABLE rebuild procedure when redefining
+   * constraints on tables referenced by foreign keys. Foreign keys are re-enabled
+   * immediately and verified via `PRAGMA foreign_key_check` before commit.
+   */
+  readonly requiresForeignKeysOff?: boolean;
+}
+
+export interface MigrationRunResult {
+  readonly appliedVersions: readonly number[];
+  readonly currentVersion: number;
+}
+
+export const SCHEMA_VERSION = 2;
+
+function runV2Upgrade(db: DbAdapter): void {
+  const scopeCols = db.all<{ name: string }>("PRAGMA table_info(scopes)");
+  const colNames = new Set(scopeCols.map((c) => String(c.name)));
+  const hasInstanceColumns =
+    colNames.has("clone_instance_id") && colNames.has("worktree_instance_id");
+
+  const copyScopesSql = hasInstanceColumns
+    ? `
+      INSERT INTO scopes_v2 (
+        scope_id, workspace_id, project_id, clone_instance_id, worktree_instance_id,
+        clone_root_path, worktree_path, git_ref,
+        revision, schema_version, content_hash, created_at, updated_at
+      )
+      SELECT
+        scope_id, workspace_id, project_id,
+        clone_instance_id,
+        worktree_instance_id,
+        clone_root_path, worktree_path, git_ref,
+        revision, 2, content_hash, created_at, updated_at
+      FROM scopes;
+    `
+    : `
+      INSERT INTO scopes_v2 (
+        scope_id, workspace_id, project_id, clone_instance_id, worktree_instance_id,
+        clone_root_path, worktree_path, git_ref,
+        revision, schema_version, content_hash, created_at, updated_at
+      )
+      SELECT
+        scope_id, workspace_id, project_id,
+        'legacy_unbound_' || scope_id,
+        'legacy_unbound_' || scope_id,
+        clone_root_path, worktree_path, git_ref,
+        revision, 2, content_hash, created_at, updated_at
+      FROM scopes;
+    `;
+
+  db.exec(`
+    CREATE TABLE scopes_v2 (
+      scope_id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL DEFAULT 'local-default',
+      project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE RESTRICT,
+      clone_instance_id TEXT NOT NULL,
+      worktree_instance_id TEXT NOT NULL,
+      clone_root_path TEXT NOT NULL,
+      worktree_path TEXT NOT NULL,
+      git_ref TEXT NOT NULL,
+      revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+      schema_version INTEGER NOT NULL DEFAULT 2,
+      content_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE (project_id, clone_instance_id, worktree_instance_id, worktree_path, git_ref)
+    );
+
+    ${copyScopesSql}
+
+    DROP TABLE scopes;
+    ALTER TABLE scopes_v2 RENAME TO scopes;
+
+    CREATE INDEX IF NOT EXISTS idx_scopes_project
+      ON scopes(project_id);
+
+    DROP TRIGGER IF EXISTS trg_audit_events_no_update;
+    DROP TRIGGER IF EXISTS trg_audit_events_no_delete;
+
+    CREATE TABLE audit_events_v2 (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_id TEXT NOT NULL UNIQUE,
+      workspace_id TEXT NOT NULL DEFAULT 'local-default',
+      project_id TEXT NOT NULL,
+      scope_id TEXT,
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('project', 'scope', 'task', 'handoff')),
+      entity_id TEXT NOT NULL,
+      entity_revision INTEGER NOT NULL CHECK (entity_revision >= 1),
+      event_type TEXT NOT NULL,
+      actor_type TEXT NOT NULL CHECK (actor_type IN ('human', 'agent', 'system_hook', 'cli_unverified')),
+      actor_id TEXT NOT NULL,
+      source_origin TEXT NOT NULL,
+      idempotency_key TEXT UNIQUE,
+      request_fingerprint TEXT,
+      schema_version INTEGER NOT NULL DEFAULT 2,
+      before_json TEXT,
+      after_json TEXT,
+      payload_json TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    INSERT INTO audit_events_v2 (
+      seq, event_id, workspace_id, project_id, scope_id, entity_type, entity_id,
+      entity_revision, event_type, actor_type, actor_id, source_origin,
+      idempotency_key, request_fingerprint, schema_version,
+      before_json, after_json, payload_json, content_hash, created_at
+    )
+    SELECT
+      seq, event_id, workspace_id, project_id, scope_id, entity_type, entity_id,
+      entity_revision, event_type, actor_type, actor_id, source_origin,
+      idempotency_key, request_fingerprint, schema_version,
+      before_json, after_json, payload_json, content_hash, created_at
+    FROM audit_events;
+
+    DROP TABLE audit_events;
+    ALTER TABLE audit_events_v2 RENAME TO audit_events;
+
+    CREATE INDEX IF NOT EXISTS idx_audit_events_entity
+      ON audit_events(project_id, entity_type, entity_id, seq);
+
+    CREATE TRIGGER trg_audit_events_no_update
+    BEFORE UPDATE ON audit_events
+    BEGIN
+      SELECT RAISE(ABORT, 'audit_events is append-only');
+    END;
+
+    CREATE TRIGGER trg_audit_events_no_delete
+    BEFORE DELETE ON audit_events
+    BEGIN
+      SELECT RAISE(ABORT, 'audit_events is append-only');
+    END;
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_handoffs_one_active_per_scope
+      ON handoffs(project_id, scope_id)
+      WHERE state = 'active';
+  `);
+}
+
+/**
+ * Append-only versioned migrations (never mutate an already-issued migration version):
+ * - v1: initial v0.1a core tables
+ * - v2: upgrades both path-only v1 DBs (marking legacy scopes `legacy_unbound_<id>` so
+ *       replacement repos never inherit them) and instance-aware v1 DBs (preserving their
+ *       verified `clone_instance_id` / `worktree_instance_id` columns intact), adds
+ *       `cli_unverified` actor_type, and enforces single-active handoff partial unique index.
+ */
+export const CORE_MIGRATIONS: readonly Migration[] = [
+  {
+    version: 1,
+    name: "v01a_core_schema",
+    upSql: `
+      CREATE TABLE IF NOT EXISTS projects (
+        project_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL DEFAULT 'local-default',
+        slug TEXT NOT NULL,
+        canonical_root_path TEXT NOT NULL,
+        state TEXT NOT NULL DEFAULT 'ACTIVE' CHECK (state IN ('ACTIVE', 'HIBERNATED', 'ARCHIVED')),
+        token_budget INTEGER NOT NULL DEFAULT 2400 CHECK (token_budget > 0),
+        revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+        schema_version INTEGER NOT NULL DEFAULT 1,
+        content_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS scopes (
+        scope_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL DEFAULT 'local-default',
+        project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE RESTRICT,
+        clone_root_path TEXT NOT NULL,
+        worktree_path TEXT NOT NULL,
+        git_ref TEXT NOT NULL,
+        revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+        schema_version INTEGER NOT NULL DEFAULT 1,
+        content_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        UNIQUE (project_id, worktree_path, git_ref)
+      );
+
+      CREATE TABLE IF NOT EXISTS tasks (
+        task_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL DEFAULT 'local-default',
+        project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE RESTRICT,
+        scope_id TEXT NOT NULL REFERENCES scopes(scope_id) ON DELETE RESTRICT,
+        title TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'ready' CHECK (status IN ('ready', 'in_progress', 'suspended', 'done', 'archived')),
+        priority TEXT NOT NULL DEFAULT 'P1' CHECK (priority IN ('P0', 'P1', 'P2', 'P3')),
+        claimed_by_actor_id TEXT,
+        claimed_at TEXT,
+        acceptance_command TEXT,
+        verification_evidence_json TEXT,
+        resume_trigger TEXT,
+        discovered_from_task_id TEXT,
+        revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+        schema_version INTEGER NOT NULL DEFAULT 1,
+        content_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS handoffs (
+        handoff_id TEXT PRIMARY KEY,
+        workspace_id TEXT NOT NULL DEFAULT 'local-default',
+        project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE RESTRICT,
+        scope_id TEXT NOT NULL REFERENCES scopes(scope_id) ON DELETE RESTRICT,
+        task_id TEXT REFERENCES tasks(task_id) ON DELETE SET NULL,
+        from_actor_id TEXT NOT NULL,
+        done_summary TEXT NOT NULL,
+        next_first_action TEXT NOT NULL,
+        open_questions TEXT NOT NULL DEFAULT '',
+        blockers TEXT NOT NULL DEFAULT '',
+        token_count INTEGER NOT NULL CHECK (token_count >= 0 AND token_count <= 500),
+        state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'consumed', 'archived')),
+        revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+        schema_version INTEGER NOT NULL DEFAULT 1,
+        content_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS audit_events (
+        seq INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_id TEXT NOT NULL UNIQUE,
+        workspace_id TEXT NOT NULL DEFAULT 'local-default',
+        project_id TEXT NOT NULL,
+        scope_id TEXT,
+        entity_type TEXT NOT NULL CHECK (entity_type IN ('project', 'scope', 'task', 'handoff')),
+        entity_id TEXT NOT NULL,
+        entity_revision INTEGER NOT NULL CHECK (entity_revision >= 1),
+        event_type TEXT NOT NULL,
+        actor_type TEXT NOT NULL CHECK (actor_type IN ('human', 'agent', 'system_hook')),
+        actor_id TEXT NOT NULL,
+        source_origin TEXT NOT NULL,
+        idempotency_key TEXT UNIQUE,
+        request_fingerprint TEXT,
+        schema_version INTEGER NOT NULL DEFAULT 1,
+        before_json TEXT,
+        after_json TEXT,
+        payload_json TEXT NOT NULL,
+        content_hash TEXT NOT NULL,
+        created_at TEXT NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_scopes_project
+        ON scopes(project_id);
+
+      CREATE INDEX IF NOT EXISTS idx_tasks_project_scope_status
+        ON tasks(project_id, scope_id, status);
+
+      CREATE INDEX IF NOT EXISTS idx_handoffs_scope_state
+        ON handoffs(project_id, scope_id, state);
+
+      CREATE INDEX IF NOT EXISTS idx_audit_events_entity
+        ON audit_events(project_id, entity_type, entity_id, seq);
+
+      CREATE TRIGGER IF NOT EXISTS trg_audit_events_no_update
+      BEFORE UPDATE ON audit_events
+      BEGIN
+        SELECT RAISE(ABORT, 'audit_events is append-only');
+      END;
+
+      CREATE TRIGGER IF NOT EXISTS trg_audit_events_no_delete
+      BEFORE DELETE ON audit_events
+      BEGIN
+        SELECT RAISE(ABORT, 'audit_events is append-only');
+      END;
+    `,
+  },
+  {
+    version: 2,
+    name: "v01a_instance_binding_and_handoff_guard",
+    requiresForeignKeysOff: true,
+    up: runV2Upgrade,
+  },
+];
+
+export function runMigrations(
+  db: DbAdapter,
+  migrations: readonly Migration[] = CORE_MIGRATIONS,
+): MigrationRunResult {
+  const sorted = [...migrations].sort((a, b) => a.version - b.version);
+  const appliedVersions: number[] = [];
+
+  const needsForeignKeysOff = sorted.some((m) => m.requiresForeignKeysOff === true);
+  if (needsForeignKeysOff) {
+    db.exec("PRAGMA foreign_keys = OFF;");
+  }
+
+  let currentVersion = 0;
+  try {
+    currentVersion = db.transaction((tx) => {
+      tx.exec(`
+        CREATE TABLE IF NOT EXISTS schema_migrations (
+          version INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          applied_at TEXT NOT NULL
+        );
+      `);
+
+      const appliedRows = tx.all<{ version: number }>(
+        "SELECT version FROM schema_migrations ORDER BY version ASC",
+      );
+      const appliedSet = new Set(appliedRows.map((row) => Number(row.version)));
+
+      for (const migration of sorted) {
+        if (appliedSet.has(migration.version)) {
+          continue;
+        }
+        if (migration.up) {
+          migration.up(tx);
+        } else if (migration.upSql) {
+          tx.exec(migration.upSql);
+        } else {
+          throw new Error(`Migration v${migration.version} has neither up() nor upSql`);
+        }
+        tx.run(
+          "INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)",
+          [migration.version, migration.name, new Date().toISOString()],
+        );
+        appliedVersions.push(migration.version);
+      }
+
+      if (appliedVersions.length > 0 && needsForeignKeysOff) {
+        const fkViolations = tx.all("PRAGMA foreign_key_check;");
+        if (fkViolations.length > 0) {
+          throw new Error(
+            `Migration failed foreign_key_check with ${fkViolations.length} violation(s)`,
+          );
+        }
+      }
+
+      const latest = tx.get<{ version: number | null }>(
+        "SELECT MAX(version) AS version FROM schema_migrations",
+      );
+      return Number(latest?.version ?? 0);
+    });
+  } finally {
+    if (needsForeignKeysOff) {
+      db.exec("PRAGMA foreign_keys = ON;");
+    }
+  }
+
+  return {
+    appliedVersions,
+    currentVersion,
+  };
+}

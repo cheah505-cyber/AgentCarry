@@ -1,0 +1,268 @@
+import { execFileSync } from "node:child_process";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, lstatSync, realpathSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+
+import {
+  PathEscapeError,
+  isPathInsideRoot,
+  publishFileExclusiveUnderRoot,
+  readSmallRegularFileUnderRoot,
+} from "./path-safety.js";
+
+const GIT_ENV_STRIP_KEYS = [
+  "GIT_DIR",
+  "GIT_WORK_TREE",
+  "GIT_COMMON_DIR",
+  "GIT_INDEX_FILE",
+  "GIT_OBJECT_DIRECTORY",
+  "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+  "GIT_SUPER_PREFIX",
+  "GIT_CEILING_DIRECTORIES",
+  "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+] as const;
+
+const CLONE_INSTANCE_FILE = "agentcarry-clone-id";
+const WORKTREE_INSTANCE_FILE = "agentcarry-worktree-id";
+const SAFE_INSTANCE_ID_RE = /^[a-zA-Z0-9_-]{8,80}$/;
+const GIT_TIMEOUT_MS = 5000;
+
+export class NotAGitRepositoryError extends Error {
+  readonly code = "NOT_A_GIT_REPO";
+
+  constructor(cwd: string) {
+    super(`Directory is not inside a Git repository: "${cwd}"`);
+    this.name = "NotAGitRepositoryError";
+  }
+}
+
+export interface ResolvedGitContext {
+  readonly canonicalCwd: string;
+  readonly worktreePath: string;
+  readonly gitDir: string;
+  readonly commonGitDir: string;
+  readonly cloneRootPath: string;
+  readonly gitRef: string;
+}
+
+export interface LocalInstanceIdentity {
+  readonly cloneInstanceId: string;
+  readonly worktreeInstanceId: string;
+}
+
+function buildSanitizedGitEnv(): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of GIT_ENV_STRIP_KEYS) {
+    delete env[key];
+  }
+  return env;
+}
+
+function stripSingleTrailingNewline(output: string): string {
+  return output.replace(/\r?\n$/, "");
+}
+
+function runGit(cwd: string, args: readonly string[]): string {
+  const out = execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: buildSanitizedGitEnv(),
+    timeout: GIT_TIMEOUT_MS,
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+  return stripSingleTrailingNewline(out);
+}
+
+function tryRunGit(cwd: string, args: readonly string[]): string | null {
+  try {
+    return runGit(cwd, args);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Detects an in-repo symlink that escapes outside its enclosing Git worktree
+ * (e.g. `<repo>/escape-link -> /tmp/outside`), while still allowing external
+ * symlink aliases that point into a repo (e.g. `/tmp/repo-alias -> /tmp/repo`).
+ */
+function assertNotInRepoEscapingSymlink(rawCwd: string, canonicalCwd: string): void {
+  const lexicalCwd = resolve(rawCwd);
+  if (lexicalCwd === canonicalCwd) {
+    return;
+  }
+
+  let cursor = lexicalCwd;
+  while (true) {
+    const parent = dirname(cursor);
+    if (parent === cursor) {
+      return;
+    }
+    if (existsSync(cursor) && lstatSync(cursor).isSymbolicLink()) {
+      const parentCanonical = realpathSync.native(parent);
+      const enclosingRoot = tryRunGit(parentCanonical, ["rev-parse", "--show-toplevel"]);
+      if (enclosingRoot) {
+        const canonicalEnclosingRoot = realpathSync.native(enclosingRoot);
+        if (!isPathInsideRoot(canonicalCwd, canonicalEnclosingRoot)) {
+          throw new PathEscapeError(
+            `Symlink "${cursor}" escapes enclosing Git root "${canonicalEnclosingRoot}" to "${canonicalCwd}"`,
+          );
+        }
+      }
+    }
+    cursor = parent;
+  }
+}
+
+function readInstanceFile(dirPath: string, fileName: string): string | null {
+  let raw: string;
+  try {
+    raw = readSmallRegularFileUnderRoot(dirPath, fileName, 256).trim();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      return null;
+    }
+    throw error;
+  }
+  if (!SAFE_INSTANCE_ID_RE.test(raw)) {
+    throw new Error(`Invalid local AgentCarry instance identifier in "${join(dirPath, fileName)}"`);
+  }
+  return raw;
+}
+
+function ensureInstanceFile(dirPath: string, fileName: string, prefix: string): string {
+  const existing = readInstanceFile(dirPath, fileName);
+  if (existing) {
+    return existing;
+  }
+
+  const candidateId = `${prefix}_${randomUUID().replace(/-/g, "")}`;
+  try {
+    publishFileExclusiveUnderRoot({
+      authorizedRootPath: dirPath,
+      relativeTarget: fileName,
+      content: `${candidateId}\n`,
+      fileMode: 0o600,
+    });
+    return candidateId;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "EEXIST") {
+      const winner = readInstanceFile(dirPath, fileName);
+      if (winner) {
+        return winner;
+      }
+    }
+    throw error;
+  }
+}
+
+/**
+ * Strictly read-only lookup of local non-Git-cloned instance IDs.
+ * Returns null if this clone or worktree has never been explicitly initialized.
+ */
+export function readLocalInstanceIdentity(git: ResolvedGitContext): LocalInstanceIdentity | null {
+  const cloneInstanceId = readInstanceFile(git.commonGitDir, CLONE_INSTANCE_FILE);
+  const worktreeInstanceId = readInstanceFile(git.gitDir, WORKTREE_INSTANCE_FILE);
+  if (!cloneInstanceId || !worktreeInstanceId) {
+    return null;
+  }
+  return { cloneInstanceId, worktreeInstanceId };
+}
+
+/**
+ * Ensures non-Git-cloned instance markers exist inside `.git` admin directories.
+ * Because `.git/` is never copied by `git clone` or recreated at a reused path,
+ * a replacement repository at the same path cannot inherit an old clone's scope.
+ */
+export function ensureLocalInstanceIdentity(git: ResolvedGitContext): LocalInstanceIdentity {
+  const cloneInstanceId = ensureInstanceFile(git.commonGitDir, CLONE_INSTANCE_FILE, "clone");
+  const worktreeInstanceId = ensureInstanceFile(git.gitDir, WORKTREE_INSTANCE_FILE, "wt");
+  return { cloneInstanceId, worktreeInstanceId };
+}
+
+/**
+ * Resolves canonical Git clone, worktree, and branch/HEAD ref for `cwd`.
+ */
+export function resolveGitContext(cwd: string): ResolvedGitContext {
+  const lexicalCwd = resolve(cwd);
+  if (!existsSync(lexicalCwd)) {
+    throw new NotAGitRepositoryError(cwd);
+  }
+  const canonicalCwd = realpathSync.native(lexicalCwd);
+
+  assertNotInRepoEscapingSymlink(lexicalCwd, canonicalCwd);
+
+  const rawTopLevel = tryRunGit(canonicalCwd, ["rev-parse", "--show-toplevel"]);
+  if (!rawTopLevel) {
+    throw new NotAGitRepositoryError(canonicalCwd);
+  }
+
+  const worktreePath = realpathSync.native(rawTopLevel);
+  if (!isPathInsideRoot(canonicalCwd, worktreePath)) {
+    throw new PathEscapeError(
+      `Working directory "${canonicalCwd}" is outside resolved Git worktree "${worktreePath}"`,
+    );
+  }
+
+  const rawGitDir = runGit(worktreePath, ["rev-parse", "--path-format=absolute", "--git-dir"]);
+  const gitDir = realpathSync.native(rawGitDir);
+
+  const rawCommonGitDir = runGit(worktreePath, [
+    "rev-parse",
+    "--path-format=absolute",
+    "--git-common-dir",
+  ]);
+  const commonGitDir = realpathSync.native(rawCommonGitDir);
+  const cloneRootPath =
+    commonGitDir.endsWith("/.git") || commonGitDir.endsWith("\\.git")
+      ? dirname(commonGitDir)
+      : commonGitDir;
+
+  const symbolicRef = tryRunGit(worktreePath, ["symbolic-ref", "--quiet", "HEAD"]);
+  let gitRef: string;
+  if (symbolicRef) {
+    gitRef = symbolicRef;
+  } else {
+    const commitSha = tryRunGit(worktreePath, ["rev-parse", "--verify", "HEAD"]);
+    if (!commitSha) {
+      throw new Error(`Unable to determine Git branch or HEAD commit in "${worktreePath}"`);
+    }
+    gitRef = `detached:${commitSha}`;
+  }
+
+  return {
+    canonicalCwd,
+    worktreePath,
+    gitDir,
+    commonGitDir,
+    cloneRootPath,
+    gitRef,
+  };
+}
+
+/**
+ * Deterministically derives a scope ID bound to project, local clone/worktree
+ * instance IDs, paths, and Git ref.
+ */
+export function deriveScopeId(args: {
+  readonly projectId: string;
+  readonly cloneInstanceId: string;
+  readonly worktreeInstanceId: string;
+  readonly cloneRootPath: string;
+  readonly worktreePath: string;
+  readonly gitRef: string;
+}): string {
+  const digest = createHash("sha256")
+    .update(
+      [
+        args.projectId,
+        args.cloneInstanceId,
+        args.worktreeInstanceId,
+        args.cloneRootPath,
+        args.worktreePath,
+        args.gitRef,
+      ].join("\0"),
+    )
+    .digest("hex");
+  return `scope_${digest.slice(0, 16)}`;
+}

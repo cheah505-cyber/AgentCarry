@@ -1,6 +1,7 @@
 /**
- * Capability-matrix host adapter contracts (DEC-01 / Pre-Phase 0 review).
- * Avoids blanket Tier 1 assumptions across heterogeneous Agent hosts.
+ * Capability-matrix host adapter contracts (DEC-01 / Phase 0 audit L2).
+ * Hook capabilities remain explicitly unverified (`false`) until empirically
+ * validated against a pinned host version and invocation mode in AC-008.
  */
 
 export interface HostCapabilities {
@@ -14,6 +15,7 @@ export interface HostCapabilities {
 export interface HostAdapterDescriptor {
   readonly hostId: string;
   readonly displayName: string;
+  readonly verified: boolean;
   readonly minVerifiedVersion?: string;
   readonly capabilities: HostCapabilities;
   readonly fallbackEntrypoint: "cli-wrapper" | "rules-bridge" | "mcp";
@@ -23,36 +25,39 @@ export const DEFAULT_HOST_CAPABILITY_MATRIX: readonly HostAdapterDescriptor[] = 
   {
     hostId: "claude-code",
     displayName: "Claude Code",
+    verified: false,
     capabilities: {
-      sessionStartInjection: true,
-      preToolBlock: true,
-      postToolContext: true,
-      postCompactRecovery: true,
-      stdioMcp: true,
+      sessionStartInjection: false,
+      preToolBlock: false,
+      postToolContext: false,
+      postCompactRecovery: false,
+      stdioMcp: false,
     },
     fallbackEntrypoint: "cli-wrapper",
   },
   {
     hostId: "codex-cli",
     displayName: "Codex CLI",
+    verified: false,
     capabilities: {
-      sessionStartInjection: true,
-      preToolBlock: true,
-      postToolContext: true,
+      sessionStartInjection: false,
+      preToolBlock: false,
+      postToolContext: false,
       postCompactRecovery: false,
-      stdioMcp: true,
+      stdioMcp: false,
     },
     fallbackEntrypoint: "cli-wrapper",
   },
   {
     hostId: "generic-agent",
     displayName: "Generic CLI / IDE Agent",
+    verified: false,
     capabilities: {
       sessionStartInjection: false,
       preToolBlock: false,
       postToolContext: false,
       postCompactRecovery: false,
-      stdioMcp: true,
+      stdioMcp: false,
     },
     fallbackEntrypoint: "rules-bridge",
   },

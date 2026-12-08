@@ -1,7 +1,7 @@
 # HANDOFF — AgentCarry（智续）
 
 - **Updated**: 2026-12-08
-- **Stage**: Phase 0 进行中（`AC-001`、`AC-002` 已完成并推送至私有仓 `cheah505-cyber/AgentCarry` → 启动 `AC-003`）
+- **Stage**: Phase 0（`AC-001` ~ `AC-004`）已验收结案并推送至 `origin/main` → 准备启动 Phase 1 / v0.1a（`AC-005`）
 - **Branch / Workspace**: `<repo-root>`
 
 ## 已完成（Done）
@@ -14,7 +14,10 @@
    - 数据边界：SQLite 存 `~/.agentcarry/projects/<project_id>/state.db`（按 `worktree/branch` 隔离现场）为动态事实源；Git 放 `project.toml`/ADR/只读 `PROJECT_INDEX.md`，**彻底禁止 Markdown 自动反向写回**。
    - 范围收敛：Phase 0/1 按 v0.1a（第 1–2 周极速打穿接班与版本化验收闭环）→ v0.1b（第 3–4 周叠加 L1 零和防膨胀、核心安全与 MCP）两段式推进。
 
-6. 完成 **`AC-002`** 单包模块化 TypeScript 骨架搭建（`package.json`、`tsconfig.json`、`src/{core,security,adapters,mcp,cli}`、`test/cli.test.ts`），已在 Node `v24.23.0` 上通过 `typecheck`、`test`（5/5）与 `ac --help` 验证；已将 `docs/sessions/*.transcript.jsonl` 写入 `.gitignore`。
+6. 完成 **`AC-002`** 单包模块化 TypeScript 骨架搭建，完成本仓双提交（`3231e39`、`548a865`）并建立私有 GitHub 仓 `https://github.com/cheah505-cyber/AgentCarry` 完成推送。
+7. 完成 **`AC-003`** 数据库底座：`src/core/db/node-sqlite-adapter.ts`、`src/core/db/migrations.ts`、`src/core/db/state-store.ts` 及 `test/state-store.test.ts`（幂等迁移、WAL 并发认领竞态、事务回滚、旧修订拒绝、审计只追加）。
+8. 完成 **`AC-004`** 作用域与初始化底座：`src/core/scope/{path-safety,git-scope,manifest,init}.ts`、`ac init` CLI 接入与 `test/scope-init.test.ts`（18/18 全绿，覆盖子目录、外部软链、出根软链与 Manifest 软链逃逸、恶意 `project_id` 穿越、嵌套 Marker、双 Worktree 隔离、新克隆空初始化与克隆间硬隔离、Detached HEAD）。
+9. 完成 **Phase 0 双盲代码体检 + Codex 终检全部闭环修复**（`docs/reviews/2026-12-08-phase0-audit.md`）：关闭双形态 `v1 → v2` 迁移升级、`O_NONBLOCK` 防 FIFO 挂死、Linux `/proc/self/fd/<dirFd>` 锚定目录句柄防根目录/子目录替换读写、可撤销作用域 `tx` + 原生 Promise 隔离 + 违规写锁定防异步/自定义 thenable 漏写，22/22 测试全绿。
 
 ## 关键已否决事项（What NOT to Do）
 - ❌ **不做纯通用记忆中间件**（如 Mem0 模式，易被大厂原生记忆吞噬）。
@@ -27,4 +30,4 @@
 - *暂无阻塞项*
 
 ## 下一步第一动作（Next First Action）
-认领 `TASKS.md` 中的 `AC-003`：落地薄 `DbAdapter(node:sqlite)` 与 v0.1a 极简 SQLite WAL Schema（`projects` / `scopes` / `tasks` / `handoffs` / `audit_events`）及同事务事件日志。
+认领 `TASKS.md` 中的 `AC-005`（实现 `ac prime` 静态前缀 + 动态尾缀编译器与单向只读导出 `PROJECT_INDEX.md`），启动 Phase 1 / v0.1a 第 2 周自用接班闭环。
