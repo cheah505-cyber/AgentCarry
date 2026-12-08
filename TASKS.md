@@ -69,9 +69,9 @@
 - [x] **`AC-012`** | status: `done` | priority: `P0` | depends_on: `AC-008, AC-009, AC-011`
   - **目标**：补齐 Cursor / Antigravity / Gemini CLI 适配，跑通 `evals/` 公开防漂移与 Token 节省基准测试。
   - **DoD**：3 个生态宿主只读配置生成器与能力矩阵条目（诚实标 `verified: false` 待实机签收）全通过单测；`npm run evals` 在隔离沙箱稳定复现 100% 缓存前缀稳定、正向 Token 节省与 6/6 防漂移/安全探针全通过。（已验证：57/57 全绿，`npm run evals` 6/6 PASS，缓存前缀 100% 稳定，`ac prime` 节省 36.4%，稳态增量节省 100%）
-- [ ] **`AC-013`** | status: `in_progress` | priority: `P0` | depends_on: `AC-009, AC-010, AC-011, AC-012`
-  - **目标**：开源 v1.0 发布（`LICENSE`、`README.md`、`npm pack` 打包验证 + GitHub Release `v1.0.0` + `npm publish` + 宣发）。
-  - **当前进展**：已完成 `1.0.0` 升版、脱敏与打包验收、`v1.0.0` tag 与 GitHub Release 发布（4 大主流宿主均已实机 `verified: true`）；仅余用户本机 `npm login && npm publish` 后关闭 `[x]`。
+- [x] **`AC-013`** | status: `done` | priority: `P0` | depends_on: `AC-009, AC-010, AC-011, AC-012`
+  - **目标**：开源 v1.0 发布（`LICENSE`、`README.md` / `README.zh-CN.md`、`npm pack` 打包验证 + GitHub Release + `npm publish` + 宣发资产）。
+  - **验收证据**：`@agentcarry/cli@1.0.0` 已上线 npmjs（`bin: ac, agentcarry` 正常）；完成两轮 Codex + GLM 双盲文档与实跑复核并 100% 收口（含根治 `src/cli/shared.ts` 真实内核 PTY `APPROVE` `EAGAIN` 缺陷、统一单一版本源 `src/version.ts`、中英独立 README 与脱敏签收报告），以 **`v1.0.1`** 推送并发布 GitHub Release + 同步 GitHub About/Topics/Homepage（61/61 全绿，`evals` 6/6 PASS）。
 - [ ] **`AC-014`** [Phase 3] 上线 `AgentCarry Pro` 端到端加密云同步（Event Log E2EE Sync）与订阅支付闭环。
 
 ---

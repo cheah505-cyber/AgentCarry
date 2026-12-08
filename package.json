@@ -1,7 +1,7 @@
 {
-  "name": "agentcarry",
-  "version": "1.0.0",
-  "description": "Local-first, vendor-neutral, security-first AI Agent project continuity and governance engine.",
+  "name": "@agentcarry/cli",
+  "version": "1.0.1",
+  "description": "Local-first, vendor-neutral, security-first AI Agent project continuity and governance engine",
   "license": "MIT",
   "type": "module",
   "homepage": "https://github.com/cheah505-cyber/AgentCarry#readme",
@@ -9,24 +9,35 @@
     "url": "https://github.com/cheah505-cyber/AgentCarry/issues"
   },
   "keywords": [
-    "ai-agent",
+    "ai-agents",
+    "coding-agents",
+    "agent-handoff",
     "mcp",
+    "mcp-server",
     "claude-code",
-    "codex",
-    "continuity",
+    "codex-cli",
+    "cursor",
+    "google-antigravity",
+    "git-worktree",
+    "context-engineering",
+    "prompt-caching",
+    "developer-tools",
     "local-first",
     "sqlite"
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/cheah505-cyber/AgentCarry.git"
+    "url": "git+https://github.com/cheah505-cyber/AgentCarry.git"
+  },
+  "publishConfig": {
+    "access": "public"
   },
   "engines": {
     "node": ">=24.0.0"
   },
   "bin": {
-    "agentcarry": "./dist/cli/index.js",
-    "ac": "./dist/cli/index.js"
+    "agentcarry": "dist/cli/index.js",
+    "ac": "dist/cli/index.js"
   },
   "exports": {
     ".": "./dist/index.js"
@@ -35,7 +46,8 @@
     "dist",
     "evals/run-benchmarks.mjs",
     "LICENSE",
-    "README.md"
+    "README.md",
+    "README.zh-CN.md"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.json && node -e \"import('node:fs').then(fs => { try { fs.chmodSync('dist/cli/index.js', 0o755); } catch {} })\"",

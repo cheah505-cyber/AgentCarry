@@ -34,8 +34,10 @@ import { SECURITY_BOUNDARY_NOTICE } from "../security/index.js";
  * - Always derives `actorType: "agent"` server-side so MCP callers can never self-elevate.
  */
 
+import { PACKAGE_VERSION } from "../version.js";
+
 export const MCP_SERVER_NAME = "agentcarry";
-export const MCP_SERVER_VERSION = "0.1.0-alpha.0";
+export const MCP_SERVER_VERSION = PACKAGE_VERSION;
 
 export const FORBIDDEN_MCP_ARG_KEYS = new Set<string>([
   "project_id",

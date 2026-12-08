@@ -60,7 +60,7 @@ export const DEFAULT_HOST_CAPABILITY_MATRIX: readonly HostAdapterDescriptor[] = 
   },
   {
     hostId: "cursor",
-    displayName: "Cursor IDE",
+    displayName: "Cursor CLI",
     verified: true,
     minVerifiedVersion: "2026.12.04",
     protocolAdapterImplemented: true,
@@ -73,7 +73,7 @@ export const DEFAULT_HOST_CAPABILITY_MATRIX: readonly HostAdapterDescriptor[] = 
     },
     fallbackEntrypoint: "rules-bridge",
     notes:
-      "Live-verified on cursor-agent 2026.12.04-3564be9 (2026-12-09): `.cursor/mcp.json` + `.cursor/rules/agentcarry.mdc` + stdio MCP (`carry_prime`/`carry_task_claim`/`carry_handoff_save`) + `ac verify`/`task done` completed zero-copy cold handoff from Antigravity; see docs/reviews/2026-12-09-ecosystem-live-signoff.md.",
+      "Live-verified on cursor-agent 2026.12.04-3564be9 CLI (desktop IDE not separately tested; 2026-12-09): `.cursor/mcp.json` + `.cursor/rules/agentcarry.mdc` + stdio MCP (`carry_prime`/`carry_task_claim`/`carry_handoff_save`) + `ac verify`/`task done` completed zero-copy cold handoff from Antigravity; see docs/reviews/2026-12-09-ecosystem-live-signoff.md.",
   },
   {
     hostId: "antigravity",

@@ -1,4 +1,8 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 
@@ -32,8 +36,12 @@ describe("AC-002 skeleton smoke tests", () => {
       stderr: () => {},
     });
 
+    const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as {
+      version: string;
+    };
     assert.equal(code, 0);
     assert.equal(stdout.trim(), AGENTCARRY_VERSION);
+    assert.equal(stdout.trim(), pkg.version);
   });
 
   it("returns exit code 2 for unknown command", () => {
@@ -65,6 +73,77 @@ describe("AC-002 skeleton smoke tests", () => {
       assert.equal(row?.val, "ok");
     } finally {
       db.close();
+    }
+  });
+
+  it("handles real kernel PTY delayed human APPROVE and explicit decline without EAGAIN failure (H1)", (t) => {
+    if (process.platform === "win32") {
+      t.skip("POSIX PTY test runs on Unix-like platforms");
+      return;
+    }
+    const sandbox = mkdtempSync(join(tmpdir(), "ac-pty-approve-"));
+    const acHome = join(sandbox, "ac-home");
+    const repo = join(sandbox, "repo");
+    const cliEntry = new URL("../dist/cli/index.js", import.meta.url).pathname;
+
+    try {
+      execFileSync("git", ["init", "-q", "-b", "main", repo]);
+      execFileSync("git", ["-C", repo, "config", "user.name", "PTY Test"]);
+      execFileSync("git", ["-C", repo, "config", "user.email", "pty@example.com"]);
+      execFileSync("git", ["-C", repo, "commit", "--allow-empty", "-q", "-m", "init"]);
+      execFileSync(process.execPath, [cliEntry, "init", "--slug", "pty-demo", "--cwd", repo, "--home", acHome]);
+
+      const runPty = (reply: string): { exitCode: number; output: string } => {
+        const pyScript = `
+import os, pty, select, subprocess, sys, time, json
+master, slave = pty.openpty()
+env = os.environ.copy()
+env["AGENTCARRY_HOME"] = sys.argv[3]
+proc = subprocess.Popen(
+    [sys.argv[1], sys.argv[2], "task", "add", "PTY task", "--id", sys.argv[5], "--acceptance", "npm test", "--human-approved-policy", "--cwd", sys.argv[4]],
+    stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True, start_new_session=True
+)
+os.close(slave)
+buf = bytearray()
+sent = False
+deadline = time.time() + 10
+while time.time() < deadline:
+    r, _, _ = select.select([master], [], [], 0.05)
+    if r:
+        try:
+            chunk = os.read(master, 4096)
+            if not chunk:
+                break
+            buf.extend(chunk)
+        except OSError:
+            break
+    if not sent and b'Type exact word "APPROVE"' in buf:
+        time.sleep(0.35)
+        os.write(master, (sys.argv[6] + "\\n").encode("utf-8"))
+        sent = True
+    if proc.poll() is not None and not r:
+        break
+proc.wait(timeout=5)
+os.close(master)
+print(json.dumps({"exitCode": proc.returncode, "output": buf.decode("utf-8", "replace")}))
+`;
+        const raw = execFileSync(
+          "python3",
+          ["-c", pyScript, process.execPath, cliEntry, acHome, repo, reply === "APPROVE" ? "T_OK" : "T_NO", reply],
+          { encoding: "utf8" },
+        );
+        return JSON.parse(raw) as { exitCode: number; output: string };
+      };
+
+      const approved = runPty("APPROVE");
+      assert.equal(approved.exitCode, 0, `Expected exit 0 on delayed APPROVE, got output:\n${approved.output}`);
+      assert.match(approved.output, /T_OK/);
+
+      const declined = runPty("nope");
+      assert.equal(declined.exitCode, 1, `Expected exit 1 on decline, got output:\n${declined.output}`);
+      assert.match(declined.output, /Human policy approval declined/);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
     }
   });
 });

@@ -1,4 +1,5 @@
-import { readSync } from "node:fs";
+import { closeSync, openSync, readSync } from "node:fs";
+import { isatty } from "node:tty";
 
 import {
   MAX_TOKEN_BUDGET,
@@ -6,7 +7,9 @@ import {
   type ActorContext,
 } from "../core/index.js";
 
-export const CLI_VERSION = "0.1.0-alpha.0";
+import { PACKAGE_VERSION } from "../version.js";
+
+export const CLI_VERSION = PACKAGE_VERSION;
 
 export interface HumanApprovalRequest {
   readonly action:
@@ -37,7 +40,8 @@ export const DEFAULT_IO: CliIo = {
 };
 
 export function defaultConfirmHumanApproval(request: HumanApprovalRequest, io: CliIo): boolean {
-  if (!process.stdin.isTTY || !process.stderr.isTTY) {
+  // Use tty.isatty(fd) instead of process.stdin.isTTY so libuv does not switch fd 0 to O_NONBLOCK.
+  if (!isatty(0) || !isatty(2)) {
     io.stderr(
       `HUMAN_APPROVAL_REQUIRES_TTY: --human-approved-policy requires an interactive TTY confirmation (${request.action}). Non-interactive callers cannot self-elevate to actorType="human".\n`,
     );
@@ -53,11 +57,35 @@ export function defaultConfirmHumanApproval(request: HumanApprovalRequest, io: C
     ].join("\n"),
   );
 
+  let readFd = 0;
+  let openedControllingTty = false;
+  if (process.platform !== "win32") {
+    try {
+      readFd = openSync("/dev/tty", "r");
+      openedControllingTty = true;
+    } catch {
+      readFd = 0;
+    }
+  }
+
   const buf = Buffer.alloc(64);
   let text = "";
   try {
     while (text.length < 64) {
-      const bytesRead = readSync(0, buf, 0, 1, null);
+      let bytesRead = 0;
+      try {
+        bytesRead = readSync(readFd, buf, 0, 1, null);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (code === "EAGAIN" || code === "EWOULDBLOCK" || code === "EINTR") {
+          sleepSyncMs(15);
+          continue;
+        }
+        io.stderr(
+          `Human policy approval aborted (${request.action}): ${err instanceof Error ? err.message : String(err)}\n`,
+        );
+        return false;
+      }
       if (bytesRead === 0) {
         break;
       }
@@ -69,10 +97,21 @@ export function defaultConfirmHumanApproval(request: HumanApprovalRequest, io: C
         text += ch;
       }
     }
-  } catch {
-    return false;
+  } finally {
+    if (openedControllingTty) {
+      try {
+        closeSync(readFd);
+      } catch {
+        // Ignore close errors on controlling tty handle.
+      }
+    }
   }
-  return text.trim() === "APPROVE";
+
+  const approved = text.trim() === "APPROVE";
+  if (!approved) {
+    io.stderr(`Human policy approval declined for ${request.action}.\n`);
+  }
+  return approved;
 }
 
 export function parseBudgetFlag(raw: string, io: CliIo): number | null {

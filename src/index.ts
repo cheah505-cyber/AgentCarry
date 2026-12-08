@@ -1,4 +1,6 @@
-export const AGENTCARRY_VERSION = "0.1.0-alpha.0";
+import { PACKAGE_VERSION } from "./version.js";
+
+export const AGENTCARRY_VERSION = PACKAGE_VERSION;
 
 export * as core from "./core/index.js";
 export * as security from "./security/index.js";

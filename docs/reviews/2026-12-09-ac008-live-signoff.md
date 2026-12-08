@@ -6,8 +6,8 @@
   - **Claude Code**：`2.1.339 (Claude Code)`（`<local-bin>/claude`，OAuth 实机登录）
   - **Codex CLI**：`codex-cli 0.174.0`（`<local-bin>/codex`，ChatGPT 实机登录）
 - **隔离原则（零全局污染）**：
-  - 独立临时 Git 仓库：`<tmp-signoff>/repo`（`ledger-kit`，Node ESM + `node --test`）
-  - 独立 `AGENTCARRY_HOME`：`<tmp-signoff>/ac-home`（未触碰 `~/.agentcarry`、`~/.claude`、`~/.codex` 或主仓工作树）
+  - 独立临时 Git 仓库：`<temp-sandbox>/repo`（`ledger-kit`，Node ESM + `node --test`）
+  - 独立 `AGENTCARRY_HOME`：`<temp-sandbox>/ac-home`（未触碰 `~/.agentcarry`、`~/.claude`、`~/.codex` 或主仓工作树）
   - Claude Code 通过局部 `--settings` 挂载 `ac adapter claude-config` 生成的 `SessionStart` Hook，通过 `--mcp-config --strict-mcp-config` 挂载 `ac mcp`（且 `--no-session-persistence`）
   - Codex CLI 通过 `codex exec -C <repo> -c mcp_servers.agentcarry.*` 挂载 `ac mcp` 并配合仓库 `AGENTS.md` 规则桥接
 

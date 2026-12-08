@@ -1,10 +1,10 @@
 # AC-012 生态宿主实机跨宿主签收报告（Google Antigravity ↔ Cursor）
 
 - **签收日期**：2026-12-09
-- **测试环境**：Linux（隔离临时沙箱 `<tmp-eco-signoff>`，独立 `AGENTCARRY_HOME=<tmp-eco-signoff>/.ac-home`，零污染全局宿主目录与 `~/.agentcarry`）
+- **测试环境**：Linux（隔离临时沙箱 `<temp-sandbox>`，独立 `AGENTCARRY_HOME=<temp-sandbox>/.ac-home`，零污染全局宿主目录与 `~/.agentcarry`）
 - **实机宿主版本**：
-  - **Google Antigravity**：`agy 1.5.26`（`/usr/bin/agy`）
-  - **Cursor**：`cursor-agent 2026.12.04-3564be9`（`/usr/bin/cursor-agent`）
+  - **Google Antigravity**：`agy 1.5.26`（`<host-binary>`）
+  - **Cursor**：`cursor-agent 2026.12.04-3564be9`（`<host-binary>`，CLI；桌面 IDE 未单独签收）
   - **Gemini CLI (`@google/gemini-cli`)**：本机未安装独立二进制，保持 `verified: false`（`UNVERIFIED`）
 
 ---
@@ -16,7 +16,7 @@
 | 实机跨宿主切换 | **1 次**（Antigravity `T1` → Cursor `T2`，零手工复制粘贴上下文） |
 | 完成任务数 | **2 / 2 `done`**（`T1: parseRange`、`T2: formatBytes`） |
 | 首步命中率 | **2 / 2（100%）** |
-| 人工纠错次数 | **0 次** |
+| 人工纠错次数 | **0 次 Agent 纠错**（注：初始化夹具种子字段曾人工修正一次 `acceptanceCommand`） |
 | 沙箱单元测试 | **5 / 5 PASS**（`node --test test/*.test.mjs`） |
 | L1 提案防自提权 | **PASS**（`mem_cd5eae66-d57c-4a34-a3ad-a552ae66a4c5` 保持 `state=proposed`，未自提权） |
 | 审计轨迹 | **16 条**只追加 `audit_events`，3 条 handoff 完整流转（2 `archived` + 1 `active`） |
@@ -48,4 +48,4 @@
 ## 3. 能力矩阵更新与清理结论
 - `src/adapters/index.ts` 中 `antigravity`（`minVerifiedVersion: "1.5.26"`）与 `cursor`（`minVerifiedVersion: "2026.12.04"`）更新为 `verified: true`。
 - `gemini-cli` 诚实保持 `verified: false`（本机未安装独立 `@google/gemini-cli` 二进制）。
-- 临时沙箱 `<tmp-eco-signoff>` 已在采集完 SQLite 证据后彻底清理。
+- 临时沙箱 `<temp-sandbox>` 已在采集完 SQLite 证据后彻底清理。
