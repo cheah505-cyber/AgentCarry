@@ -1,0 +1,70 @@
+# AgentCarry（智续）结构化待办队列（TASKS）
+
+> **治理规范**：本文件是项目 Forward 执行队列与验收账本（与 `项目摘要.md` 解耦）。
+> - 状态枚举：`ready` | `in_progress` | `suspended` | `done` | `archived`
+> - **验收铁律**：任务从 `in_progress` → `done` 必须满足对应 `DoD` 并留验证证据。
+> - **防膨胀规则**：已完成超过 14 天或跨阶段的任务统一归档至 `docs/archive/tasks-archive.md`，不长期堆在活跃区。
+> - **枝节分流（Tangent Deflection）**：开发中发现的非主线问题写入文末 `Backlog / Tangents` 并注明 `discovered_from`，禁止发散污染当前任务。
+
+---
+
+## Phase 0：骨架与底座（第 1 周 — 对应 v0.1a 起步）
+
+- [x] **`AC-001`** | status: `done` | priority: `P0` | depends_on: `-`
+  - **目标**：完成 Pre-Phase 0 双盲评审收敛，拍板首版技术栈（`TypeScript + Node 24 LTS + 单包模块化 + 薄 DbAdapter(node:sqlite) + 官方 TS MCP SDK`）、单向事实源边界与两段式 MVP 范围（首次 `git commit` 授权独立确认）。
+  - **DoD**：决策已写入 `项目摘要.md`（`DEC-02` ~ `DEC-06`）与 `docs/reviews/2026-12-08-codex-pre-phase0-review.md`。
+
+- [x] **`AC-002`** | status: `done` | priority: `P0` | depends_on: `AC-001`
+  - **目标**：初始化单包模块化 TypeScript 骨架（`src/core`, `src/security`, `src/adapters`, `src/mcp`, `src/cli`，不预建空 `web-ui` / `evals` 包）与 `typecheck` / `test` / CLI 可执行入口。
+  - **DoD**：安装依赖后 `typecheck`、`test` 及 `ac --help` 均零报错退出（exit code 0）。（已验证：5/5 单测通过，含 `node:sqlite` 探针与 CLI 入口测试）
+
+- [ ] **`AC-003`** | status: `ready` | priority: `P0` | depends_on: `AC-002`
+  - **目标**：实现薄 `DbAdapter`（默认 `node:sqlite`，WAL + 有限忙等待短事务）与 v0.1a 极简核心表（`projects` / `scopes`、`tasks`、`handoffs`、`audit_events`），业务变更与事件同事务落盘（State-First，延后 `hlc_ts`、`capsules`、完整 `task_deps` DAG 与哈希链硬门槛）。
+  - **DoD**：迁移可幂等重复执行；通过重复请求幂等、并发认领防重、失败回滚与旧 `revision` 拒绝单测。
+
+- [ ] **`AC-004`** | status: `ready` | priority: `P0` | depends_on: `AC-003`
+  - **目标**：实现 `realpath` + Git 根 / Worktree 路由解析器与 `ac init`（生成 `.agentcarry/project.toml` 稳定 UUID，DB 落在 `~/.agentcarry/projects/<project_id>/state.db`，按 `clone + worktree + branch` 绑定 `scope_id`，不覆盖既有文件、不自动修改宿主全局配置）。
+  - **DoD**：通过子目录启动、软链接、出根软链拒绝、双 worktree 现场隔离与新克隆初始化单测。
+
+---
+
+## Phase 1：MVP v0.1 自用闭环（第 2–4 周，两段式收敛；第 2 周起强制 Dogfooding）
+
+### v0.1a（第 2 周：先打穿跨宿主接班与版本化验收闭环）
+
+- [ ] **`AC-005`** | status: `ready` | priority: `P0` | depends_on: `AC-004`
+  - **目标**：实现 `ac prime` 与单向只读导出 `PROJECT_INDEX.md`（静态稳定前缀 + 动态现场后缀，保护 Prompt Cache；按确定性优先级选材，内置中英文保守 Token 估算器 ASCII `0.25` / 非 ASCII `1.8`；禁用启动反向同步，导出目标被手改时提示差异不静默覆盖）。
+  - **DoD**：同一状态多次执行 `ac prime` 静态前缀字节一致；超预算可复现裁剪或红线超限显式失败；导出不覆盖用户手改文件。
+
+- [ ] **`AC-006`** | status: `ready` | priority: `P0` | depends_on: `AC-003, AC-004`
+  - **目标**：实现 `ac handoff save/show`（≤500 tokens，按 `scope_id` 隔离）与最小任务状态机（`claim / add / suspend / resume / verify / done`，ADR 先引用已有 Git 文档，支持 `--discovered-from` 枝节分流）；`ac verify` 执行受信验收命令并将证据绑定受验内容树/diff 及命令版本，代码或测试变动后旧证据自动失效。
+  - **DoD**：未通过验证、测试/配置存在未预期脏改动、或验收后又改代码再调 `done` 均被确定性拒绝；并发重复 `claim` 被拒绝。
+
+### v0.1b（第 3–4 周：叠加防膨胀写入门禁、核心安全防线与跨宿主 MCP/能力适配）
+
+- [ ] **`AC-007`** | status: `ready` | priority: `P0` | depends_on: `AC-005, AC-006`
+  - **目标**：增量补齐 L1 `memory_entries`（强制 `origin_why` 附带可解析结构化证据锚点 + L1 槽位零和置换）与核心确定性安全不变量验证（`project_id`/`scope_id` 硬隔离、写前密钥扫描、低信任来源禁直写 L1/策略、污染标记隔离后重导出；诚实声明治理护栏 ≠ OS 沙箱，不做通用 Shell 拦截器）。
+  - **DoD**：模拟低信任/MemoryTrap 写入 100% 阻断晋升并留痕，正常安全文档仍可保存；缺证据锚点的持久规则被拒绝进 L1；被隔离条目不回注。
+
+- [ ] **`AC-008`** | status: `ready` | priority: `P0` | depends_on: `AC-005, AC-006`
+  - **目标**：按「宿主 × 版本 × 能力矩阵」落地适配：第 2 周先跑通 1 个自动启动注入宿主（Claude Code `SessionStart`）+ 1 个显式 CLI 启动入口（Codex / 通用宿主）；第 3–4 周补齐标准 stdio MCP Server（严禁暴露 `project_id` 切项目参数）、`AGENTS.md` 规则桥接与状态变化按需增量提醒（取消固定每 6 轮注入）。
+  - **DoD**：在 Claude Code 与 Codex CLI（或第二模型宿主）间切换至少 2 次完成 5 个真实开发任务，零手工复制粘贴上下文无缝接续，记录首步正确率与人工纠错次数。
+
+---
+
+## Phase 2 & Phase 3 里程碑锚点（细化拆解待 Phase 1 结案后展开）
+
+- [ ] **`AC-009`** [Phase 2] 实现项目级 `ac hibernate / ac wake` 冷启动休眠胶囊与多项目零串味验证。
+- [ ] **`AC-010`** [Phase 2] 实现轻量本地 Web 控制台（`ac ui`：多项目总控、Proposal 一键审批、健康度、安全审计回滚）。
+- [ ] **`AC-011`** [Phase 2] 实现 `ac doctor`（膨胀体检/死链引用检测）、`ac distill`（冷热自动降级）与 `ac import`（从 `CLAUDE.md`/`AGENTS.md` 一键迁移）。
+- [ ] **`AC-012`** [Phase 2] 补齐 Cursor / Antigravity / Gemini CLI 适配，跑通 `evals/` 公开防漂移与 Token 节省基准测试。
+- [ ] **`AC-013`** [Phase 3] 开源 v1.0 发布（Demo 视频 + Benchmark + 全平台冷启动宣发）。
+- [ ] **`AC-014`** [Phase 3] 上线 `AgentCarry Pro` 端到端加密云同步（Event Log E2EE Sync）与订阅支付闭环。
+
+---
+
+## Suspended（已挂起任务）
+- *暂无*
+
+## Backlog / Tangents（探索中发现的新枝节）
+- *暂无*（示例格式：`- [ ] [T-01] 描述 | discovered_from: AC-005`）
