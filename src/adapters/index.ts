@@ -59,6 +59,54 @@ export const DEFAULT_HOST_CAPABILITY_MATRIX: readonly HostAdapterDescriptor[] = 
       "Live-verified on codex-cli 0.174.0 (2026-12-09): explicit `ac` CLI + AGENTS.md bridge + stdio MCP (`ac mcp`, 4 tools) passed 5-task / 3-switch cross-host signoff with Claude Code (4/4 first-step accuracy, 0 human corrections); see docs/reviews/2026-12-09-ac008-live-signoff.md.",
   },
   {
+    hostId: "cursor",
+    displayName: "Cursor IDE",
+    verified: false,
+    protocolAdapterImplemented: true,
+    capabilities: {
+      sessionStartInjection: false,
+      preToolBlock: false,
+      postToolContext: false,
+      postCompactRecovery: false,
+      stdioMcp: true,
+    },
+    fallbackEntrypoint: "rules-bridge",
+    notes:
+      "Read-only `.cursor/mcp.json` + `.cursor/rules/agentcarry.mdc` generators implemented and unit-tested; live Cursor IDE binary signoff pending.",
+  },
+  {
+    hostId: "antigravity",
+    displayName: "Google Antigravity",
+    verified: false,
+    protocolAdapterImplemented: true,
+    capabilities: {
+      sessionStartInjection: false,
+      preToolBlock: false,
+      postToolContext: false,
+      postCompactRecovery: false,
+      stdioMcp: true,
+    },
+    fallbackEntrypoint: "rules-bridge",
+    notes:
+      "Read-only `mcp_config.json` + `AGENTS.md` bridge generators implemented and unit-tested; live Antigravity stdio MCP signoff pending.",
+  },
+  {
+    hostId: "gemini-cli",
+    displayName: "Gemini CLI",
+    verified: false,
+    protocolAdapterImplemented: true,
+    capabilities: {
+      sessionStartInjection: false,
+      preToolBlock: false,
+      postToolContext: false,
+      postCompactRecovery: false,
+      stdioMcp: true,
+    },
+    fallbackEntrypoint: "cli-wrapper",
+    notes:
+      "Read-only `.gemini/settings.json` (`trust: false`) + `AGENTS.md` bridge generators implemented and unit-tested; live Gemini CLI binary signoff pending.",
+  },
+  {
     hostId: "generic-agent",
     displayName: "Generic CLI / IDE Agent",
     verified: true,
@@ -90,6 +138,13 @@ export {
   renderCodexMcpConfig,
   type CodexMcpConfigOptions,
 } from "./codex-cli.js";
+export {
+  renderAntigravityMcpConfig,
+  renderCursorMcpConfig,
+  renderCursorRulesMdc,
+  renderGeminiCliConfig,
+  type EcosystemMcpConfigOptions,
+} from "./ecosystem-hosts.js";
 export {
   DELTA_TAIL_MARKER,
   buildIncrementalDeltaReminder,

@@ -22,6 +22,7 @@
     "build": "tsc -p tsconfig.json",
     "typecheck": "npm run build && tsc --noEmit -p tsconfig.typecheck.json",
     "test": "npm run build && node --test \"test/**/*.test.ts\"",
+    "evals": "npm run build && node evals/run-benchmarks.mjs",
     "ac": "node ./dist/cli/index.js"
   },
   "devDependencies": {

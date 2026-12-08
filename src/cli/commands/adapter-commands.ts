@@ -7,9 +7,13 @@ import {
   handleClaudeSessionStartHook,
   parseClaudeSessionStartInput,
   renderAgentsRulesBridge,
+  renderAntigravityMcpConfig,
   renderClaudeCodeHookConfig,
   renderCodexMcpConfig,
   renderColdreadScore,
+  renderCursorMcpConfig,
+  renderCursorRulesMdc,
+  renderGeminiCliConfig,
   scoreScopedColdreadAnswer,
 } from "../../adapters/index.js";
 import { readSmallRegularFileNoFollow } from "../../core/index.js";
@@ -44,6 +48,10 @@ const ADAPTER_HELP_TEXT = `Usage:
   ac adapter matrix [--json]
   ac adapter claude-config [--command <cmd>]
   ac adapter codex-config [--cwd <path>] [--command <cmd>] [--server-name <name>]
+  ac adapter cursor-config [--cwd <path>] [--command <cmd>] [--server-name <name>]
+  ac adapter cursor-rules
+  ac adapter antigravity-config [--cwd <path>] [--command <cmd>] [--server-name <name>]
+  ac adapter gemini-config [--cwd <path>] [--command <cmd>] [--server-name <name>]
   ac adapter agents-bridge
 
 Inspect host capability matrix or print read-only config/rule snippets without modifying host files.
@@ -273,6 +281,59 @@ export function handleAdapterCommand(args: readonly string[], io: CliIo): number
       io.stderr(`Invalid arguments for "ac adapter codex-config": ${(error as Error).message}\n`);
       return 2;
     }
+  }
+
+  if (sub === "cursor-config" || sub === "antigravity-config" || sub === "gemini-config") {
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: [...rest],
+        allowPositionals: false,
+        options: {
+          cwd: { type: "string" },
+          command: { type: "string" },
+          "server-name": { type: "string" },
+          help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch (error) {
+      io.stderr(`Invalid arguments for "ac adapter ${sub}": ${(error as Error).message}\n`);
+      return 2;
+    }
+    if (parsed.values.help) {
+      io.stdout(ADAPTER_HELP_TEXT);
+      return 0;
+    }
+    const opts = {
+      ...(typeof parsed.values.cwd === "string" && parsed.values.cwd.trim()
+        ? { cwd: parsed.values.cwd.trim() }
+        : {}),
+      ...(typeof parsed.values.command === "string" && parsed.values.command.trim()
+        ? { command: parsed.values.command.trim() }
+        : {}),
+      ...(typeof parsed.values["server-name"] === "string" &&
+      parsed.values["server-name"].trim()
+        ? { serverName: parsed.values["server-name"].trim() }
+        : {}),
+    };
+    try {
+      const rendered =
+        sub === "cursor-config"
+          ? renderCursorMcpConfig(opts)
+          : sub === "antigravity-config"
+            ? renderAntigravityMcpConfig(opts)
+            : renderGeminiCliConfig(opts);
+      io.stdout(rendered);
+      return 0;
+    } catch (error) {
+      io.stderr(`Invalid arguments for "ac adapter ${sub}": ${(error as Error).message}\n`);
+      return 2;
+    }
+  }
+
+  if (sub === "cursor-rules") {
+    io.stdout(renderCursorRulesMdc());
+    return 0;
   }
 
   if (sub === "agents-bridge") {

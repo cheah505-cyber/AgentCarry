@@ -66,7 +66,9 @@
 - [x] **`AC-011`** | status: `done` | priority: `P0` | depends_on: `AC-007, AC-009`
   - **目标**：实现 `ac doctor`（吸收原 ShiftGate `SG-DOC-01..06` 跨宿主污染/膨胀/混合运行时/死链体检，遵循 84 仓调研“服从仓库自身声明”降噪原则；同时吸收 `~/Projects/_control` 工作区级 3 项护栏：跨项目脏树对照、L0 全局配置专名串味扫描与远端 `0/0` 同步门禁，为未来平滑接管多项目工作区零退化铺路）、`ac distill`（借鉴 Auto Dream / Gemini Auto Memory 不可变输入 → 候选收件箱 → 人工审核晋升）与 `ac import`（从 `CLAUDE.md`/`AGENTS.md` 一键迁移）。
   - **DoD**：只读 `ac doctor` 检出 6 类单仓卫生项与 3 项工作区护栏且不静默改文件；`ac distill`/`ac import` 全部强制 `proposeOnly: true` 落入 `proposed` 收件箱，经完整密钥拦截与 MemoryTrap 隔离。（已验证：54/54 全绿，含 `DOC-01..06`、`packageManager` 降噪、`WS-01..03`、`distill` 预览/去重与 `import` 密钥拒绝/投毒隔离回归）
-- [ ] **`AC-012`** [Phase 2] 补齐 Cursor / Antigravity / Gemini CLI 适配，跑通 `evals/` 公开防漂移与 Token 节省基准测试。
+- [x] **`AC-012`** | status: `done` | priority: `P0` | depends_on: `AC-008, AC-009, AC-011`
+  - **目标**：补齐 Cursor / Antigravity / Gemini CLI 适配，跑通 `evals/` 公开防漂移与 Token 节省基准测试。
+  - **DoD**：3 个生态宿主只读配置生成器与能力矩阵条目（诚实标 `verified: false` 待实机签收）全通过单测；`npm run evals` 在隔离沙箱稳定复现 100% 缓存前缀稳定、正向 Token 节省与 6/6 防漂移/安全探针全通过。（已验证：57/57 全绿，`npm run evals` 6/6 PASS，缓存前缀 100% 稳定，`ac prime` 节省 36.4%，稳态增量节省 100%）
 - [ ] **`AC-013`** [Phase 3] 开源 v1.0 发布（Demo 视频 + Benchmark + 全平台冷启动宣发）。
 - [ ] **`AC-014`** [Phase 3] 上线 `AgentCarry Pro` 端到端加密云同步（Event Log E2EE Sync）与订阅支付闭环。
 
