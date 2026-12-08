@@ -1,0 +1,5 @@
+# AgentCarry project manifest (committed to Git; never put secrets or local runtime DB here)
+schema_version = 1
+project_id = "ac_proj_000dee6c175949a88d86da166dae2432"
+slug = "agentcarry"
+token_budget = 2400

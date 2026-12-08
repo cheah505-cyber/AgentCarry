@@ -69,7 +69,9 @@
 - [x] **`AC-012`** | status: `done` | priority: `P0` | depends_on: `AC-008, AC-009, AC-011`
   - **目标**：补齐 Cursor / Antigravity / Gemini CLI 适配，跑通 `evals/` 公开防漂移与 Token 节省基准测试。
   - **DoD**：3 个生态宿主只读配置生成器与能力矩阵条目（诚实标 `verified: false` 待实机签收）全通过单测；`npm run evals` 在隔离沙箱稳定复现 100% 缓存前缀稳定、正向 Token 节省与 6/6 防漂移/安全探针全通过。（已验证：57/57 全绿，`npm run evals` 6/6 PASS，缓存前缀 100% 稳定，`ac prime` 节省 36.4%，稳态增量节省 100%）
-- [ ] **`AC-013`** [Phase 3] 开源 v1.0 发布（Demo 视频 + Benchmark + 全平台冷启动宣发）。
+- [ ] **`AC-013`** | status: `in_progress` | priority: `P0` | depends_on: `AC-009, AC-010, AC-011, AC-012`
+  - **目标**：开源 v1.0 发布（`LICENSE`、`README.md`、`npm pack` 打包验证 + Demo 视频 + Benchmark + 全平台冷启动宣发）。
+  - **当前进展**：发布资产准备已完成（MIT `LICENSE`、完整中英 `README.md`、`package.json` `1.0.0-rc.1` + `files` 含 `evals/run-benchmarks.mjs` 与可执行 `dist/cli/index.js` + `npm pack --dry-run` 验收通过，且本仓已完成方案 B 阶段 M1 Dogfooding）；待用户录制 Demo、公开 `npm publish` 与 GitHub Release 后关闭 `[x]`。
 - [ ] **`AC-014`** [Phase 3] 上线 `AgentCarry Pro` 端到端加密云同步（Event Log E2EE Sync）与订阅支付闭环。
 
 ---

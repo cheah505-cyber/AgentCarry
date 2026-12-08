@@ -1,9 +1,22 @@
 {
   "name": "agentcarry",
-  "version": "0.1.0-alpha.0",
+  "version": "1.0.0-rc.1",
   "description": "Local-first, vendor-neutral, security-first AI Agent project continuity and governance engine.",
   "license": "MIT",
   "type": "module",
+  "keywords": [
+    "ai-agent",
+    "mcp",
+    "claude-code",
+    "codex",
+    "continuity",
+    "local-first",
+    "sqlite"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/cheah505-cyber/AgentCarry.git"
+  },
   "engines": {
     "node": ">=24.0.0"
   },
@@ -16,10 +29,12 @@
   },
   "files": [
     "dist",
+    "evals/run-benchmarks.mjs",
+    "LICENSE",
     "README.md"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
+    "build": "tsc -p tsconfig.json && node -e \"import('node:fs').then(fs => { try { fs.chmodSync('dist/cli/index.js', 0o755); } catch {} })\"",
     "typecheck": "npm run build && tsc --noEmit -p tsconfig.typecheck.json",
     "test": "npm run build && node --test \"test/**/*.test.ts\"",
     "evals": "npm run build && node evals/run-benchmarks.mjs",
