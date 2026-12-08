@@ -9,6 +9,8 @@ import {
   ScopeMismatchError,
   estimateBilingualTokens,
   type HandoffRecord,
+  type MemoryCategory,
+  type MemoryEntryRecord,
   type ProjectRecord,
   type ScopeRecord,
   type TaskPriority,
@@ -35,6 +37,14 @@ const PRIORITY_RANK: Readonly<Record<TaskPriority, number>> = {
   P1: 1,
   P2: 2,
   P3: 3,
+};
+
+const MEMORY_CATEGORY_RANK: Readonly<Record<MemoryCategory, number>> = {
+  overview: 0,
+  decision: 1,
+  convention: 2,
+  friction: 3,
+  module_map: 4,
 };
 
 /**
@@ -97,6 +107,7 @@ export interface CompilePrimeInput {
   readonly scope: ScopeRecord;
   readonly tasks: readonly TaskRecord[];
   readonly activeHandoff?: HandoffRecord | null;
+  readonly l1Memories?: readonly MemoryEntryRecord[];
   readonly staticRoutes?: readonly string[];
   readonly extraRedlines?: readonly string[];
   readonly tokenBudget?: number;
@@ -187,12 +198,51 @@ export function discoverStaticRoutePointers(worktreePath: string): string[] {
   return found.sort(compareCodePoint);
 }
 
+export function sortL1MemoriesDeterministically(
+  memories: readonly MemoryEntryRecord[],
+): MemoryEntryRecord[] {
+  return [...memories].sort((a, b) => {
+    const catDiff = MEMORY_CATEGORY_RANK[a.category] - MEMORY_CATEGORY_RANK[b.category];
+    if (catDiff !== 0) {
+      return catDiff;
+    }
+    return compareCodePoint(a.entryId, b.entryId);
+  });
+}
+
+function filterVerifiedActiveL1Memories(
+  projectId: string,
+  memories: readonly MemoryEntryRecord[] | undefined,
+): MemoryEntryRecord[] {
+  if (!memories || memories.length === 0) {
+    return [];
+  }
+  const verified: MemoryEntryRecord[] = [];
+  for (const entry of memories) {
+    if (entry.projectId !== projectId) {
+      throw new ScopeMismatchError(
+        `Memory entry ${entry.entryId} belongs to project ${entry.projectId}, not ${projectId}`,
+      );
+    }
+    // Defense in depth: quarantined, proposed, superseded, archived, or non-L4 entries never enter L1 prime.
+    if (
+      entry.tier === "L1_HOT" &&
+      entry.state === "active" &&
+      entry.trustLevel === "L4_HUMAN_VERIFIED"
+    ) {
+      verified.push(entry);
+    }
+  }
+  return sortL1MemoriesDeterministically(verified);
+}
+
 function buildStaticPrefix(args: {
   readonly project: ProjectRecord;
   readonly redlines: readonly string[];
   readonly staticRoutes: readonly string[];
+  readonly l1Memories: readonly MemoryEntryRecord[];
 }): string {
-  const { project, redlines, staticRoutes } = args;
+  const { project, redlines, staticRoutes, l1Memories } = args;
   const lines: string[] = [
     "# AgentCarry Prime Context",
     "",
@@ -216,6 +266,15 @@ function buildStaticPrefix(args: {
   } else {
     for (const route of staticRoutes) {
       lines.push(`- \`${route}\``);
+    }
+  }
+
+  if (l1Memories.length > 0) {
+    lines.push("", "### Verified L1 Memory");
+    for (const entry of l1Memories) {
+      lines.push(
+        `- [${entry.category}] \`${sanitizeInline(entry.entryId)}\` **${sanitizeInline(entry.title)}**: ${sanitizeInline(entry.body)} (trigger: ${sanitizeInline(entry.triggerCond)} | why: ${sanitizeInline(entry.originWhy)})`,
+      );
     }
   }
 
@@ -375,10 +434,13 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
   ];
   const staticRoutes = [...new Set(input.staticRoutes ?? [])].sort(compareCodePoint);
 
+  const verifiedL1Memories = filterVerifiedActiveL1Memories(project.projectId, input.l1Memories);
+
   const staticPrefix = buildStaticPrefix({
     project,
     redlines,
     staticRoutes,
+    l1Memories: verifiedL1Memories,
   });
   const staticPrefixSha256 = sha256Utf8(staticPrefix);
   const staticPrefixTokens = estimateBilingualTokens(staticPrefix);
@@ -602,6 +664,7 @@ export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult 
     }
     const tasks = store.listTasks(bound.projectId, bound.scopeId);
     const activeHandoff = store.getActiveHandoff(bound.projectId, bound.scopeId) ?? null;
+    const l1Memories = store.listActiveL1Memories(bound.projectId);
     const staticRoutes = discoverStaticRoutePointers(bound.worktreePath);
 
     return compilePrimeContext({
@@ -609,6 +672,7 @@ export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult 
       scope,
       tasks,
       activeHandoff,
+      l1Memories,
       staticRoutes,
       ...(options.extraRedlines !== undefined ? { extraRedlines: options.extraRedlines } : {}),
       tokenBudget: options.tokenBudget ?? bound.tokenBudget,

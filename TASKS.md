@@ -42,13 +42,16 @@
 
 ### v0.1b（第 3–4 周：叠加防膨胀写入门禁、核心安全防线与跨宿主 MCP/能力适配）
 
-- [ ] **`AC-007`** | status: `ready` | priority: `P0` | depends_on: `AC-005, AC-006`
+- [x] **`AC-007`** | status: `done` | priority: `P0` | depends_on: `AC-005, AC-006`
   - **目标**：增量补齐 L1 `memory_entries`（强制 `origin_why` 附带可解析结构化证据锚点 + L1 槽位零和置换）与核心确定性安全不变量验证（`project_id`/`scope_id` 硬隔离、写前密钥扫描、低信任来源禁直写 L1/策略、污染标记隔离后重导出；诚实声明治理护栏 ≠ OS 沙箱，不做通用 Shell 拦截器）。
-  - **DoD**：模拟低信任/MemoryTrap 写入 100% 阻断晋升并留痕，正常安全文档仍可保存；缺证据锚点的持久规则被拒绝进 L1；被隔离条目不回注。
+  - **DoD**：模拟低信任/MemoryTrap 写入 100% 阻断晋升并留痕，正常安全文档仍可保存；缺证据锚点的持久规则被拒绝进 L1；被隔离条目不回注。（已验证：44/44 全绿，含 `v0.1b` 双盲审计 C1–C8 全部红队回归：覆盖 `extraAnchors`/`idempotencyKey`/`actorId`/`reason`/`tasks` 全字段密钥扫描零明文落盘、反 `example` 尾缀洗白、8 类 MemoryTrap 绕过 PoC 与折叠行/零宽字符复扫、中文全角标点锚点、审批内容展示与 `revision`+`content_hash` 快照绑定、L4 规则隔离权限门禁与幂等 `supersededEntryIds` 还原）
 
-- [ ] **`AC-008`** | status: `ready` | priority: `P0` | depends_on: `AC-005, AC-006`
+- [ ] **`AC-008`** | status: `in_progress` | priority: `P0` | depends_on: `AC-005, AC-006`
   - **目标**：按「宿主 × 版本 × 能力矩阵」落地适配：第 2 周先跑通 1 个自动启动注入宿主（Claude Code `SessionStart`）+ 1 个显式 CLI 启动入口（Codex / 通用宿主）；第 3–4 周补齐标准 stdio MCP Server（严禁暴露 `project_id` 切项目参数）、`AGENTS.md` 规则桥接与状态变化按需增量提醒（取消固定每 6 轮注入）。
   - **DoD**：在 Claude Code 与 Codex CLI（或第二模型宿主）间切换至少 2 次完成 5 个真实开发任务，零手工复制粘贴上下文无缝接续，记录首步正确率与人工纠错次数。
+  - **当前进展（诚实拆分，遵循 `v0.1b` 审计 C9）**：
+    - **工程实现与协议自动化验收（PASS，44/44 全绿）**：官方 `@modelcontextprotocol/sdk` 7 工具 stdio MCP（含原型键/漂移/预算/空白幂等键/`extra_anchors` 防护）、Claude `SessionStart` Hook + 真分块有界 stdin、`ac hook delta`（含静态路由）、`ac adapter`（TOML 注入已封堵）、`[SG-04]` `ac coldread`（`O_NOFOLLOW` + 有界读）与跨宿主 5 任务仿真闭环全部实测通过。
+    - **实机跨宿主签收（PENDING / `UNVERIFIED`）**：本机未安装 `claude`（仅 `codex-cli 0.174.0`），能力矩阵保持 `verified: false`，待安装第二真实宿主完成 ≥2 次真实切换、5 个真实任务并记录首步正确率与人工纠错次数后正式关闭 `[x]`。
 
 ---
 
@@ -56,7 +59,7 @@
 
 - [ ] **`AC-009`** [Phase 2] 实现项目级 `ac hibernate / ac wake` 冷启动休眠胶囊与多项目零串味验证。
 - [ ] **`AC-010`** [Phase 2] 实现轻量本地 Web 控制台（`ac ui`：多项目总控、Proposal 一键审批、健康度、安全审计回滚）。
-- [ ] **`AC-011`** [Phase 2] 实现 `ac doctor`（吸收原 ShiftGate `SG-DOC-01..06` 跨宿主污染/膨胀/混合运行时/死链体检，遵循 84 仓调研“服从仓库自身声明”降噪原则）、`ac distill`（借鉴 Auto Dream / Gemini Auto Memory 不可变输入 → 候选收件箱 → 人工审核晋升）与 `ac import`（从 `CLAUDE.md`/`AGENTS.md` 一键迁移）。
+- [ ] **`AC-011`** [Phase 2] 实现 `ac doctor`（吸收原 ShiftGate `SG-DOC-01..06` 跨宿主污染/膨胀/混合运行时/死链体检，遵循 84 仓调研“服从仓库自身声明”降噪原则；同时吸收 `~/Projects/_control` 工作区级 3 项护栏：跨项目脏树对照、L0 全局配置专名串味扫描与远端 `0/0` 同步门禁，为未来平滑接管多项目工作区零退化铺路）、`ac distill`（借鉴 Auto Dream / Gemini Auto Memory 不可变输入 → 候选收件箱 → 人工审核晋升）与 `ac import`（从 `CLAUDE.md`/`AGENTS.md` 一键迁移）。
 - [ ] **`AC-012`** [Phase 2] 补齐 Cursor / Antigravity / Gemini CLI 适配，跑通 `evals/` 公开防漂移与 Token 节省基准测试。
 - [ ] **`AC-013`** [Phase 3] 开源 v1.0 发布（Demo 视频 + Benchmark + 全平台冷启动宣发）。
 - [ ] **`AC-014`** [Phase 3] 上线 `AgentCarry Pro` 端到端加密云同步（Event Log E2EE Sync）与订阅支付闭环。
@@ -70,5 +73,5 @@
 - [x] `[SG-01]` 只读 `git` 调用统一追加 `-c core.fsmonitor=false` 与 `GIT_OPTIONAL_LOCKS=0`（已随 `AC-005` 加固 `src/core/scope/git-scope.ts`） | discovered_from: ShiftGate-Audit
 - [x] `[SG-02]` `AC-005` `ac prime` 动态区加信任边界头（上下文≠自动提权指令），默认输出严控预算，导出 `PROJECT_INDEX.md` 复用 BOM/EOL 与非覆盖保护（已随 `AC-005` 落地） | discovered_from: ShiftGate-Audit
 - [x] `[SG-03]` `AC-006` `ac verify` 加入生命周期命令黑名单（防用 `ac init`/`handoff`/`prime` 冒充验收命令）与时间戳防倒挂/未来漂移检查（已随 `AC-006` 落地 `src/core/verify/policy.ts`） | discovered_from: ShiftGate-Audit
-- [ ] `[SG-04]` `AC-007`/`AC-008` 复用 ShiftGate 高置信度密钥正则基线 + `coldread` 5 问形式回归基准检验跨模型接班保真度 | discovered_from: ShiftGate-Audit
+- [x] `[SG-04]` 复用 ShiftGate 高置信度密钥正则基线（`src/security/secret-scanner.ts`）+ `coldread` 5 问形式回归基准（`src/adapters/coldread.ts` + `ac coldread`），已随 `AC-007`/`AC-008` 落地 | discovered_from: ShiftGate-Audit
 - [ ] `[ECO-01]` Phase 2 评估引入 `.claude/rules/` 风格路径作用域 L2 规则按需注入与 Entire CLI 风格 Commit Trailer 弱绑定溯源 | discovered_from: Ecosystem-Benchmark-2026

@@ -99,10 +99,10 @@ describe("AC-003 DbAdapter, idempotent migrations, and State-First store", () =>
         const second = runMigrations(db);
         const third = runMigrations(db);
 
-        assert.deepEqual(first.appliedVersions, [1, 2, 3]);
-        assert.equal(first.currentVersion, 3);
+        assert.deepEqual(first.appliedVersions, [1, 2, 3, 4]);
+        assert.equal(first.currentVersion, 4);
         assert.deepEqual(second.appliedVersions, []);
-        assert.equal(second.currentVersion, 3);
+        assert.equal(second.currentVersion, 4);
         assert.deepEqual(third.appliedVersions, []);
 
         const journal = db.get<{ journal_mode: string }>("PRAGMA journal_mode;");
@@ -884,10 +884,10 @@ describe("AC-003 DbAdapter, idempotent migrations, and State-First store", () =>
           [now],
         );
 
-        // Upgrade legacy v1 DB -> latest (v2 + v3).
+        // Upgrade legacy v1 DB -> latest (v2 + v3 + v4).
         const upgraded = runMigrations(db);
-        assert.deepEqual(upgraded.appliedVersions, [2, 3]);
-        assert.equal(upgraded.currentVersion, 3);
+        assert.deepEqual(upgraded.appliedVersions, [2, 3, 4]);
+        assert.equal(upgraded.currentVersion, 4);
 
         const store = new AgentCarryStore(db);
         assert.equal(store.getTask("proj-legacy", "scope-legacy", "T-LEGACY-1")?.title, "Legacy task");

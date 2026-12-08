@@ -18,7 +18,7 @@ export interface MigrationRunResult {
   readonly currentVersion: number;
 }
 
-export const SCHEMA_VERSION = 3;
+export const SCHEMA_VERSION = 4;
 
 function runV2Upgrade(db: DbAdapter): void {
   const scopeCols = db.all<{ name: string }>("PRAGMA table_info(scopes)");
@@ -142,6 +142,98 @@ function runV2Upgrade(db: DbAdapter): void {
     CREATE UNIQUE INDEX IF NOT EXISTS idx_handoffs_one_active_per_scope
       ON handoffs(project_id, scope_id)
       WHERE state = 'active';
+  `);
+}
+
+function runV4Upgrade(db: DbAdapter): void {
+  db.exec(`
+    DROP TRIGGER IF EXISTS trg_audit_events_no_update;
+    DROP TRIGGER IF EXISTS trg_audit_events_no_delete;
+
+    CREATE TABLE audit_events_v4 (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_id TEXT NOT NULL UNIQUE,
+      workspace_id TEXT NOT NULL DEFAULT 'local-default',
+      project_id TEXT NOT NULL,
+      scope_id TEXT,
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('project', 'scope', 'task', 'handoff', 'memory')),
+      entity_id TEXT NOT NULL,
+      entity_revision INTEGER NOT NULL CHECK (entity_revision >= 1),
+      event_type TEXT NOT NULL,
+      actor_type TEXT NOT NULL CHECK (actor_type IN ('human', 'agent', 'system_hook', 'cli_unverified')),
+      actor_id TEXT NOT NULL,
+      source_origin TEXT NOT NULL,
+      idempotency_key TEXT UNIQUE,
+      request_fingerprint TEXT,
+      schema_version INTEGER NOT NULL DEFAULT 4,
+      before_json TEXT,
+      after_json TEXT,
+      payload_json TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    INSERT INTO audit_events_v4 (
+      seq, event_id, workspace_id, project_id, scope_id, entity_type, entity_id,
+      entity_revision, event_type, actor_type, actor_id, source_origin,
+      idempotency_key, request_fingerprint, schema_version,
+      before_json, after_json, payload_json, content_hash, created_at
+    )
+    SELECT
+      seq, event_id, workspace_id, project_id, scope_id, entity_type, entity_id,
+      entity_revision, event_type, actor_type, actor_id, source_origin,
+      idempotency_key, request_fingerprint, schema_version,
+      before_json, after_json, payload_json, content_hash, created_at
+    FROM audit_events;
+
+    DROP TABLE audit_events;
+    ALTER TABLE audit_events_v4 RENAME TO audit_events;
+
+    CREATE INDEX IF NOT EXISTS idx_audit_events_entity
+      ON audit_events(project_id, entity_type, entity_id, seq);
+
+    CREATE TRIGGER trg_audit_events_no_update
+    BEFORE UPDATE ON audit_events
+    BEGIN
+      SELECT RAISE(ABORT, 'audit_events is append-only');
+    END;
+
+    CREATE TRIGGER trg_audit_events_no_delete
+    BEFORE DELETE ON audit_events
+    BEGIN
+      SELECT RAISE(ABORT, 'audit_events is append-only');
+    END;
+
+    CREATE TABLE IF NOT EXISTS memory_entries (
+      entry_id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL DEFAULT 'local-default',
+      project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE RESTRICT,
+      scope_id TEXT REFERENCES scopes(scope_id) ON DELETE RESTRICT,
+      tier TEXT NOT NULL CHECK (tier IN ('L1_HOT', 'L2_WARM', 'L3_COLD')),
+      category TEXT NOT NULL CHECK (category IN ('overview', 'convention', 'friction', 'module_map', 'decision')),
+      title TEXT NOT NULL,
+      body TEXT NOT NULL,
+      origin_why TEXT NOT NULL,
+      evidence_anchors_json TEXT NOT NULL DEFAULT '[]',
+      trigger_cond TEXT NOT NULL,
+      trust_level TEXT NOT NULL CHECK (trust_level IN ('L4_HUMAN_VERIFIED', 'L3_VERIFIED_TOOL', 'L2_AGENT_DERIVED', 'L1_UNTRUSTED_EXTERNAL')),
+      source_origin TEXT NOT NULL,
+      state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'proposed', 'quarantined', 'superseded', 'archived')),
+      quarantine_reason TEXT,
+      superseded_by_entry_id TEXT REFERENCES memory_entries(entry_id) ON DELETE SET NULL,
+      token_count INTEGER NOT NULL CHECK (token_count >= 0),
+      revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+      schema_version INTEGER NOT NULL DEFAULT 4,
+      content_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_memory_entries_project_tier_state
+      ON memory_entries(project_id, tier, state);
+
+    CREATE INDEX IF NOT EXISTS idx_memory_entries_project_scope_state
+      ON memory_entries(project_id, scope_id, state);
   `);
 }
 
@@ -293,6 +385,12 @@ export const CORE_MIGRATIONS: readonly Migration[] = [
       }
     },
   },
+  {
+    version: 4,
+    name: "v01b_memory_entries_and_audit_entity",
+    requiresForeignKeysOff: true,
+    up: runV4Upgrade,
+  },
 ];
 
 export function runMigrations(
@@ -302,7 +400,19 @@ export function runMigrations(
   const sorted = [...migrations].sort((a, b) => a.version - b.version);
   const appliedVersions: number[] = [];
 
-  const needsForeignKeysOff = sorted.some((m) => m.requiresForeignKeysOff === true);
+  // Only toggle PRAGMA foreign_keys when at least one pending migration actually requires it (GLM L-3).
+  const hasMigrationsTable = db.get<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'",
+  );
+  const preAppliedSet = hasMigrationsTable
+    ? new Set(
+        db
+          .all<{ version: number }>("SELECT version FROM schema_migrations")
+          .map((row) => Number(row.version)),
+      )
+    : new Set<number>();
+  const pendingMigrations = sorted.filter((m) => !preAppliedSet.has(m.version));
+  const needsForeignKeysOff = pendingMigrations.some((m) => m.requiresForeignKeysOff === true);
   if (needsForeignKeysOff) {
     db.exec("PRAGMA foreign_keys = OFF;");
   }

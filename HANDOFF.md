@@ -1,36 +1,29 @@
 # HANDOFF — AgentCarry（智续）
 
-- **Updated**: 2026-12-08
-- **Stage**: Phase 1 / v0.1a（`AC-005` + `AC-006` + Codex/GLM 双盲体检闭环修复）已验收并提交至本地 `main`（32/32 全绿） → 准备启动 `v0.1b`（`AC-007`）
-- **Branch / Workspace**: `<repo-root>`
+- **Updated**: 2026-12-08 22:00 (+08:00)
+- **Stage**: Phase 1 / `v0.1b` 双盲审计（Codex + GLM）全部缺陷 C1–C9 **闭环修复并本地提交（44/44 全绿）**
+- **Branch / Commit**: `main`（已提交 `v0.1b`，领先 `origin/main` 2 次提交，未推送）
+- **Workspace**: `<repo-root>`
 
-## 已完成（Done）
-1. 完成全网深度调研 → `docs/research_report.md`。
-2. 完成正式定名（`AgentCarry` / 智续，CLI `agentcarry` / `ac`）与项目策划书（已修订至 v1.2）→ `docs/project_proposal.md`。
-3. 建立 Day 0 狗粮治理文档：`项目摘要.md`、`TASKS.md`、`docs/sessions/`。
-4. 完成 **Codex + GLM 双盲独立 Pre-Phase 0 评审**并归档交叉裁决 → `docs/reviews/2026-12-08-codex-pre-phase0-review.md`。
-5. 完成 **`AC-001` 全部核心拍板**并回写 `项目摘要.md`（`DEC-02` ~ `DEC-06`）与 `TASKS.md`：
-   - 技术栈：`TypeScript + Node 24 LTS + 单包模块化目录 + 薄 DbAdapter(node:sqlite) + 官方 TS MCP SDK(stdio)`，禁用 `better-sqlite3`。
-   - 数据边界：SQLite 存 `~/.agentcarry/projects/<project_id>/state.db`（按 `worktree/branch` 隔离现场）为动态事实源；Git 放 `project.toml`/ADR/只读 `PROJECT_INDEX.md`，**彻底禁止 Markdown 自动反向写回**。
-   - 范围收敛：Phase 0/1 按 v0.1a（第 1–2 周极速打穿接班与版本化验收闭环）→ v0.1b（第 3–4 周叠加 L1 零和防膨胀、核心安全与 MCP）两段式推进。
+## 本次交接快照（最近完成）
+> 历史阶段里程碑已沉淀至 `项目摘要.md §2` 及 `docs/reviews/`。
 
-6. 完成 **`AC-002`** 单包模块化 TypeScript 骨架搭建，完成本仓双提交（`3231e39`、`548a865`）并建立私有 GitHub 仓 `https://github.com/cheah505-cyber/AgentCarry` 完成推送。
-7. 完成 **`AC-003`** 数据库底座：`src/core/db/node-sqlite-adapter.ts`、`src/core/db/migrations.ts`、`src/core/db/state-store.ts` 及 `test/state-store.test.ts`（幂等迁移、WAL 并发认领竞态、事务回滚、旧修订拒绝、审计只追加）。
-8. 完成 **`AC-004`** 作用域与初始化底座：`src/core/scope/{path-safety,git-scope,manifest,init}.ts`、`ac init` CLI 接入与 `test/scope-init.test.ts`（18/18 全绿，覆盖子目录、外部软链、出根软链与 Manifest 软链逃逸、恶意 `project_id` 穿越、嵌套 Marker、双 Worktree 隔离、新克隆空初始化与克隆间硬隔离、Detached HEAD）。
-9. 完成 **Phase 0 双盲代码体检 + Codex 终检全部闭环修复**（`docs/reviews/2026-12-08-phase0-audit.md`）：关闭双形态 `v1 → v2` 迁移升级、`O_NONBLOCK` 防 FIFO 挂死、Linux `/proc/self/fd/<dirFd>` 锚定目录句柄防根目录/子目录替换读写、可撤销作用域 `tx` + 原生 Promise 隔离 + 违规写锁定防异步/自定义 thenable 漏写，22/22 测试全绿。
-10. 完成 **ShiftGate 资产审阅 + 2026 御三家/开源竞品佐证归档**（`docs/reviews/2026-12-08-shiftgate-and-ecosystem-benchmark.md`），确定暂停 ShiftGate 并将精华按阶段吸收进 AgentCarry。
-11. 完成 **`AC-005`**（含 `[SG-01]`/`[SG-02]`）：`src/core/prime/compiler.ts`、`src/core/prime/export-index.ts`、`src/core/scope/git-scope.ts` 只读禁锁加固、`src/core/scope/path-safety.ts` 字节读与 inode 锚定原子替换、`ac prime` / `ac export-index` CLI 接入与 `test/prime-export.test.ts`（28/28 全绿）。
-12. 完成 **`AC-006`**（含 `[SG-03]`）与 **`v0.1a` Codex + GLM-5.4 双盲只读代码体检全部闭环修复**（`docs/reviews/2026-12-08-v01a-audit.md`）：修复验中改源码放行（`mutatedDuringVerify` 阻断）、`--human-approved-policy` 强制真实交互 TTY 审批、导出同 inode 原地编辑内容哈希校验与 UTF-8 BOM/1 MiB 门禁、`git ls-files -v` 防 `skip-worktree`/`assume-unchanged`、`GIT_CONFIG_*` 全量剥离、安全有界指纹读取、子目录测试/配置保护、实体 ID 注入防线、12 条黑名单对抗加固、当前认领时间下限与公历校验，复测 `npm run typecheck` 零报错、`npm test` 32/32 全绿。
+1. 完成 **Codex + GLM `v0.1b` 双盲只读审计交叉裁决与全部 9 组缺陷（C1–C9）闭环修复**（归档 `docs/reviews/2026-12-08-v01b-audit.md`）：
+   - **C1/C2**：全量写入面（`memory_entries` + `extraAnchors` + `idempotencyKey` + `actorId/sourceOrigin` + `reason` + `saveHandoff` + `createTask/updateTask`）密钥扫描零明文落盘与脱敏审计；移除宽泛 `example`/`dummy` 子串豁免。
+   - **C3**：重构 `write-gate.ts`（删中性词引号抹除、`/g` 全量遍历、中英文分句防切路径、冒号/箭头子句边界、零宽字符 + 折叠单行双形态复扫、中文多修饰词正则 `{0,3}`、规范化后再扫）。
+   - **C4**：`ac memory add/promote/quarantine` 审批预读并展示真实正文/理由/哈希，事务强校 `expectedRevision` + `expectedContentHash`；L4 人类 L1 规则隔离要求 `--human-approved-policy` 人类审批。
+   - **C5/C6/C7/C8**：真分块有界 stdin（处理 `EAGAIN`）+ `O_NOFOLLOW` `--answer-file`；MCP `Object.hasOwn`、全字段漂移、`token_budget` 重试、空白幂等键拒收、`extra_anchors` 限额；`UPDATE changes === 1` + 幂等 `supersededEntryIds` 还原 + 中文全角锚点 + TOML 转义 + `delta` 静态路由 + `runMigrations` 条件切外键。
+   - **C9**：采纳诚实裁决，将 `TASKS.md` 中 `AC-008` 标为 `in_progress`（工程实现与自动化回归 PASS，实机 2 次跨宿主切换/5 真实任务待用户实机签收）。
 
-## 关键已否决事项（What NOT to Do）
-- ❌ **不做纯通用记忆中间件**（如 Mem0 模式，易被大厂原生记忆吞噬）。
-- ❌ **MVP Phase 1 不做向量数据库、不做重型前端、不做云同步、不做通用 Shell 拦截器、不建 7 包空 Monorepo**。
-- ❌ **彻底禁止 Markdown 哈希变化自动写回 SQLite 并授人类信任**，绝不向模型暴露可自由切换 `project_id` 的参数。
-- ❌ **不靠 Prompt 软约束充当安全边界**，且明确声明 Hook/MCP 为治理护栏而非 OS 沙箱。
-- ❌ **已排除重名**：`AgentContextGuard`/`ContextGuard`、`AgentRelay`、`AgentBaton`、`Cairn`、`Waymark`、`Binnacle`、`Keelgate`、`续境` 等。
+## 最近验证
+- `npm run typecheck` → exit 0（零报错）
+- `npm test` → exit 0（**44/44 全绿**，7 suites）
+- `项目摘要.md` → 82 行（≤120 行硬上限，`_control` `§0–§4` 必填标题与核心 Tag 校验通过）
+- `UNVERIFIED`：`AC-008` 真实 Claude Code + Codex 实机跨宿主 5 任务与人工纠错率（本机未装 `claude`，能力矩阵 `verified: false`）；真实 TTY 键入 `APPROVE`；Windows `cmd.exe` 与非 Linux `/proc/self/fd` 分支。
 
-## 待确认项（Open Questions）
-- *暂无阻塞项*
+## 当前约束与待确认项
+- **双盲审计纪律（`PROC-01`）**：后续阶段体检仅出任务卡交用户手动派单 Codex/GLM。
+- **待确认（非阻塞）**：是否将本地 `main`（含 `v0.1a` + `v0.1b` 共 2 次提交）推送至 `origin/main`。
 
 ## 下一步第一动作（Next First Action）
-认领 `TASKS.md` 中的 `AC-007`（L1 `memory_entries` 结构化证据锚点 + 零和置换 + 写前安全不变量），启动 `v0.1b`（后续双盲体检仅出任务卡，由用户手动指派 Codex/GLM；按需确认是否将本地 `main` 推送至 `origin/main`）。
+按节奏完成 `AC-008` 实机跨宿主签收（或先启动 Phase 2 前置模块拆分 → `AC-009` 休眠唤醒与 `AC-011` `ac doctor`）。

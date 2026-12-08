@@ -1,0 +1,301 @@
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+
+import type { TrustLevel } from "../../security/index.js";
+import { runMigrations } from "../db/migrations.js";
+import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
+import {
+  AgentCarryStore,
+  EntityNotFoundError,
+  type ActorContext,
+  type ListMemoryEntriesFilter,
+  type MemoryCategory,
+  type MemoryEntryRecord,
+  type MemoryMutationResult,
+  type MemoryTier,
+  type MutationResult,
+} from "../db/state-store.js";
+import {
+  ExportManualEditConflictError,
+  exportProjectIndex,
+  getProjectIndexRelativePath,
+  type ExportProjectIndexResult,
+} from "../prime/export-index.js";
+import { resolveBoundScope } from "../scope/init.js";
+
+export interface ScopedMemoryBaseOptions {
+  readonly cwd?: string;
+  readonly homeDir?: string;
+}
+
+export interface AddScopedMemoryOptions extends ScopedMemoryBaseOptions {
+  readonly entryId?: string;
+  readonly tier: MemoryTier;
+  readonly category: MemoryCategory;
+  readonly title: string;
+  readonly body: string;
+  readonly originWhy: string;
+  readonly extraAnchors?: readonly string[];
+  readonly triggerCond: string;
+  readonly requestedTrustLevel?: TrustLevel;
+  readonly proposeOnly?: boolean;
+  readonly replaceEntryIds?: readonly string[];
+  readonly maxL1Slots?: number;
+  readonly maxL1Tokens?: number;
+  readonly maxSingleL1Tokens?: number;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface ListScopedMemoriesOptions extends ScopedMemoryBaseOptions {
+  readonly filter?: ListMemoryEntriesFilter;
+}
+
+export interface ShowScopedMemoryOptions extends ScopedMemoryBaseOptions {
+  readonly entryId: string;
+}
+
+export interface PromoteScopedMemoryOptions extends ScopedMemoryBaseOptions {
+  readonly entryId: string;
+  readonly expectedRevision?: number;
+  readonly expectedContentHash?: string;
+  readonly originWhy?: string;
+  readonly extraAnchors?: readonly string[];
+  readonly triggerCond?: string;
+  readonly replaceEntryIds?: readonly string[];
+  readonly allowFromQuarantine?: boolean;
+  readonly maxL1Slots?: number;
+  readonly maxL1Tokens?: number;
+  readonly maxSingleL1Tokens?: number;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface QuarantineScopedMemoryOptions extends ScopedMemoryBaseOptions {
+  readonly entryId: string;
+  readonly expectedRevision?: number;
+  readonly expectedContentHash?: string;
+  readonly reason: string;
+  /**
+   * Re-exports `.agentcarry/PROJECT_INDEX.md` after quarantine so poisoned content
+   * is immediately removed from the exported snapshot:
+   * - undefined (default): re-export only if PROJECT_INDEX.md already exists.
+   * - true: always re-export (creating PROJECT_INDEX.md if absent).
+   * - false: skip re-export.
+   */
+  readonly reexportIndex?: boolean;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface QuarantineScopedMemoryResult extends MutationResult<MemoryEntryRecord> {
+  readonly reexportStatus: "updated" | "unchanged" | "created" | "skipped_not_present" | "skipped_disabled" | "conflict";
+  readonly reexportResult?: ExportProjectIndexResult;
+  readonly reexportConflictMessage?: string;
+}
+
+export function addScopedMemory(options: AddScopedMemoryOptions): MemoryMutationResult {
+  const bound = resolveBoundScope({
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+  });
+
+  const db = openNodeSqliteAdapter(bound.dbPath);
+  try {
+    runMigrations(db);
+    const store = new AgentCarryStore(db);
+    return store.createMemoryEntry({
+      ...(options.entryId !== undefined ? { entryId: options.entryId } : {}),
+      projectId: bound.projectId,
+      scopeId: bound.scopeId,
+      tier: options.tier,
+      category: options.category,
+      title: options.title,
+      body: options.body,
+      originWhy: options.originWhy,
+      ...(options.extraAnchors !== undefined ? { extraAnchors: options.extraAnchors } : {}),
+      triggerCond: options.triggerCond,
+      ...(options.requestedTrustLevel !== undefined
+        ? { requestedTrustLevel: options.requestedTrustLevel }
+        : {}),
+      ...(options.proposeOnly !== undefined ? { proposeOnly: options.proposeOnly } : {}),
+      ...(options.replaceEntryIds !== undefined ? { replaceEntryIds: options.replaceEntryIds } : {}),
+      ...(options.maxL1Slots !== undefined ? { maxL1Slots: options.maxL1Slots } : {}),
+      ...(options.maxL1Tokens !== undefined ? { maxL1Tokens: options.maxL1Tokens } : {}),
+      ...(options.maxSingleL1Tokens !== undefined
+        ? { maxSingleL1Tokens: options.maxSingleL1Tokens }
+        : {}),
+      actor: options.actor,
+      ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export function listScopedMemories(options: ListScopedMemoriesOptions = {}): {
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly entries: readonly MemoryEntryRecord[];
+} {
+  const bound = resolveBoundScope({
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+  });
+
+  const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
+  try {
+    const store = new AgentCarryStore(db);
+    const hasTable = db.get<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memory_entries'",
+    );
+    const entries = hasTable ? store.listMemoryEntries(bound.projectId, options.filter) : [];
+    return {
+      projectId: bound.projectId,
+      scopeId: bound.scopeId,
+      entries,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+export function showScopedMemory(options: ShowScopedMemoryOptions): {
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly entry: MemoryEntryRecord;
+} {
+  const bound = resolveBoundScope({
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+  });
+
+  const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
+  try {
+    const store = new AgentCarryStore(db);
+    const hasTable = db.get<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memory_entries'",
+    );
+    const entry = hasTable ? store.getMemoryEntry(bound.projectId, options.entryId) : undefined;
+    if (!entry) {
+      throw new EntityNotFoundError("memory", options.entryId);
+    }
+    return {
+      projectId: bound.projectId,
+      scopeId: bound.scopeId,
+      entry,
+    };
+  } finally {
+    db.close();
+  }
+}
+
+export function promoteScopedMemory(options: PromoteScopedMemoryOptions): MemoryMutationResult {
+  const bound = resolveBoundScope({
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+  });
+
+  const db = openNodeSqliteAdapter(bound.dbPath);
+  try {
+    runMigrations(db);
+    const store = new AgentCarryStore(db);
+    const existing = store.getMemoryEntry(bound.projectId, options.entryId);
+    if (!existing) {
+      throw new EntityNotFoundError("memory", options.entryId);
+    }
+    return store.promoteMemoryEntry({
+      projectId: bound.projectId,
+      scopeId: bound.scopeId,
+      entryId: options.entryId,
+      expectedRevision: options.expectedRevision ?? existing.revision,
+      ...(options.expectedContentHash !== undefined
+        ? { expectedContentHash: options.expectedContentHash }
+        : {}),
+      ...(options.originWhy !== undefined ? { originWhy: options.originWhy } : {}),
+      ...(options.extraAnchors !== undefined ? { extraAnchors: options.extraAnchors } : {}),
+      ...(options.triggerCond !== undefined ? { triggerCond: options.triggerCond } : {}),
+      ...(options.replaceEntryIds !== undefined ? { replaceEntryIds: options.replaceEntryIds } : {}),
+      ...(options.allowFromQuarantine !== undefined
+        ? { allowFromQuarantine: options.allowFromQuarantine }
+        : {}),
+      ...(options.maxL1Slots !== undefined ? { maxL1Slots: options.maxL1Slots } : {}),
+      ...(options.maxL1Tokens !== undefined ? { maxL1Tokens: options.maxL1Tokens } : {}),
+      ...(options.maxSingleL1Tokens !== undefined
+        ? { maxSingleL1Tokens: options.maxSingleL1Tokens }
+        : {}),
+      actor: options.actor,
+      ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+    });
+  } finally {
+    db.close();
+  }
+}
+
+export function quarantineScopedMemory(
+  options: QuarantineScopedMemoryOptions,
+): QuarantineScopedMemoryResult {
+  const bound = resolveBoundScope({
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+  });
+
+  let quarantineResult: MutationResult<MemoryEntryRecord>;
+  const db = openNodeSqliteAdapter(bound.dbPath);
+  try {
+    runMigrations(db);
+    const store = new AgentCarryStore(db);
+    quarantineResult = store.quarantineMemoryEntry({
+      projectId: bound.projectId,
+      scopeId: bound.scopeId,
+      entryId: options.entryId,
+      ...(options.expectedRevision !== undefined
+        ? { expectedRevision: options.expectedRevision }
+        : {}),
+      ...(options.expectedContentHash !== undefined
+        ? { expectedContentHash: options.expectedContentHash }
+        : {}),
+      reason: options.reason,
+      actor: options.actor,
+      ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+    });
+  } finally {
+    db.close();
+  }
+
+  if (options.reexportIndex === false) {
+    return {
+      ...quarantineResult,
+      reexportStatus: "skipped_disabled",
+    };
+  }
+
+  const indexPath = join(bound.worktreePath, getProjectIndexRelativePath());
+  if (options.reexportIndex !== true && !existsSync(indexPath)) {
+    return {
+      ...quarantineResult,
+      reexportStatus: "skipped_not_present",
+    };
+  }
+
+  try {
+    const exported = exportProjectIndex({
+      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+      ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+    });
+    return {
+      ...quarantineResult,
+      reexportStatus: exported.action,
+      reexportResult: exported,
+    };
+  } catch (err) {
+    if (err instanceof ExportManualEditConflictError) {
+      return {
+        ...quarantineResult,
+        reexportStatus: "conflict",
+        reexportConflictMessage: err.message,
+      };
+    }
+    throw err;
+  }
+}

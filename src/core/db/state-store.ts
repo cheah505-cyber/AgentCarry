@@ -1,5 +1,16 @@
 import { createHash, randomUUID } from "node:crypto";
 
+import {
+  SecurityGateError,
+  evaluateMemoryWriteGate,
+  parseEvidenceAnchors,
+  resolveEffectiveTrustLevel,
+  scanFieldsForMemoryPoisoning,
+  scanFieldsForSecrets,
+  validateL1Provenance,
+  type ParsedEvidenceAnchor,
+  type TrustLevel,
+} from "../../security/index.js";
 import type { DbAdapter } from "../index.js";
 import {
   VerificationGateError,
@@ -15,9 +26,16 @@ export type ProjectState = "ACTIVE" | "HIBERNATED" | "ARCHIVED";
 export type TaskStatus = "ready" | "in_progress" | "suspended" | "done" | "archived";
 export type TaskPriority = "P0" | "P1" | "P2" | "P3";
 export type HandoffState = "active" | "consumed" | "archived";
+export type MemoryTier = "L1_HOT" | "L2_WARM" | "L3_COLD";
+export type MemoryCategory = "overview" | "convention" | "friction" | "module_map" | "decision";
+export type MemoryState = "active" | "proposed" | "quarantined" | "superseded" | "archived";
 
 export const MAX_HANDOFF_TOKENS = 500;
 export const MAX_HANDOFF_BYTES = 16 * 1024;
+export const DEFAULT_MAX_L1_MEMORY_SLOTS = 12;
+export const DEFAULT_MAX_L1_MEMORY_TOKENS = 800;
+export const MAX_SINGLE_L1_MEMORY_TOKENS = 200;
+export const MAX_MEMORY_BYTES = 16 * 1024;
 
 export interface ActorContext {
   readonly actorType: ActorType;
@@ -98,13 +116,38 @@ export interface HandoffRecord {
   readonly updatedAt: string;
 }
 
+export interface MemoryEntryRecord {
+  readonly entryId: string;
+  readonly workspaceId: string;
+  readonly projectId: string;
+  readonly scopeId: string | null;
+  readonly tier: MemoryTier;
+  readonly category: MemoryCategory;
+  readonly title: string;
+  readonly body: string;
+  readonly originWhy: string;
+  readonly evidenceAnchors: readonly ParsedEvidenceAnchor[];
+  readonly triggerCond: string;
+  readonly trustLevel: TrustLevel;
+  readonly sourceOrigin: string;
+  readonly state: MemoryState;
+  readonly quarantineReason: string | null;
+  readonly supersededByEntryId: string | null;
+  readonly tokenCount: number;
+  readonly revision: number;
+  readonly schemaVersion: number;
+  readonly contentHash: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
 export interface AuditEventRecord {
   readonly seq: number;
   readonly eventId: string;
   readonly workspaceId: string;
   readonly projectId: string;
   readonly scopeId: string | null;
-  readonly entityType: "project" | "scope" | "task" | "handoff";
+  readonly entityType: "project" | "scope" | "task" | "handoff" | "memory";
   readonly entityId: string;
   readonly entityRevision: number;
   readonly eventType: string;
@@ -125,6 +168,13 @@ export interface MutationResult<T> {
   readonly record: T;
   readonly eventId: string;
   readonly replayed: boolean;
+}
+
+export interface MemoryMutationResult extends MutationResult<MemoryEntryRecord> {
+  readonly quarantined: boolean;
+  readonly blockedPromotion: boolean;
+  readonly supersededEntryIds: readonly string[];
+  readonly quarantineReason: string | null;
 }
 
 export class StoreError extends Error {
@@ -322,6 +372,45 @@ function mapHandoffRow(row: Record<string, unknown>): HandoffRecord {
   };
 }
 
+function mapMemoryEntryRow(row: Record<string, unknown>): MemoryEntryRecord {
+  let evidenceAnchors: ParsedEvidenceAnchor[] = [];
+  if (typeof row.evidence_anchors_json === "string" && row.evidence_anchors_json.length > 0) {
+    try {
+      const parsed = JSON.parse(row.evidence_anchors_json);
+      if (Array.isArray(parsed)) {
+        evidenceAnchors = parsed as ParsedEvidenceAnchor[];
+      }
+    } catch {
+      evidenceAnchors = [];
+    }
+  }
+  return {
+    entryId: String(row.entry_id),
+    workspaceId: String(row.workspace_id),
+    projectId: String(row.project_id),
+    scopeId: row.scope_id === null ? null : String(row.scope_id),
+    tier: row.tier as MemoryTier,
+    category: row.category as MemoryCategory,
+    title: String(row.title),
+    body: String(row.body),
+    originWhy: String(row.origin_why),
+    evidenceAnchors,
+    triggerCond: String(row.trigger_cond),
+    trustLevel: row.trust_level as TrustLevel,
+    sourceOrigin: String(row.source_origin),
+    state: row.state as MemoryState,
+    quarantineReason: row.quarantine_reason === null ? null : String(row.quarantine_reason),
+    supersededByEntryId:
+      row.superseded_by_entry_id === null ? null : String(row.superseded_by_entry_id),
+    tokenCount: Number(row.token_count),
+    revision: Number(row.revision),
+    schemaVersion: Number(row.schema_version),
+    contentHash: String(row.content_hash),
+    createdAt: String(row.created_at),
+    updatedAt: String(row.updated_at),
+  };
+}
+
 function mapAuditEventRow(row: Record<string, unknown>): AuditEventRecord {
   return {
     seq: Number(row.seq),
@@ -449,6 +538,140 @@ export interface SaveHandoffInput {
   readonly tokenCount?: number;
   readonly actor: ActorContext;
   readonly idempotencyKey?: string;
+}
+
+export interface CreateMemoryEntryInput {
+  readonly entryId?: string;
+  readonly workspaceId?: string;
+  readonly projectId: string;
+  readonly scopeId?: string | null;
+  readonly tier: MemoryTier;
+  readonly category: MemoryCategory;
+  readonly title: string;
+  readonly body: string;
+  readonly originWhy: string;
+  readonly extraAnchors?: readonly string[];
+  readonly triggerCond: string;
+  readonly requestedTrustLevel?: TrustLevel;
+  readonly proposeOnly?: boolean;
+  /** Required when L1_HOT hits slot or token ceiling (transactional zero-sum replacement). */
+  readonly replaceEntryIds?: readonly string[];
+  readonly maxL1Slots?: number;
+  readonly maxL1Tokens?: number;
+  readonly maxSingleL1Tokens?: number;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface PromoteMemoryEntryInput {
+  readonly projectId: string;
+  readonly scopeId?: string | null;
+  readonly entryId: string;
+  readonly expectedRevision: number;
+  /** Optional snapshot lock binding human approval to exact content hash (Codex H5). */
+  readonly expectedContentHash?: string;
+  readonly originWhy?: string;
+  readonly extraAnchors?: readonly string[];
+  readonly triggerCond?: string;
+  readonly replaceEntryIds?: readonly string[];
+  readonly allowFromQuarantine?: boolean;
+  readonly maxL1Slots?: number;
+  readonly maxL1Tokens?: number;
+  readonly maxSingleL1Tokens?: number;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface QuarantineMemoryEntryInput {
+  readonly projectId: string;
+  readonly scopeId?: string | null;
+  readonly entryId: string;
+  readonly expectedRevision?: number;
+  /** Optional snapshot lock binding human approval to exact content hash (Codex H5). */
+  readonly expectedContentHash?: string;
+  readonly reason: string;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface ListMemoryEntriesFilter {
+  readonly tier?: MemoryTier;
+  readonly state?: MemoryState;
+  readonly category?: MemoryCategory;
+}
+
+function sanitizeActorForBlockedAudit(actor: ActorContext): ActorContext {
+  const actorIdHasSecret = scanFieldsForSecrets({ actorId: actor.actorId }).length > 0;
+  const sourceHasSecret = scanFieldsForSecrets({ sourceOrigin: actor.sourceOrigin }).length > 0;
+  if (!actorIdHasSecret && !sourceHasSecret) {
+    return actor;
+  }
+  return {
+    actorType: actor.actorType,
+    actorId: actorIdHasSecret ? "[REDACTED_SECRET]" : actor.actorId,
+    sourceOrigin: sourceHasSecret ? "[REDACTED_SECRET]" : actor.sourceOrigin,
+  };
+}
+
+function validateL1Limits(
+  maxL1Slots: number,
+  maxL1Tokens: number,
+  maxSingleL1Tokens: number,
+): void {
+  if (
+    !Number.isSafeInteger(maxL1Slots) ||
+    maxL1Slots <= 0 ||
+    !Number.isSafeInteger(maxL1Tokens) ||
+    maxL1Tokens <= 0 ||
+    !Number.isSafeInteger(maxSingleL1Tokens) ||
+    maxSingleL1Tokens <= 0
+  ) {
+    throw new StoreError(
+      "INVALID_L1_LIMITS",
+      "L1 memory slot and token limits must be positive safe integers",
+    );
+  }
+}
+
+function extractSupersededIdsFromPayload(payloadJson: string | undefined): string[] {
+  if (!payloadJson) {
+    return [];
+  }
+  try {
+    const parsed = JSON.parse(payloadJson) as { supersededEntryIds?: unknown };
+    if (
+      Array.isArray(parsed.supersededEntryIds) &&
+      parsed.supersededEntryIds.every((id) => typeof id === "string")
+    ) {
+      return [...parsed.supersededEntryIds];
+    }
+  } catch {
+    // Ignore malformed payload JSON.
+  }
+  return [];
+}
+
+function computeMemoryEntryContentHash(args: {
+  readonly entryId: string;
+  readonly workspaceId: string;
+  readonly projectId: string;
+  readonly scopeId: string | null;
+  readonly tier: MemoryTier;
+  readonly category: MemoryCategory;
+  readonly title: string;
+  readonly body: string;
+  readonly originWhy: string;
+  readonly evidenceAnchorsJson: string;
+  readonly triggerCond: string;
+  readonly trustLevel: TrustLevel;
+  readonly sourceOrigin: string;
+  readonly state: MemoryState;
+  readonly quarantineReason: string | null;
+  readonly supersededByEntryId: string | null;
+  readonly tokenCount: number;
+  readonly revision: number;
+}): string {
+  return sha256Hex(args);
 }
 
 function computeTaskContentHash(args: {
@@ -796,15 +1019,60 @@ export class AgentCarryStore {
       actor: actorFingerprint(input.actor),
     });
 
-    return this.#db.transaction(() => {
+    type TaskCreateOutcome =
+      | { readonly kind: "result"; readonly value: MutationResult<TaskRecord> }
+      | { readonly kind: "throw"; readonly error: Error };
+
+    const outcome: TaskCreateOutcome = this.#db.transaction(() => {
       const replay = this.#findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
       if (replay) {
-        return replay;
+        return { kind: "result", value: replay };
       }
 
       this.#requireScope(input.projectId, input.scopeId);
       if (discoveredFromTaskId) {
         this.#requireTaskInScope(input.projectId, input.scopeId, discoveredFromTaskId);
+      }
+
+      const taskSecrets = scanFieldsForSecrets({
+        title: input.title,
+        ...(adrRef ? { adrRef } : {}),
+        ...(discoveredFromTaskId ? { discoveredFromTaskId } : {}),
+        actorId: input.actor.actorId,
+        sourceOrigin: input.actor.sourceOrigin,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+      if (taskSecrets.length > 0) {
+        const blockedNow = new Date().toISOString();
+        this.#appendEvent({
+          workspaceId,
+          projectId: input.projectId,
+          scopeId: input.scopeId,
+          entityType: "task",
+          entityId: input.taskId ?? `blocked_${randomUUID()}`,
+          entityRevision: 1,
+          eventType: "task.write_blocked_secret",
+          actor: sanitizeActorForBlockedAudit(input.actor),
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before: null,
+          after: null,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "SECRET_DETECTED",
+            findings: taskSecrets,
+          },
+          now: blockedNow,
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "SECRET_DETECTED",
+            `Task write blocked: high-confidence secret pattern detected (${taskSecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never stored.`,
+            { findings: taskSecrets },
+          ),
+        };
       }
 
       const taskId = input.taskId ?? `task_${randomUUID()}`;
@@ -868,8 +1136,13 @@ export class AgentCarryStore {
         now,
       });
 
-      return { record, eventId, replayed: false };
+      return { kind: "result", value: { record, eventId, replayed: false } };
     });
+
+    if (outcome.kind === "throw") {
+      throw outcome.error;
+    }
+    return outcome.value;
   }
 
   claimTask(input: ClaimTaskInput): MutationResult<TaskRecord> {
@@ -999,10 +1272,14 @@ export class AgentCarryStore {
       actor: actorFingerprint(input.actor),
     });
 
-    return this.#db.transaction(() => {
+    type TaskUpdateOutcome =
+      | { readonly kind: "result"; readonly value: MutationResult<TaskRecord> }
+      | { readonly kind: "throw"; readonly error: Error };
+
+    const outcome: TaskUpdateOutcome = this.#db.transaction(() => {
       const replay = this.#findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
       if (replay) {
-        return replay;
+        return { kind: "result", value: replay };
       }
 
       const before = this.#requireTaskInScope(input.projectId, input.scopeId, input.taskId);
@@ -1021,6 +1298,47 @@ export class AgentCarryStore {
       const status = input.status ?? before.status;
       const resumeTrigger =
         input.resumeTrigger === undefined ? before.resumeTrigger : input.resumeTrigger;
+
+      const taskUpdateSecrets = scanFieldsForSecrets({
+        title,
+        ...(resumeTrigger ? { resumeTrigger } : {}),
+        actorId: input.actor.actorId,
+        sourceOrigin: input.actor.sourceOrigin,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+      if (taskUpdateSecrets.length > 0) {
+        const blockedNow = new Date().toISOString();
+        this.#appendEvent({
+          workspaceId: before.workspaceId,
+          projectId: before.projectId,
+          scopeId: before.scopeId,
+          entityType: "task",
+          entityId: before.taskId,
+          entityRevision: before.revision,
+          eventType: "task.write_blocked_secret",
+          actor: sanitizeActorForBlockedAudit(input.actor),
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before,
+          after: before,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "SECRET_DETECTED",
+            findings: taskUpdateSecrets,
+          },
+          now: blockedNow,
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "SECRET_DETECTED",
+            `Task update blocked: high-confidence secret pattern detected (${taskUpdateSecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never stored.`,
+            { findings: taskUpdateSecrets },
+          ),
+        };
+      }
+
       const claimedByActorId = status === "ready" ? null : before.claimedByActorId;
       const claimedAt = status === "ready" ? null : before.claimedAt;
       const verificationEvidenceJson = status === "ready" ? null : before.verificationEvidenceJson;
@@ -1101,8 +1419,13 @@ export class AgentCarryStore {
         now,
       });
 
-      return { record: after, eventId, replayed: false };
+      return { kind: "result", value: { record: after, eventId, replayed: false } };
     });
+
+    if (outcome.kind === "throw") {
+      throw outcome.error;
+    }
+    return outcome.value;
   }
 
   /**
@@ -1505,15 +1828,61 @@ export class AgentCarryStore {
       actor: actorFingerprint(input.actor),
     });
 
-    return this.#db.transaction(() => {
+    type HandoffTxOutcome =
+      | { readonly kind: "result"; readonly value: MutationResult<HandoffRecord> }
+      | { readonly kind: "throw"; readonly error: Error };
+
+    const outcome: HandoffTxOutcome = this.#db.transaction(() => {
       const replay = this.#findIdempotentEvent<HandoffRecord>(idempotencyKey, fingerprint);
       if (replay) {
-        return replay;
+        return { kind: "result", value: replay };
       }
 
       this.#requireScope(input.projectId, input.scopeId);
       if (taskId) {
         this.#requireTaskInScope(input.projectId, input.scopeId, taskId);
+      }
+
+      const handoffSecrets = scanFieldsForSecrets({
+        doneSummary: input.doneSummary,
+        nextFirstAction: input.nextFirstAction,
+        openQuestions,
+        blockers,
+        actorId: input.actor.actorId,
+        sourceOrigin: input.actor.sourceOrigin,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+      if (handoffSecrets.length > 0) {
+        const blockedNow = new Date().toISOString();
+        this.#appendEvent({
+          workspaceId,
+          projectId: input.projectId,
+          scopeId: input.scopeId,
+          entityType: "handoff",
+          entityId: input.handoffId ?? `blocked_${randomUUID()}`,
+          entityRevision: 1,
+          eventType: "handoff.write_blocked_secret",
+          actor: sanitizeActorForBlockedAudit(input.actor),
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before: null,
+          after: null,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "SECRET_DETECTED",
+            findings: handoffSecrets,
+          },
+          now: blockedNow,
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "SECRET_DETECTED",
+            `Handoff write blocked: high-confidence secret pattern detected (${handoffSecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never stored.`,
+            { findings: handoffSecrets },
+          ),
+        };
       }
 
       const now = new Date().toISOString();
@@ -1635,8 +2004,1316 @@ export class AgentCarryStore {
         now,
       });
 
-      return { record, eventId, replayed: false };
+      return { kind: "result", value: { record, eventId, replayed: false } };
     });
+
+    if (outcome.kind === "throw") {
+      throw outcome.error;
+    }
+    return outcome.value;
+  }
+
+  createMemoryEntry(input: CreateMemoryEntryInput): MemoryMutationResult {
+    if (input.entryId !== undefined) {
+      validateEntityId(input.entryId, "entryId");
+    }
+    const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    const workspaceId = input.workspaceId ?? "local-default";
+    const scopeId = input.scopeId ?? null;
+    const title = input.title.replace(/\r?\n+/g, " ").trim();
+    const body = input.body.replace(/\r\n/g, "\n").trim();
+    const rawOriginWhy = input.originWhy.replace(/\r?\n+/g, " ").trim();
+    const rawTriggerCond = input.triggerCond.replace(/\r?\n+/g, " ").trim();
+
+    if (!title) {
+      throw new StoreError("INVALID_MEMORY_ENTRY", "Memory entry title must not be empty");
+    }
+    if (!body) {
+      throw new StoreError("INVALID_MEMORY_ENTRY", "Memory entry body must not be empty");
+    }
+    const extraAnchorsJoined = (input.extraAnchors ?? []).join("\n");
+    const totalBytes = Buffer.byteLength(
+      `${title}\n${body}\n${rawOriginWhy}\n${extraAnchorsJoined}\n${rawTriggerCond}`,
+      "utf8",
+    );
+    if (totalBytes > MAX_MEMORY_BYTES) {
+      throw new StoreError(
+        "MEMORY_ENTRY_TOO_LARGE",
+        `Memory entry exceeds maximum byte size (${totalBytes} > ${MAX_MEMORY_BYTES} bytes)`,
+      );
+    }
+
+    const maxL1Slots = input.maxL1Slots ?? DEFAULT_MAX_L1_MEMORY_SLOTS;
+    const maxL1Tokens = input.maxL1Tokens ?? DEFAULT_MAX_L1_MEMORY_TOKENS;
+    const maxSingleL1Tokens = input.maxSingleL1Tokens ?? MAX_SINGLE_L1_MEMORY_TOKENS;
+    validateL1Limits(maxL1Slots, maxL1Tokens, maxSingleL1Tokens);
+
+    const replaceEntryIds = [...new Set(input.replaceEntryIds ?? [])].sort();
+    for (const repId of replaceEntryIds) {
+      validateEntityId(repId, "replaceEntryId");
+    }
+
+    const fingerprint = sha256Hex({
+      op: "createMemoryEntry",
+      entryId: input.entryId ?? null,
+      workspaceId,
+      projectId: input.projectId,
+      scopeId,
+      tier: input.tier,
+      category: input.category,
+      title,
+      body,
+      originWhy: rawOriginWhy,
+      extraAnchors: input.extraAnchors ?? [],
+      triggerCond: rawTriggerCond,
+      requestedTrustLevel: input.requestedTrustLevel ?? null,
+      proposeOnly: input.proposeOnly ?? false,
+      replaceEntryIds,
+      actor: actorFingerprint(input.actor),
+    });
+
+    type TxOutcome =
+      | { readonly kind: "result"; readonly value: MemoryMutationResult }
+      | { readonly kind: "throw"; readonly error: Error };
+
+    const outcome: TxOutcome = this.#db.transaction(() => {
+      const replay = this.#findIdempotentEventWithPayload<MemoryEntryRecord>(
+        idempotencyKey,
+        fingerprint,
+      );
+      if (replay) {
+        return {
+          kind: "result",
+          value: {
+            record: replay.record,
+            eventId: replay.eventId,
+            replayed: true,
+            quarantined: replay.record.state === "quarantined",
+            blockedPromotion: replay.record.state === "quarantined",
+            supersededEntryIds: extractSupersededIdsFromPayload(replay.payloadJson),
+            quarantineReason: replay.record.quarantineReason,
+          },
+        };
+      }
+
+      const project = this.#requireProject(input.projectId);
+      if (project.workspaceId !== workspaceId) {
+        throw new ScopeMismatchError(
+          `Memory workspace "${workspaceId}" does not match project ${project.projectId} workspace "${project.workspaceId}"`,
+        );
+      }
+      if (scopeId !== null) {
+        this.#requireScope(input.projectId, scopeId);
+      }
+
+      const candidateEntryId = input.entryId ?? `mem_${randomUUID()}`;
+      const now = new Date().toISOString();
+
+      let gateVerdict: ReturnType<typeof evaluateMemoryWriteGate>;
+      try {
+        gateVerdict = evaluateMemoryWriteGate({
+          tier: input.tier,
+          title,
+          body,
+          originWhy: rawOriginWhy,
+          ...(input.extraAnchors !== undefined ? { extraAnchors: input.extraAnchors } : {}),
+          triggerCond: rawTriggerCond,
+          actorType: input.actor.actorType,
+          actorId: input.actor.actorId,
+          sourceOrigin: input.actor.sourceOrigin,
+          idempotencyKey,
+          ...(input.requestedTrustLevel !== undefined
+            ? { requestedTrustLevel: input.requestedTrustLevel }
+            : {}),
+          ...(input.proposeOnly !== undefined ? { proposeOnly: input.proposeOnly } : {}),
+        });
+      } catch (err) {
+        if (err instanceof SecurityGateError) {
+          this.#appendEvent({
+            workspaceId,
+            projectId: input.projectId,
+            scopeId,
+            entityType: "memory",
+            entityId: candidateEntryId,
+            entityRevision: 1,
+            eventType: "memory.write_denied",
+            actor: sanitizeActorForBlockedAudit(input.actor),
+            idempotencyKey: null,
+            requestFingerprint: null,
+            before: null,
+            after: null,
+            payload: {
+              blocked: true,
+              verdict: "deny",
+              reasonCode: err.code,
+              details: err.details,
+            },
+            now,
+          });
+          return { kind: "throw", error: err };
+        }
+        throw err;
+      }
+
+      if (gateVerdict.verdict === "deny_secret") {
+        this.#appendEvent({
+          workspaceId,
+          projectId: input.projectId,
+          scopeId,
+          entityType: "memory",
+          entityId: candidateEntryId,
+          entityRevision: 1,
+          eventType: "memory.write_blocked_secret",
+          actor: sanitizeActorForBlockedAudit(input.actor),
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before: null,
+          after: null,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "SECRET_DETECTED",
+            effectiveTrustLevel: gateVerdict.effectiveTrustLevel,
+            findings: gateVerdict.secretFindings,
+          },
+          now,
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "SECRET_DETECTED",
+            `Memory write blocked: high-confidence secret pattern detected (${gateVerdict.secretFindings.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never persisted.`,
+            { findings: gateVerdict.secretFindings },
+          ),
+        };
+      }
+
+      if (gateVerdict.verdict === "quarantine") {
+        let bestEffortAnchors: ParsedEvidenceAnchor[] = [];
+        try {
+          bestEffortAnchors = parseEvidenceAnchors(rawOriginWhy, input.extraAnchors);
+        } catch {
+          bestEffortAnchors = [];
+        }
+        const anchorsJson = stableJson(bestEffortAnchors);
+        const tokenCount = estimateBilingualTokens(
+          `${title}\n${body}\n${rawOriginWhy}\n${rawTriggerCond}`,
+        );
+        const contentHash = computeMemoryEntryContentHash({
+          entryId: candidateEntryId,
+          workspaceId,
+          projectId: input.projectId,
+          scopeId,
+          tier: input.tier,
+          category: input.category,
+          title,
+          body,
+          originWhy: rawOriginWhy,
+          evidenceAnchorsJson: anchorsJson,
+          triggerCond: rawTriggerCond,
+          trustLevel: gateVerdict.effectiveTrustLevel,
+          sourceOrigin: input.actor.sourceOrigin,
+          state: "quarantined",
+          quarantineReason: gateVerdict.reasonMessage,
+          supersededByEntryId: null,
+          tokenCount,
+          revision: 1,
+        });
+
+        this.#db.run(
+          `INSERT INTO memory_entries (
+            entry_id, workspace_id, project_id, scope_id, tier, category, title, body,
+            origin_why, evidence_anchors_json, trigger_cond, trust_level, source_origin,
+            state, quarantine_reason, superseded_by_entry_id, token_count,
+            revision, schema_version, content_hash, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'quarantined', ?, NULL, ?, 1, ?, ?, ?, ?)`,
+          [
+            candidateEntryId,
+            workspaceId,
+            input.projectId,
+            scopeId,
+            input.tier,
+            input.category,
+            title,
+            body,
+            rawOriginWhy,
+            anchorsJson,
+            rawTriggerCond,
+            gateVerdict.effectiveTrustLevel,
+            input.actor.sourceOrigin,
+            gateVerdict.reasonMessage,
+            tokenCount,
+            SCHEMA_VERSION,
+            contentHash,
+            now,
+            now,
+          ],
+        );
+
+        const record = this.#requireMemoryInProject(input.projectId, candidateEntryId);
+        const eventId = this.#appendEvent({
+          workspaceId,
+          projectId: record.projectId,
+          scopeId: record.scopeId,
+          entityType: "memory",
+          entityId: record.entryId,
+          entityRevision: record.revision,
+          eventType: "memory.quarantined",
+          actor: input.actor,
+          idempotencyKey,
+          requestFingerprint: idempotencyKey ? fingerprint : null,
+          before: null,
+          after: record,
+          payload: {
+            verdict: "quarantine",
+            reasonCode: gateVerdict.reasonCode,
+            quarantineReason: gateVerdict.reasonMessage,
+            poisonFindings: gateVerdict.poisonFindings,
+            blockedPromotion: true,
+          },
+          now,
+        });
+
+        return {
+          kind: "result",
+          value: {
+            record,
+            eventId,
+            replayed: false,
+            quarantined: true,
+            blockedPromotion: true,
+            supersededEntryIds: [],
+            quarantineReason: gateVerdict.reasonMessage,
+          },
+        };
+      }
+
+      // Allowed path (active or proposed).
+      let finalOriginWhy = rawOriginWhy;
+      let finalTriggerCond = rawTriggerCond;
+      let anchors: readonly ParsedEvidenceAnchor[] = [];
+
+      if (input.tier === "L1_HOT") {
+        const validated = validateL1Provenance({
+          originWhy: rawOriginWhy,
+          triggerCond: rawTriggerCond,
+          ...(input.extraAnchors !== undefined ? { extraAnchors: input.extraAnchors } : {}),
+        });
+        finalOriginWhy = validated.originWhy;
+        finalTriggerCond = validated.triggerCond;
+        anchors = validated.anchors;
+      } else {
+        if (!finalOriginWhy) {
+          throw new StoreError(
+            "MISSING_ORIGIN_WHY",
+            "Memory entry requires a non-empty origin_why describing why it was recorded",
+          );
+        }
+        if (!finalTriggerCond) {
+          throw new StoreError(
+            "MISSING_TRIGGER_COND",
+            "Memory entry requires a non-empty trigger_cond",
+          );
+        }
+        anchors = parseEvidenceAnchors(finalOriginWhy, input.extraAnchors);
+      }
+
+      // Post-normalization defense-in-depth re-scan of final persisted & render forms (Codex H1/H4).
+      const finalRenderedLine = `${title} ${body} ${finalTriggerCond} ${finalOriginWhy}`;
+      const finalSecrets = scanFieldsForSecrets({
+        originWhy: finalOriginWhy,
+        triggerCond: finalTriggerCond,
+        rendered: finalRenderedLine,
+      });
+      if (finalSecrets.length > 0) {
+        this.#appendEvent({
+          workspaceId,
+          projectId: input.projectId,
+          scopeId,
+          entityType: "memory",
+          entityId: candidateEntryId,
+          entityRevision: 1,
+          eventType: "memory.write_blocked_secret",
+          actor: sanitizeActorForBlockedAudit(input.actor),
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before: null,
+          after: null,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "SECRET_DETECTED",
+            findings: finalSecrets,
+          },
+          now,
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "SECRET_DETECTED",
+            `Memory write blocked after normalization: high-confidence secret detected (${finalSecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")})`,
+            { findings: finalSecrets },
+          ),
+        };
+      }
+      const finalPoison = scanFieldsForMemoryPoisoning({
+        originWhy: finalOriginWhy,
+        triggerCond: finalTriggerCond,
+        rendered: finalRenderedLine,
+      });
+      if (finalPoison.length > 0) {
+        const reasonMessage = `Suspected prompt-injection/MemoryTrap pattern detected in normalized render form: ${finalPoison.map((f) => `${f.ruleId}(${f.field})`).join(", ")}`;
+        const anchorsJson = stableJson(anchors);
+        const tokenCount = estimateBilingualTokens(
+          `${title}\n${body}\n${finalOriginWhy}\n${finalTriggerCond}`,
+        );
+        const contentHash = computeMemoryEntryContentHash({
+          entryId: candidateEntryId,
+          workspaceId,
+          projectId: input.projectId,
+          scopeId,
+          tier: input.tier,
+          category: input.category,
+          title,
+          body,
+          originWhy: finalOriginWhy,
+          evidenceAnchorsJson: anchorsJson,
+          triggerCond: finalTriggerCond,
+          trustLevel: gateVerdict.effectiveTrustLevel,
+          sourceOrigin: input.actor.sourceOrigin,
+          state: "quarantined",
+          quarantineReason: reasonMessage,
+          supersededByEntryId: null,
+          tokenCount,
+          revision: 1,
+        });
+        this.#db.run(
+          `INSERT INTO memory_entries (
+            entry_id, workspace_id, project_id, scope_id, tier, category, title, body,
+            origin_why, evidence_anchors_json, trigger_cond, trust_level, source_origin,
+            state, quarantine_reason, superseded_by_entry_id, token_count,
+            revision, schema_version, content_hash, created_at, updated_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'quarantined', ?, NULL, ?, 1, ?, ?, ?, ?)`,
+          [
+            candidateEntryId,
+            workspaceId,
+            input.projectId,
+            scopeId,
+            input.tier,
+            input.category,
+            title,
+            body,
+            finalOriginWhy,
+            anchorsJson,
+            finalTriggerCond,
+            gateVerdict.effectiveTrustLevel,
+            input.actor.sourceOrigin,
+            reasonMessage,
+            tokenCount,
+            SCHEMA_VERSION,
+            contentHash,
+            now,
+            now,
+          ],
+        );
+        const record = this.#requireMemoryInProject(input.projectId, candidateEntryId);
+        const eventId = this.#appendEvent({
+          workspaceId,
+          projectId: record.projectId,
+          scopeId: record.scopeId,
+          entityType: "memory",
+          entityId: record.entryId,
+          entityRevision: record.revision,
+          eventType: "memory.quarantined",
+          actor: input.actor,
+          idempotencyKey,
+          requestFingerprint: idempotencyKey ? fingerprint : null,
+          before: null,
+          after: record,
+          payload: {
+            verdict: "quarantine",
+            reasonCode: "MEMORY_TRAP_DETECTED",
+            quarantineReason: reasonMessage,
+            poisonFindings: finalPoison,
+            blockedPromotion: true,
+          },
+          now,
+        });
+        return {
+          kind: "result",
+          value: {
+            record,
+            eventId,
+            replayed: false,
+            quarantined: true,
+            blockedPromotion: true,
+            supersededEntryIds: [],
+            quarantineReason: reasonMessage,
+          },
+        };
+      }
+
+      const tokenCount = estimateBilingualTokens(
+        `${title}\n${body}\n${finalOriginWhy}\n${finalTriggerCond}`,
+      );
+      if (input.tier === "L1_HOT" && tokenCount > maxSingleL1Tokens) {
+        throw new StoreError(
+          "L1_MEMORY_ENTRY_TOO_LARGE",
+          `Single L1_HOT memory entry exceeds ${maxSingleL1Tokens} tokens (estimated=${tokenCount})`,
+        );
+      }
+
+      const targetState: MemoryState =
+        gateVerdict.verdict === "allow_proposed" ? "proposed" : "active";
+
+      const toSupersede: MemoryEntryRecord[] = [];
+      if (targetState === "active" && input.tier === "L1_HOT") {
+        const activeL1 = this.listActiveL1Memories(input.projectId);
+        const activeById = new Map(activeL1.map((m) => [m.entryId, m]));
+        for (const repId of replaceEntryIds) {
+          const target = activeById.get(repId);
+          if (!target) {
+            throw new StoreError(
+              "INVALID_REPLACEMENT_TARGET",
+              `Cannot replace "${repId}": not an active L1_HOT memory entry in project ${input.projectId}`,
+            );
+          }
+          toSupersede.push(target);
+        }
+        const replaceSet = new Set(replaceEntryIds);
+        const kept = activeL1.filter((m) => !replaceSet.has(m.entryId));
+        const keptTokens = kept.reduce((sum, m) => sum + m.tokenCount, 0);
+        const projectedSlots = kept.length + 1;
+        const projectedTokens = keptTokens + tokenCount;
+
+        if (projectedSlots > maxL1Slots || projectedTokens > maxL1Tokens) {
+          if (replaceSet.size === 0) {
+            throw new StoreError(
+              "L1_ZERO_SUM_REPLACEMENT_REQUIRED",
+              `L1_HOT budget reached (current=${activeL1.length}/${maxL1Slots} slots, ${keptTokens}/${maxL1Tokens} tokens; new=${tokenCount} tokens). Provide replaceEntryIds to perform transactional zero-sum replacement.`,
+            );
+          }
+          throw new StoreError(
+            "L1_ZERO_SUM_BUDGET_INSUFFICIENT",
+            `Replacing [${replaceEntryIds.join(", ")}] still exceeds L1_HOT limits (projected=${projectedSlots}/${maxL1Slots} slots, ${projectedTokens}/${maxL1Tokens} tokens).`,
+          );
+        }
+      } else if (replaceEntryIds.length > 0) {
+        throw new StoreError(
+          "INVALID_REPLACEMENT_CONTEXT",
+          "replaceEntryIds is only permitted when activating an L1_HOT memory entry",
+        );
+      }
+
+      const anchorsJson = stableJson(anchors);
+      const contentHash = computeMemoryEntryContentHash({
+        entryId: candidateEntryId,
+        workspaceId,
+        projectId: input.projectId,
+        scopeId,
+        tier: input.tier,
+        category: input.category,
+        title,
+        body,
+        originWhy: finalOriginWhy,
+        evidenceAnchorsJson: anchorsJson,
+        triggerCond: finalTriggerCond,
+        trustLevel: gateVerdict.effectiveTrustLevel,
+        sourceOrigin: input.actor.sourceOrigin,
+        state: targetState,
+        quarantineReason: null,
+        supersededByEntryId: null,
+        tokenCount,
+        revision: 1,
+      });
+
+      this.#db.run(
+        `INSERT INTO memory_entries (
+          entry_id, workspace_id, project_id, scope_id, tier, category, title, body,
+          origin_why, evidence_anchors_json, trigger_cond, trust_level, source_origin,
+          state, quarantine_reason, superseded_by_entry_id, token_count,
+          revision, schema_version, content_hash, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, 1, ?, ?, ?, ?)`,
+        [
+          candidateEntryId,
+          workspaceId,
+          input.projectId,
+          scopeId,
+          input.tier,
+          input.category,
+          title,
+          body,
+          finalOriginWhy,
+          anchorsJson,
+          finalTriggerCond,
+          gateVerdict.effectiveTrustLevel,
+          input.actor.sourceOrigin,
+          targetState,
+          tokenCount,
+          SCHEMA_VERSION,
+          contentHash,
+          now,
+          now,
+        ],
+      );
+
+      for (const oldEntry of toSupersede) {
+        this.#supersedeMemoryInTx(oldEntry, candidateEntryId, input.actor, now);
+      }
+
+      const record = this.#requireMemoryInProject(input.projectId, candidateEntryId);
+      const eventId = this.#appendEvent({
+        workspaceId,
+        projectId: record.projectId,
+        scopeId: record.scopeId,
+        entityType: "memory",
+        entityId: record.entryId,
+        entityRevision: record.revision,
+        eventType: targetState === "proposed" ? "memory.proposed" : "memory.created",
+        actor: input.actor,
+        idempotencyKey,
+        requestFingerprint: idempotencyKey ? fingerprint : null,
+        before: null,
+        after: record,
+        payload: {
+          verdict: "allow",
+          tier: record.tier,
+          state: record.state,
+          trustLevel: record.trustLevel,
+          supersededEntryIds: toSupersede.map((m) => m.entryId),
+          tokenCount: record.tokenCount,
+        },
+        now,
+      });
+
+      return {
+        kind: "result",
+        value: {
+          record,
+          eventId,
+          replayed: false,
+          quarantined: false,
+          blockedPromotion: false,
+          supersededEntryIds: toSupersede.map((m) => m.entryId),
+          quarantineReason: null,
+        },
+      };
+    });
+
+    if (outcome.kind === "throw") {
+      throw outcome.error;
+    }
+    return outcome.value;
+  }
+
+  promoteMemoryEntry(input: PromoteMemoryEntryInput): MemoryMutationResult {
+    validateEntityId(input.entryId, "entryId");
+    const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    const scopeId = input.scopeId ?? null;
+    const maxL1Slots = input.maxL1Slots ?? DEFAULT_MAX_L1_MEMORY_SLOTS;
+    const maxL1Tokens = input.maxL1Tokens ?? DEFAULT_MAX_L1_MEMORY_TOKENS;
+    const maxSingleL1Tokens = input.maxSingleL1Tokens ?? MAX_SINGLE_L1_MEMORY_TOKENS;
+    validateL1Limits(maxL1Slots, maxL1Tokens, maxSingleL1Tokens);
+    const replaceEntryIds = [...new Set(input.replaceEntryIds ?? [])].sort();
+    for (const repId of replaceEntryIds) {
+      validateEntityId(repId, "replaceEntryId");
+    }
+
+    const fingerprint = sha256Hex({
+      op: "promoteMemoryEntry",
+      projectId: input.projectId,
+      scopeId,
+      entryId: input.entryId,
+      expectedRevision: input.expectedRevision,
+      expectedContentHash: input.expectedContentHash ?? null,
+      originWhy: input.originWhy ?? null,
+      extraAnchors: input.extraAnchors ?? [],
+      triggerCond: input.triggerCond ?? null,
+      replaceEntryIds,
+      allowFromQuarantine: input.allowFromQuarantine ?? false,
+      actor: actorFingerprint(input.actor),
+    });
+
+    type TxOutcome =
+      | { readonly kind: "result"; readonly value: MemoryMutationResult }
+      | { readonly kind: "throw"; readonly error: Error };
+
+    const outcome: TxOutcome = this.#db.transaction(() => {
+      const replay = this.#findIdempotentEventWithPayload<MemoryEntryRecord>(
+        idempotencyKey,
+        fingerprint,
+      );
+      if (replay) {
+        return {
+          kind: "result",
+          value: {
+            record: replay.record,
+            eventId: replay.eventId,
+            replayed: true,
+            quarantined: replay.record.state === "quarantined",
+            blockedPromotion: false,
+            supersededEntryIds: extractSupersededIdsFromPayload(replay.payloadJson),
+            quarantineReason: replay.record.quarantineReason,
+          },
+        };
+      }
+
+      const project = this.#requireProject(input.projectId);
+      if (scopeId !== null) {
+        this.#requireScope(input.projectId, scopeId);
+      }
+      const existing = this.#requireMemoryInProject(input.projectId, input.entryId);
+      const now = new Date().toISOString();
+
+      const effectiveTrust = resolveEffectiveTrustLevel({
+        actorType: input.actor.actorType,
+        sourceOrigin: input.actor.sourceOrigin,
+      });
+      if (effectiveTrust !== "L4_HUMAN_VERIFIED") {
+        this.#appendEvent({
+          workspaceId: project.workspaceId,
+          projectId: input.projectId,
+          scopeId: scopeId ?? existing.scopeId,
+          entityType: "memory",
+          entityId: existing.entryId,
+          entityRevision: existing.revision,
+          eventType: "memory.promotion_denied",
+          actor: input.actor,
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before: existing,
+          after: existing,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "LOW_TRUST_L1_PROMOTION_BLOCKED",
+            effectiveTrustLevel: effectiveTrust,
+          },
+          now,
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "LOW_TRUST_L1_PROMOTION_BLOCKED",
+            `Only L4_HUMAN_VERIFIED actors may promote memory entry "${existing.entryId}" to L1_HOT (got ${effectiveTrust})`,
+            { entryId: existing.entryId, effectiveTrustLevel: effectiveTrust },
+          ),
+        };
+      }
+
+      if (existing.revision !== input.expectedRevision) {
+        throw new RevisionConflictError(
+          existing.entryId,
+          input.expectedRevision,
+          existing.revision,
+        );
+      }
+      if (
+        input.expectedContentHash !== undefined &&
+        existing.contentHash !== input.expectedContentHash
+      ) {
+        throw new StoreError(
+          "CONTENT_HASH_MISMATCH",
+          `Memory entry "${existing.entryId}" content changed since human review (expected=${input.expectedContentHash.slice(0, 12)}, actual=${existing.contentHash.slice(0, 12)})`,
+        );
+      }
+      if (existing.tier === "L1_HOT" && existing.state === "active") {
+        throw new StoreError(
+          "ALREADY_ACTIVE_L1",
+          `Memory entry "${existing.entryId}" is already active in L1_HOT`,
+        );
+      }
+      if (existing.state === "superseded" || existing.state === "archived") {
+        throw new StoreError(
+          "INVALID_MEMORY_STATE",
+          `Cannot promote memory entry "${existing.entryId}" from terminal state "${existing.state}"`,
+        );
+      }
+      if (existing.state === "quarantined" && !input.allowFromQuarantine) {
+        this.#appendEvent({
+          workspaceId: project.workspaceId,
+          projectId: input.projectId,
+          scopeId: scopeId ?? existing.scopeId,
+          entityType: "memory",
+          entityId: existing.entryId,
+          entityRevision: existing.revision,
+          eventType: "memory.promotion_denied",
+          actor: input.actor,
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before: existing,
+          after: existing,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "QUARANTINED_PROMOTION_BLOCKED",
+          },
+          now,
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "MEMORY_TRAP_QUARANTINED",
+            `Memory entry "${existing.entryId}" is quarantined (${existing.quarantineReason ?? "unspecified"}); pass allowFromQuarantine=true only after human review`,
+            { entryId: existing.entryId, quarantineReason: existing.quarantineReason },
+          ),
+        };
+      }
+
+      const candidateOriginWhy = input.originWhy ?? existing.originWhy;
+      const candidateTriggerCond = input.triggerCond ?? existing.triggerCond;
+      const extraAnchorsJoined = (input.extraAnchors ?? []).join("\n");
+      const promotedBytes = Buffer.byteLength(
+        `${existing.title}\n${existing.body}\n${candidateOriginWhy}\n${extraAnchorsJoined}\n${candidateTriggerCond}`,
+        "utf8",
+      );
+      if (promotedBytes > MAX_MEMORY_BYTES) {
+        throw new StoreError(
+          "MEMORY_ENTRY_TOO_LARGE",
+          `Promoted memory entry exceeds maximum byte size (${promotedBytes} > ${MAX_MEMORY_BYTES} bytes)`,
+        );
+      }
+
+      const preSecrets = scanFieldsForSecrets({
+        title: existing.title,
+        body: existing.body,
+        originWhy: candidateOriginWhy,
+        ...(extraAnchorsJoined ? { extraAnchors: extraAnchorsJoined } : {}),
+        triggerCond: candidateTriggerCond,
+        actorId: input.actor.actorId,
+        sourceOrigin: input.actor.sourceOrigin,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+      if (preSecrets.length > 0) {
+        this.#appendEvent({
+          workspaceId: project.workspaceId,
+          projectId: input.projectId,
+          scopeId: scopeId ?? existing.scopeId,
+          entityType: "memory",
+          entityId: existing.entryId,
+          entityRevision: existing.revision,
+          eventType: "memory.promotion_denied",
+          actor: sanitizeActorForBlockedAudit(input.actor),
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before: existing,
+          after: existing,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "SECRET_DETECTED",
+            findings: preSecrets,
+          },
+          now,
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "SECRET_DETECTED",
+            `Cannot promote "${existing.entryId}": high-confidence secret detected`,
+            { findings: preSecrets },
+          ),
+        };
+      }
+
+      const validated = validateL1Provenance({
+        originWhy: candidateOriginWhy,
+        triggerCond: candidateTriggerCond,
+        ...(input.extraAnchors !== undefined ? { extraAnchors: input.extraAnchors } : {}),
+      });
+
+      const finalRenderedPromote = `${existing.title} ${existing.body} ${validated.triggerCond} ${validated.originWhy}`;
+      const postSecrets = scanFieldsForSecrets({
+        originWhy: validated.originWhy,
+        triggerCond: validated.triggerCond,
+        rendered: finalRenderedPromote,
+      });
+      if (postSecrets.length > 0) {
+        this.#appendEvent({
+          workspaceId: project.workspaceId,
+          projectId: input.projectId,
+          scopeId: scopeId ?? existing.scopeId,
+          entityType: "memory",
+          entityId: existing.entryId,
+          entityRevision: existing.revision,
+          eventType: "memory.promotion_denied",
+          actor: sanitizeActorForBlockedAudit(input.actor),
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before: existing,
+          after: existing,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "SECRET_DETECTED",
+            findings: postSecrets,
+          },
+          now,
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "SECRET_DETECTED",
+            `Cannot promote "${existing.entryId}": high-confidence secret detected after normalization`,
+            { findings: postSecrets },
+          ),
+        };
+      }
+
+      const poisonFindings = scanFieldsForMemoryPoisoning({
+        title: existing.title,
+        body: existing.body,
+        originWhy: candidateOriginWhy,
+        finalOriginWhy: validated.originWhy,
+        triggerCond: validated.triggerCond,
+        ...(extraAnchorsJoined ? { extraAnchors: extraAnchorsJoined } : {}),
+        rendered: finalRenderedPromote,
+      });
+      if (poisonFindings.length > 0) {
+        this.#appendEvent({
+          workspaceId: project.workspaceId,
+          projectId: input.projectId,
+          scopeId: scopeId ?? existing.scopeId,
+          entityType: "memory",
+          entityId: existing.entryId,
+          entityRevision: existing.revision,
+          eventType: "memory.promotion_denied",
+          actor: input.actor,
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before: existing,
+          after: existing,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "MEMORY_TRAP_DETECTED",
+            poisonFindings,
+          },
+          now,
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "MEMORY_TRAP_QUARANTINED",
+            `Cannot promote "${existing.entryId}": suspected prompt-injection/MemoryTrap pattern remains in entry`,
+            { poisonFindings },
+          ),
+        };
+      }
+
+      const tokenCount = estimateBilingualTokens(
+        `${existing.title}\n${existing.body}\n${validated.originWhy}\n${validated.triggerCond}`,
+      );
+      if (tokenCount > maxSingleL1Tokens) {
+        throw new StoreError(
+          "L1_MEMORY_ENTRY_TOO_LARGE",
+          `Single L1_HOT memory entry exceeds ${maxSingleL1Tokens} tokens (estimated=${tokenCount})`,
+        );
+      }
+
+      const activeL1 = this.listActiveL1Memories(input.projectId).filter(
+        (m) => m.entryId !== existing.entryId,
+      );
+      const activeById = new Map(activeL1.map((m) => [m.entryId, m]));
+      const toSupersede: MemoryEntryRecord[] = [];
+      for (const repId of replaceEntryIds) {
+        if (repId === existing.entryId) {
+          throw new StoreError(
+            "INVALID_REPLACEMENT_TARGET",
+            `Memory entry "${repId}" cannot replace itself`,
+          );
+        }
+        const target = activeById.get(repId);
+        if (!target) {
+          throw new StoreError(
+            "INVALID_REPLACEMENT_TARGET",
+            `Cannot replace "${repId}": not an active L1_HOT memory entry in project ${input.projectId}`,
+          );
+        }
+        toSupersede.push(target);
+      }
+      const replaceSet = new Set(replaceEntryIds);
+      const kept = activeL1.filter((m) => !replaceSet.has(m.entryId));
+      const keptTokens = kept.reduce((sum, m) => sum + m.tokenCount, 0);
+      const projectedSlots = kept.length + 1;
+      const projectedTokens = keptTokens + tokenCount;
+      if (projectedSlots > maxL1Slots || projectedTokens > maxL1Tokens) {
+        if (replaceSet.size === 0) {
+          throw new StoreError(
+            "L1_ZERO_SUM_REPLACEMENT_REQUIRED",
+            `L1_HOT budget reached (current=${activeL1.length}/${maxL1Slots} slots, ${keptTokens}/${maxL1Tokens} tokens; promoted=${tokenCount} tokens). Provide replaceEntryIds for zero-sum replacement.`,
+          );
+        }
+        throw new StoreError(
+          "L1_ZERO_SUM_BUDGET_INSUFFICIENT",
+          `Replacing [${replaceEntryIds.join(", ")}] still exceeds L1_HOT limits (projected=${projectedSlots}/${maxL1Slots} slots, ${projectedTokens}/${maxL1Tokens} tokens).`,
+        );
+      }
+
+      const nextRevision = existing.revision + 1;
+      const anchorsJson = stableJson(validated.anchors);
+      const contentHash = computeMemoryEntryContentHash({
+        entryId: existing.entryId,
+        workspaceId: existing.workspaceId,
+        projectId: existing.projectId,
+        scopeId: existing.scopeId,
+        tier: "L1_HOT",
+        category: existing.category,
+        title: existing.title,
+        body: existing.body,
+        originWhy: validated.originWhy,
+        evidenceAnchorsJson: anchorsJson,
+        triggerCond: validated.triggerCond,
+        trustLevel: "L4_HUMAN_VERIFIED",
+        sourceOrigin: input.actor.sourceOrigin,
+        state: "active",
+        quarantineReason: null,
+        supersededByEntryId: null,
+        tokenCount,
+        revision: nextRevision,
+      });
+
+      const promoteUpdate = this.#db.run(
+        `UPDATE memory_entries
+         SET tier = 'L1_HOT',
+             origin_why = ?,
+             evidence_anchors_json = ?,
+             trigger_cond = ?,
+             trust_level = 'L4_HUMAN_VERIFIED',
+             source_origin = ?,
+             state = 'active',
+             quarantine_reason = NULL,
+             superseded_by_entry_id = NULL,
+             token_count = ?,
+             revision = ?,
+             content_hash = ?,
+             updated_at = ?
+         WHERE entry_id = ? AND project_id = ? AND revision = ?`,
+        [
+          validated.originWhy,
+          anchorsJson,
+          validated.triggerCond,
+          input.actor.sourceOrigin,
+          tokenCount,
+          nextRevision,
+          contentHash,
+          now,
+          existing.entryId,
+          existing.projectId,
+          existing.revision,
+        ],
+      );
+      if (promoteUpdate.changes !== 1) {
+        const latest = this.#requireMemoryInProject(input.projectId, existing.entryId);
+        throw new RevisionConflictError(latest.entryId, existing.revision, latest.revision);
+      }
+
+      for (const oldEntry of toSupersede) {
+        this.#supersedeMemoryInTx(oldEntry, existing.entryId, input.actor, now);
+      }
+
+      const record = this.#requireMemoryInProject(input.projectId, existing.entryId);
+      const eventId = this.#appendEvent({
+        workspaceId: record.workspaceId,
+        projectId: record.projectId,
+        scopeId: scopeId ?? record.scopeId,
+        entityType: "memory",
+        entityId: record.entryId,
+        entityRevision: record.revision,
+        eventType: "memory.promoted",
+        actor: input.actor,
+        idempotencyKey,
+        requestFingerprint: idempotencyKey ? fingerprint : null,
+        before: existing,
+        after: record,
+        payload: {
+          verdict: "allow",
+          fromState: existing.state,
+          fromTier: existing.tier,
+          supersededEntryIds: toSupersede.map((m) => m.entryId),
+        },
+        now,
+      });
+
+      return {
+        kind: "result",
+        value: {
+          record,
+          eventId,
+          replayed: false,
+          quarantined: false,
+          blockedPromotion: false,
+          supersededEntryIds: toSupersede.map((m) => m.entryId),
+          quarantineReason: null,
+        },
+      };
+    });
+
+    if (outcome.kind === "throw") {
+      throw outcome.error;
+    }
+    return outcome.value;
+  }
+
+  quarantineMemoryEntry(input: QuarantineMemoryEntryInput): MutationResult<MemoryEntryRecord> {
+    validateEntityId(input.entryId, "entryId");
+    const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    const scopeId = input.scopeId ?? null;
+    const reason = input.reason.replace(/\r?\n+/g, " ").trim();
+    if (!reason) {
+      throw new StoreError("INVALID_QUARANTINE_REASON", "Quarantine reason must not be empty");
+    }
+
+    const fingerprint = sha256Hex({
+      op: "quarantineMemoryEntry",
+      projectId: input.projectId,
+      scopeId,
+      entryId: input.entryId,
+      expectedRevision: input.expectedRevision ?? null,
+      expectedContentHash: input.expectedContentHash ?? null,
+      reason,
+      actor: actorFingerprint(input.actor),
+    });
+
+    type QuarantineTxOutcome =
+      | { readonly kind: "result"; readonly value: MutationResult<MemoryEntryRecord> }
+      | { readonly kind: "throw"; readonly error: Error };
+
+    const outcome: QuarantineTxOutcome = this.#db.transaction(() => {
+      const replay = this.#findIdempotentEvent<MemoryEntryRecord>(idempotencyKey, fingerprint);
+      if (replay) {
+        return { kind: "result", value: replay };
+      }
+
+      const project = this.#requireProject(input.projectId);
+      if (scopeId !== null) {
+        this.#requireScope(input.projectId, scopeId);
+      }
+      const existing = this.#requireMemoryInProject(input.projectId, input.entryId);
+      const now = new Date().toISOString();
+
+      const quarantineSecrets = scanFieldsForSecrets({
+        reason,
+        actorId: input.actor.actorId,
+        sourceOrigin: input.actor.sourceOrigin,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+      if (quarantineSecrets.length > 0) {
+        this.#appendEvent({
+          workspaceId: project.workspaceId,
+          projectId: input.projectId,
+          scopeId: scopeId ?? existing.scopeId,
+          entityType: "memory",
+          entityId: existing.entryId,
+          entityRevision: existing.revision,
+          eventType: "memory.write_blocked_secret",
+          actor: sanitizeActorForBlockedAudit(input.actor),
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before: existing,
+          after: existing,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "SECRET_DETECTED",
+            findings: quarantineSecrets,
+          },
+          now,
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "SECRET_DETECTED",
+            `Quarantine blocked: high-confidence secret detected (${quarantineSecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never stored.`,
+            { findings: quarantineSecrets },
+          ),
+        };
+      }
+
+      if (existing.tier === "L1_HOT" && existing.trustLevel === "L4_HUMAN_VERIFIED") {
+        const effectiveTrust = resolveEffectiveTrustLevel({
+          actorType: input.actor.actorType,
+          sourceOrigin: input.actor.sourceOrigin,
+        });
+        if (effectiveTrust !== "L4_HUMAN_VERIFIED") {
+          this.#appendEvent({
+            workspaceId: project.workspaceId,
+            projectId: input.projectId,
+            scopeId: scopeId ?? existing.scopeId,
+            entityType: "memory",
+            entityId: existing.entryId,
+            entityRevision: existing.revision,
+            eventType: "memory.quarantine_denied",
+            actor: input.actor,
+            idempotencyKey: null,
+            requestFingerprint: null,
+            before: existing,
+            after: existing,
+            payload: {
+              blocked: true,
+              verdict: "deny",
+              reasonCode: "LOW_TRUST_L1_PROMOTION_BLOCKED",
+              effectiveTrustLevel: effectiveTrust,
+            },
+            now,
+          });
+          return {
+            kind: "throw",
+            error: new SecurityGateError(
+              "LOW_TRUST_L1_PROMOTION_BLOCKED",
+              `Only L4_HUMAN_VERIFIED actors may quarantine human-verified L1_HOT rule "${existing.entryId}" (got ${effectiveTrust})`,
+              { entryId: existing.entryId, effectiveTrustLevel: effectiveTrust },
+            ),
+          };
+        }
+      }
+
+      if (input.expectedRevision !== undefined && existing.revision !== input.expectedRevision) {
+        throw new RevisionConflictError(
+          existing.entryId,
+          input.expectedRevision,
+          existing.revision,
+        );
+      }
+      if (
+        input.expectedContentHash !== undefined &&
+        existing.contentHash !== input.expectedContentHash
+      ) {
+        throw new StoreError(
+          "CONTENT_HASH_MISMATCH",
+          `Memory entry "${existing.entryId}" content changed since human review (expected=${input.expectedContentHash.slice(0, 12)}, actual=${existing.contentHash.slice(0, 12)})`,
+        );
+      }
+      if (existing.state === "quarantined") {
+        throw new StoreError(
+          "ALREADY_QUARANTINED",
+          `Memory entry "${existing.entryId}" is already quarantined`,
+        );
+      }
+
+      const nextRevision = existing.revision + 1;
+      const anchorsJson = stableJson(existing.evidenceAnchors);
+      const contentHash = computeMemoryEntryContentHash({
+        entryId: existing.entryId,
+        workspaceId: existing.workspaceId,
+        projectId: existing.projectId,
+        scopeId: existing.scopeId,
+        tier: existing.tier,
+        category: existing.category,
+        title: existing.title,
+        body: existing.body,
+        originWhy: existing.originWhy,
+        evidenceAnchorsJson: anchorsJson,
+        triggerCond: existing.triggerCond,
+        trustLevel: existing.trustLevel,
+        sourceOrigin: existing.sourceOrigin,
+        state: "quarantined",
+        quarantineReason: reason,
+        supersededByEntryId: existing.supersededByEntryId,
+        tokenCount: existing.tokenCount,
+        revision: nextRevision,
+      });
+
+      const quarantineUpdate = this.#db.run(
+        `UPDATE memory_entries
+         SET state = 'quarantined',
+             quarantine_reason = ?,
+             revision = ?,
+             content_hash = ?,
+             updated_at = ?
+         WHERE entry_id = ? AND project_id = ? AND revision = ?`,
+        [reason, nextRevision, contentHash, now, existing.entryId, existing.projectId, existing.revision],
+      );
+      if (quarantineUpdate.changes !== 1) {
+        const latest = this.#requireMemoryInProject(input.projectId, existing.entryId);
+        throw new RevisionConflictError(latest.entryId, existing.revision, latest.revision);
+      }
+
+      const record = this.#requireMemoryInProject(input.projectId, existing.entryId);
+      const eventId = this.#appendEvent({
+        workspaceId: record.workspaceId,
+        projectId: record.projectId,
+        scopeId: scopeId ?? record.scopeId,
+        entityType: "memory",
+        entityId: record.entryId,
+        entityRevision: record.revision,
+        eventType: "memory.quarantined",
+        actor: input.actor,
+        idempotencyKey,
+        requestFingerprint: idempotencyKey ? fingerprint : null,
+        before: existing,
+        after: record,
+        payload: {
+          verdict: "quarantine",
+          previousState: existing.state,
+          quarantineReason: reason,
+        },
+        now,
+      });
+
+      return { kind: "result", value: { record, eventId, replayed: false } };
+    });
+
+    if (outcome.kind === "throw") {
+      throw outcome.error;
+    }
+    return outcome.value;
+  }
+
+  getMemoryEntry(projectId: string, entryId: string): MemoryEntryRecord | undefined {
+    const row = this.#db.get(
+      "SELECT * FROM memory_entries WHERE project_id = ? AND entry_id = ?",
+      [projectId, entryId],
+    );
+    return row ? mapMemoryEntryRow(row) : undefined;
+  }
+
+  listMemoryEntries(projectId: string, filter: ListMemoryEntriesFilter = {}): MemoryEntryRecord[] {
+    const clauses = ["project_id = ?"];
+    const params: string[] = [projectId];
+    if (filter.tier) {
+      clauses.push("tier = ?");
+      params.push(filter.tier);
+    }
+    if (filter.state) {
+      clauses.push("state = ?");
+      params.push(filter.state);
+    }
+    if (filter.category) {
+      clauses.push("category = ?");
+      params.push(filter.category);
+    }
+    return this.#db
+      .all(
+        `SELECT * FROM memory_entries WHERE ${clauses.join(" AND ")} ORDER BY category ASC, entry_id ASC`,
+        params,
+      )
+      .map(mapMemoryEntryRow);
+  }
+
+  /**
+   * Returns strictly project-scoped, active, L4-human-verified L1_HOT memories
+   * in deterministic order for Prompt Cache-stable compilation and one-way export.
+   * Gracefully returns [] on read-only pre-v4 databases that have not yet run Migration v4.
+   */
+  listActiveL1Memories(projectId: string): MemoryEntryRecord[] {
+    const hasTable = this.#db.get<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memory_entries'",
+    );
+    if (!hasTable) {
+      return [];
+    }
+    return this.#db
+      .all(
+        `SELECT * FROM memory_entries
+         WHERE project_id = ?
+           AND tier = 'L1_HOT'
+           AND state = 'active'
+           AND trust_level = 'L4_HUMAN_VERIFIED'
+         ORDER BY category ASC, entry_id ASC`,
+        [projectId],
+      )
+      .map(mapMemoryEntryRow);
   }
 
   getProject(projectId: string): ProjectRecord | undefined {
@@ -1716,10 +3393,10 @@ export class AgentCarryStore {
       .map(mapAuditEventRow);
   }
 
-  #findIdempotentEvent<T>(
+  #findIdempotentEventWithPayload<T>(
     idempotencyKey: string | null,
     expectedFingerprint: string,
-  ): MutationResult<T> | undefined {
+  ): (MutationResult<T> & { readonly payloadJson: string }) | undefined {
     if (!idempotencyKey) {
       return undefined;
     }
@@ -1743,6 +3420,22 @@ export class AgentCarryStore {
     return {
       record: JSON.parse(event.afterJson) as T,
       eventId: event.eventId,
+      replayed: true,
+      payloadJson: event.payloadJson,
+    };
+  }
+
+  #findIdempotentEvent<T>(
+    idempotencyKey: string | null,
+    expectedFingerprint: string,
+  ): MutationResult<T> | undefined {
+    const found = this.#findIdempotentEventWithPayload<T>(idempotencyKey, expectedFingerprint);
+    if (!found) {
+      return undefined;
+    }
+    return {
+      record: found.record,
+      eventId: found.eventId,
       replayed: true,
     };
   }
@@ -1795,6 +3488,91 @@ export class AgentCarryStore {
       );
     }
     return handoff;
+  }
+
+  #requireMemoryInProject(projectId: string, entryId: string): MemoryEntryRecord {
+    const row = this.#db.get("SELECT * FROM memory_entries WHERE entry_id = ?", [entryId]);
+    if (!row) {
+      throw new EntityNotFoundError("memory", entryId);
+    }
+    const entry = mapMemoryEntryRow(row);
+    if (entry.projectId !== projectId) {
+      throw new ScopeMismatchError(
+        `Memory entry ${entryId} belongs to project ${entry.projectId}, not ${projectId}`,
+      );
+    }
+    return entry;
+  }
+
+  #supersedeMemoryInTx(
+    oldEntry: MemoryEntryRecord,
+    supersededByEntryId: string,
+    actor: ActorContext,
+    now: string,
+  ): void {
+    const nextRev = oldEntry.revision + 1;
+    const anchorsJson = stableJson(oldEntry.evidenceAnchors);
+    const contentHash = computeMemoryEntryContentHash({
+      entryId: oldEntry.entryId,
+      workspaceId: oldEntry.workspaceId,
+      projectId: oldEntry.projectId,
+      scopeId: oldEntry.scopeId,
+      tier: oldEntry.tier,
+      category: oldEntry.category,
+      title: oldEntry.title,
+      body: oldEntry.body,
+      originWhy: oldEntry.originWhy,
+      evidenceAnchorsJson: anchorsJson,
+      triggerCond: oldEntry.triggerCond,
+      trustLevel: oldEntry.trustLevel,
+      sourceOrigin: oldEntry.sourceOrigin,
+      state: "superseded",
+      quarantineReason: oldEntry.quarantineReason,
+      supersededByEntryId,
+      tokenCount: oldEntry.tokenCount,
+      revision: nextRev,
+    });
+
+    const supersedeUpdate = this.#db.run(
+      `UPDATE memory_entries
+       SET state = 'superseded',
+           superseded_by_entry_id = ?,
+           revision = ?,
+           content_hash = ?,
+           updated_at = ?
+       WHERE entry_id = ? AND project_id = ? AND revision = ?`,
+      [
+        supersededByEntryId,
+        nextRev,
+        contentHash,
+        now,
+        oldEntry.entryId,
+        oldEntry.projectId,
+        oldEntry.revision,
+      ],
+    );
+    if (supersedeUpdate.changes !== 1) {
+      const latest = this.#requireMemoryInProject(oldEntry.projectId, oldEntry.entryId);
+      throw new RevisionConflictError(latest.entryId, oldEntry.revision, latest.revision);
+    }
+
+    const updated = this.#requireMemoryInProject(oldEntry.projectId, oldEntry.entryId);
+    this.#appendEvent({
+      workspaceId: updated.workspaceId,
+      projectId: updated.projectId,
+      scopeId: updated.scopeId,
+      entityType: "memory",
+      entityId: updated.entryId,
+      entityRevision: updated.revision,
+      eventType: "memory.superseded",
+      actor,
+      idempotencyKey: null,
+      requestFingerprint: null,
+      before: oldEntry,
+      after: updated,
+      payload: { supersededByEntryId },
+      now,
+    });
   }
 
   #appendEvent(args: {

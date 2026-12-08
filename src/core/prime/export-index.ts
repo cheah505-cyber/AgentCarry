@@ -7,6 +7,7 @@ import {
   EntityNotFoundError,
   ScopeMismatchError,
   type HandoffRecord,
+  type MemoryEntryRecord,
   type ProjectRecord,
   type ScopeRecord,
   type TaskRecord,
@@ -22,6 +23,7 @@ import {
 import {
   TRUST_BOUNDARY_NOTICE,
   discoverStaticRoutePointers,
+  sortL1MemoriesDeterministically,
   sortTasksDeterministically,
 } from "./compiler.js";
 
@@ -82,6 +84,7 @@ export interface RenderProjectIndexInput {
   readonly scope: ScopeRecord;
   readonly tasks: readonly TaskRecord[];
   readonly activeHandoff?: HandoffRecord | null;
+  readonly l1Memories?: readonly MemoryEntryRecord[];
   readonly staticRoutes?: readonly string[];
 }
 
@@ -170,6 +173,23 @@ export function renderProjectIndex(input: RenderProjectIndexInput): RenderedProj
     }
   }
 
+  const verifiedL1Memories: MemoryEntryRecord[] = [];
+  for (const entry of input.l1Memories ?? []) {
+    if (entry.projectId !== project.projectId) {
+      throw new ScopeMismatchError(
+        `Memory entry ${entry.entryId} belongs to project ${entry.projectId}, not ${project.projectId}`,
+      );
+    }
+    if (
+      entry.tier === "L1_HOT" &&
+      entry.state === "active" &&
+      entry.trustLevel === "L4_HUMAN_VERIFIED"
+    ) {
+      verifiedL1Memories.push(entry);
+    }
+  }
+  const sortedL1Memories = sortL1MemoriesDeterministically(verifiedL1Memories);
+
   const inProgress = sortTasksDeterministically(
     input.tasks.filter((t) => t.status === "in_progress"),
   );
@@ -244,6 +264,15 @@ export function renderProjectIndex(input: RenderProjectIndexInput): RenderedProj
   } else {
     for (const route of staticRoutes) {
       bodyLines.push(`- \`${route}\``);
+    }
+  }
+
+  if (sortedL1Memories.length > 0) {
+    bodyLines.push("", "## 6. Verified L1 Memory (Read-Only)");
+    for (const entry of sortedL1Memories) {
+      bodyLines.push(
+        `- [${entry.category}] \`${sanitizeInline(entry.entryId)}\` **${sanitizeInline(entry.title)}**: ${sanitizeInline(entry.body)} (trigger: ${sanitizeInline(entry.triggerCond)} | why: ${sanitizeInline(entry.originWhy)})`,
+      );
     }
   }
 
@@ -422,6 +451,7 @@ export function exportProjectIndex(
     }
     const tasks = store.listTasks(bound.projectId, bound.scopeId);
     const activeHandoff = store.getActiveHandoff(bound.projectId, bound.scopeId) ?? null;
+    const l1Memories = store.listActiveL1Memories(bound.projectId);
     const staticRoutes = discoverStaticRoutePointers(bound.worktreePath);
 
     rendered = renderProjectIndex({
@@ -429,6 +459,7 @@ export function exportProjectIndex(
       scope,
       tasks,
       activeHandoff,
+      l1Memories,
       staticRoutes,
     });
   } finally {
