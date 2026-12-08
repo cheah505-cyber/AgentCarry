@@ -1,0 +1,33 @@
+# Dependencies & build outputs
+node_modules/
+dist/
+build/
+.turbo/
+.vite/
+*.tsbuildinfo
+
+# Local runtime & secrets
+.env
+.env.*
+!.env.example
+*.local
+*.log
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+
+# AgentCarry local runtime state (Dogfooding)
+.agentcarry/local/
+
+# Raw session transcripts (keep local only, exclude from public Git history)
+docs/sessions/*.transcript.jsonl
+
+# OS & editor junk
+.DS_Store
+Thumbs.db
+.vscode/*
+!.vscode/extensions.json
+.idea/
