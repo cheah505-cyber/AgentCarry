@@ -10,7 +10,7 @@ Start the lightweight local-only Web governance console on 127.0.0.1
 defaults to read-only unless --enable-approvals is explicitly passed).
 
 Options:
-  --port <n>            TCP port on 127.0.0.1 (default: ${DEFAULT_UI_PORT}; use 0 for ephemeral)
+  --port <n>            TCP port on 127.0.0.1 (default: ${DEFAULT_UI_PORT}, auto-fallback if busy; use 0 for ephemeral)
   --enable-approvals    Enable proposal promote/quarantine endpoints with an out-of-band terminal secret
   --home <path>         Override AgentCarry home directory
   --cwd <path>          Target repository for the Doctor panel (default: current directory)
@@ -22,7 +22,7 @@ export type ParsedUiCliArgs =
   | { readonly kind: "error"; readonly exitCode: number }
   | {
       readonly kind: "run";
-      readonly port: number;
+      readonly port?: number;
       readonly enableApprovals: boolean;
       readonly homeDir?: string;
       readonly cwd?: string;
@@ -58,7 +58,7 @@ export function parseUiCliArgs(args: readonly string[], io: CliIo): ParsedUiCliA
     return { kind: "error", exitCode: 2 };
   }
 
-  let port = DEFAULT_UI_PORT;
+  let port: number | undefined;
   if (parsed.values.port !== undefined) {
     const rawPort = String(parsed.values.port).trim();
     if (rawPort === "0") {
@@ -77,7 +77,7 @@ export function parseUiCliArgs(args: readonly string[], io: CliIo): ParsedUiCliA
 
   return {
     kind: "run",
-    port,
+    ...(port !== undefined ? { port } : {}),
     enableApprovals: Boolean(parsed.values["enable-approvals"]),
     ...(parsed.values.home !== undefined ? { homeDir: String(parsed.values.home) } : {}),
     ...(parsed.values.cwd !== undefined ? { cwd: String(parsed.values.cwd) } : {}),
@@ -95,13 +95,16 @@ export async function runUiCliAsync(args: readonly string[], io: CliIo): Promise
 
   try {
     const handle = await startLocalUiServer({
-      port: parsed.port,
+      ...(parsed.port !== undefined ? { port: parsed.port } : {}),
       enableApprovals: parsed.enableApprovals,
       ...(parsed.homeDir !== undefined ? { homeDir: parsed.homeDir } : {}),
       ...(parsed.cwd !== undefined ? { cwd: parsed.cwd } : {}),
     });
     const bannerLines = [
       `AgentCarry Local Governance Console running at ${handle.url}`,
+      ...(handle.portFallbackFrom !== undefined
+        ? [`Note: default port ${handle.portFallbackFrom} was in use; bound to ${handle.port} instead.`]
+        : []),
       handle.approvalsEnabled
         ? `Mode: APPROVALS ENABLED (out-of-band Approval Secret: ${handle.approvalSecret})`
         : "Mode: READ-ONLY (pass --enable-approvals to enable browser promote/quarantine)",

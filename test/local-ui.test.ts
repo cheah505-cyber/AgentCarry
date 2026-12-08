@@ -344,4 +344,36 @@ describe("AC-010: lightweight local Web governance console (ac ui)", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
+
+  it("auto-falls back to next free port when default port is in use, while failing strictly on explicit --port conflict", async () => {
+    const root = createTempDir("agentcarry-ac010-port-");
+    const homeDir = join(root, "home");
+    try {
+      const first = await startLocalUiServer({ port: 0, homeDir });
+      try {
+        // Auto-fallback succeeds on next free port and records portFallbackFrom.
+        const fallback = await startLocalUiServer({
+          port: first.port,
+          fallbackOnPortInUse: true,
+          homeDir,
+        });
+        try {
+          assert.notEqual(fallback.port, first.port);
+          assert.equal(fallback.portFallbackFrom, first.port);
+        } finally {
+          await fallback.close();
+        }
+
+        // Explicit port without fallback fails deterministically with EADDRINUSE.
+        await assert.rejects(
+          () => startLocalUiServer({ port: first.port, fallbackOnPortInUse: false, homeDir }),
+          (err: NodeJS.ErrnoException) => err.code === "EADDRINUSE",
+        );
+      } finally {
+        await first.close();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
 });

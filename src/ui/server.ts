@@ -27,7 +27,8 @@ import {
 import { SecurityGateError } from "../security/index.js";
 import { renderLocalUiHtml } from "./html.js";
 
-export const DEFAULT_UI_PORT = 47821;
+export const DEFAULT_UI_PORT = 47890;
+const MAX_PORT_FALLBACK_ATTEMPTS = 20;
 const LOOPBACK_HOST = "127.0.0.1";
 const MAX_JSON_BODY_BYTES = 64 * 1024;
 const SAFE_PROJECT_ID_RE = /^[a-zA-Z0-9_-]{3,128}$/;
@@ -71,6 +72,12 @@ export interface UiProjectDetail {
 
 export interface StartLocalUiServerOptions {
   readonly port?: number;
+  /**
+   * When true (default when `port` is omitted), automatically probes consecutive
+   * loopback ports (up to 20, then ephemeral 0) if the requested port is EADDRINUSE.
+   * When `port` is explicitly provided, defaults to false so callers get deterministic failure.
+   */
+  readonly fallbackOnPortInUse?: boolean;
   readonly homeDir?: string;
   readonly cwd?: string;
   /**
@@ -86,6 +93,8 @@ export interface LocalUiServerHandle {
   readonly server: Server;
   readonly host: string;
   readonly port: number;
+  /** Present when the requested port was in use and the server auto-fell back to a free port. */
+  readonly portFallbackFrom?: number;
   readonly url: string;
   readonly sessionToken: string;
   readonly approvalsEnabled: boolean;
@@ -300,6 +309,8 @@ export async function startLocalUiServer(
   options: StartLocalUiServerOptions = {},
 ): Promise<LocalUiServerHandle> {
   const requestedPort = options.port ?? DEFAULT_UI_PORT;
+  const allowPortFallback =
+    options.fallbackOnPortInUse ?? (options.port === undefined);
   const approvalsEnabled = options.enableApprovals === true;
   const sessionToken = randomBytes(32).toString("hex");
   const approvalSecret = approvalsEnabled
@@ -548,20 +559,51 @@ export async function startLocalUiServer(
   server.headersTimeout = 10_000;
   server.keepAliveTimeout = 5_000;
 
-  await new Promise<void>((resolvePromise, rejectPromise) => {
-    server.once("error", rejectPromise);
-    server.listen(requestedPort, LOOPBACK_HOST, () => {
-      server.off("error", rejectPromise);
-      const addr = server.address() as AddressInfo;
-      boundPort = addr.port;
-      resolvePromise();
+  const tryListen = (portToTry: number): Promise<number> =>
+    new Promise<number>((resolvePromise, rejectPromise) => {
+      server.once("error", rejectPromise);
+      server.listen(portToTry, LOOPBACK_HOST, () => {
+        server.off("error", rejectPromise);
+        const addr = server.address() as AddressInfo;
+        resolvePromise(addr.port);
+      });
     });
-  });
+
+  let portFallbackFrom: number | undefined;
+  if (!allowPortFallback || requestedPort === 0) {
+    boundPort = await tryListen(requestedPort);
+  } else {
+    let listenedPort: number | null = null;
+    for (let offset = 0; offset <= MAX_PORT_FALLBACK_ATTEMPTS; offset += 1) {
+      const candidate = requestedPort + offset;
+      if (candidate > 65535) {
+        break;
+      }
+      try {
+        listenedPort = await tryListen(candidate);
+        if (offset > 0) {
+          portFallbackFrom = requestedPort;
+        }
+        break;
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | undefined)?.code;
+        if (code !== "EADDRINUSE") {
+          throw error;
+        }
+      }
+    }
+    if (listenedPort === null) {
+      listenedPort = await tryListen(0);
+      portFallbackFrom = requestedPort;
+    }
+    boundPort = listenedPort;
+  }
 
   return {
     server,
     host: LOOPBACK_HOST,
     port: boundPort,
+    ...(portFallbackFrom !== undefined ? { portFallbackFrom } : {}),
     url: `http://${LOOPBACK_HOST}:${boundPort}/`,
     sessionToken,
     approvalsEnabled,
