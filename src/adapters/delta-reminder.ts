@@ -9,6 +9,7 @@ import {
   resolveBoundScope,
   sortL1MemoriesDeterministically,
   sortTasksDeterministically,
+  type BoundScopeResolution,
   type HandoffRecord,
   type MemoryEntryRecord,
   type TaskRecord,
@@ -25,6 +26,7 @@ export const DELTA_TAIL_MARKER = "<!-- agentcarry:delta-tail -->";
 export interface ScopeDeltaOptions {
   readonly cwd?: string;
   readonly homeDir?: string;
+  readonly boundScope?: BoundScopeResolution;
   readonly lastKnownFingerprint?: string;
 }
 
@@ -78,10 +80,12 @@ function sanitizeInline(text: string): string {
 }
 
 export function buildIncrementalDeltaReminder(options: ScopeDeltaOptions = {}): ScopeDeltaResult {
-  const bound = resolveBoundScope({
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  const bound =
+    options.boundScope ??
+    resolveBoundScope({
+      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+      ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+    });
 
   const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
   try {

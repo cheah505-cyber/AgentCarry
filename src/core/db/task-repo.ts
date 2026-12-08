@@ -1,0 +1,891 @@
+import { randomUUID } from "node:crypto";
+
+import { SecurityGateError, scanFieldsForSecrets } from "../../security/index.js";
+import {
+  VerificationGateError,
+  validateAcceptanceCommand,
+  validateEntityId,
+  validateVerificationTimestamp,
+  type VerificationEvidence,
+} from "../verify/policy.js";
+import type { StoreCore } from "./audit-repo.js";
+import { RevisionConflictError, StoreError, TaskClaimConflictError } from "./errors.js";
+import { SCHEMA_VERSION } from "./migrations.js";
+import {
+  actorFingerprint,
+  computeTaskContentHash,
+  mapTaskRow,
+  normalizeIdempotencyKey,
+  sanitizeActorForBlockedAudit,
+  sanitizeBlockedEntityId,
+  sha256Hex,
+  stableJson,
+} from "./store-helpers.js";
+import type {
+  ClaimTaskInput,
+  CompleteTaskInput,
+  CreateTaskInput,
+  MutationResult,
+  RecordTaskVerificationInput,
+  TaskRecord,
+  UpdateTaskInput,
+} from "./types.js";
+
+export class TaskRepository {
+  readonly #core: StoreCore;
+
+  constructor(core: StoreCore) {
+    this.#core = core;
+  }
+
+  createTask(input: CreateTaskInput): MutationResult<TaskRecord> {
+    if (input.taskId !== undefined) {
+      validateEntityId(input.taskId, "taskId");
+    }
+    const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    const workspaceId = input.workspaceId ?? "local-default";
+    const priority = input.priority ?? "P1";
+    const rawAcceptanceCommand = input.acceptanceCommand ?? null;
+    const discoveredFromTaskId = input.discoveredFromTaskId ?? null;
+    const adrRef = input.adrRef?.trim() ? input.adrRef.trim() : null;
+    if (rawAcceptanceCommand !== null && input.actor.actorType !== "human") {
+      throw new StoreError(
+        "UNTRUSTED_ACCEPTANCE_POLICY",
+        `Only human-verified policy may set acceptanceCommand on task creation (actorType=${input.actor.actorType})`,
+      );
+    }
+    const acceptanceCommand =
+      rawAcceptanceCommand === null ? null : validateAcceptanceCommand(rawAcceptanceCommand);
+    const fingerprint = sha256Hex({
+      op: "createTask",
+      taskId: input.taskId ?? null,
+      workspaceId,
+      projectId: input.projectId,
+      scopeId: input.scopeId,
+      title: input.title,
+      priority,
+      acceptanceCommand,
+      discoveredFromTaskId,
+      adrRef,
+      actor: actorFingerprint(input.actor),
+    });
+
+    type TaskCreateOutcome =
+      | { readonly kind: "result"; readonly value: MutationResult<TaskRecord> }
+      | { readonly kind: "throw"; readonly error: Error };
+
+    const outcome: TaskCreateOutcome = this.#core.db.transaction(() => {
+      const replay = this.#core.findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
+      if (replay) {
+        return { kind: "result", value: replay };
+      }
+
+      this.#core.requireScope(input.projectId, input.scopeId);
+      if (discoveredFromTaskId) {
+        this.#core.requireTaskInScope(input.projectId, input.scopeId, discoveredFromTaskId);
+      }
+
+      const taskSecrets = scanFieldsForSecrets({
+        ...(input.taskId ? { taskId: input.taskId } : {}),
+        title: input.title,
+        ...(acceptanceCommand ? { acceptanceCommand } : {}),
+        ...(adrRef ? { adrRef } : {}),
+        ...(discoveredFromTaskId ? { discoveredFromTaskId } : {}),
+        actorId: input.actor.actorId,
+        sourceOrigin: input.actor.sourceOrigin,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+      if (taskSecrets.length > 0) {
+        const blockedNow = new Date().toISOString();
+        this.#core.appendEvent({
+          workspaceId,
+          projectId: input.projectId,
+          scopeId: input.scopeId,
+          entityType: "task",
+          entityId: sanitizeBlockedEntityId(input.taskId, "blocked_task"),
+          entityRevision: 1,
+          eventType: "task.write_blocked_secret",
+          actor: sanitizeActorForBlockedAudit(input.actor),
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before: null,
+          after: null,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "SECRET_DETECTED",
+            findings: taskSecrets,
+          },
+          now: blockedNow,
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "SECRET_DETECTED",
+            `Task write blocked: high-confidence secret pattern detected (${taskSecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never stored.`,
+            { findings: taskSecrets },
+          ),
+        };
+      }
+
+      const taskId = input.taskId ?? `task_${randomUUID()}`;
+      const now = new Date().toISOString();
+      const contentHash = computeTaskContentHash({
+        taskId,
+        workspaceId,
+        projectId: input.projectId,
+        scopeId: input.scopeId,
+        title: input.title,
+        status: "ready",
+        priority,
+        claimedByActorId: null,
+        acceptanceCommand,
+        verificationEvidenceJson: null,
+        resumeTrigger: null,
+        discoveredFromTaskId,
+        adrRef,
+        revision: 1,
+      });
+
+      this.#core.db.run(
+        `INSERT INTO tasks (
+          task_id, workspace_id, project_id, scope_id, title, status, priority,
+          claimed_by_actor_id, claimed_at, acceptance_command, verification_evidence_json,
+          resume_trigger, discovered_from_task_id, adr_ref, revision, schema_version, content_hash,
+          created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 'ready', ?, NULL, NULL, ?, NULL, NULL, ?, ?, 1, ?, ?, ?, ?)`,
+        [
+          taskId,
+          workspaceId,
+          input.projectId,
+          input.scopeId,
+          input.title,
+          priority,
+          acceptanceCommand,
+          discoveredFromTaskId,
+          adrRef,
+          SCHEMA_VERSION,
+          contentHash,
+          now,
+          now,
+        ],
+      );
+
+      const record = this.#core.requireTaskInScope(input.projectId, input.scopeId, taskId);
+      const eventId = this.#core.appendEvent({
+        workspaceId,
+        projectId: record.projectId,
+        scopeId: record.scopeId,
+        entityType: "task",
+        entityId: record.taskId,
+        entityRevision: record.revision,
+        eventType: "task.created",
+        actor: input.actor,
+        idempotencyKey,
+        requestFingerprint: idempotencyKey ? fingerprint : null,
+        before: null,
+        after: record,
+        payload: { title: record.title, priority: record.priority },
+        now,
+      });
+
+      return { kind: "result", value: { record, eventId, replayed: false } };
+    });
+
+    if (outcome.kind === "throw") {
+      throw outcome.error;
+    }
+    return outcome.value;
+  }
+
+  claimTask(input: ClaimTaskInput): MutationResult<TaskRecord> {
+    const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    const fingerprint = sha256Hex({
+      op: "claimTask",
+      projectId: input.projectId,
+      scopeId: input.scopeId,
+      taskId: input.taskId,
+      expectedRevision: input.expectedRevision,
+      actor: actorFingerprint(input.actor),
+    });
+
+    type ClaimOutcome =
+      | { readonly kind: "result"; readonly value: MutationResult<TaskRecord> }
+      | { readonly kind: "throw"; readonly error: Error };
+
+    const outcome: ClaimOutcome = this.#core.db.transaction(() => {
+      const replay = this.#core.findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
+      if (replay) {
+        return { kind: "result", value: replay };
+      }
+
+      const before = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+
+      const claimSecrets = scanFieldsForSecrets({
+        taskId: input.taskId,
+        actorId: input.actor.actorId,
+        sourceOrigin: input.actor.sourceOrigin,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+      if (claimSecrets.length > 0) {
+        this.#core.appendEvent({
+          workspaceId: before.workspaceId,
+          projectId: before.projectId,
+          scopeId: before.scopeId,
+          entityType: "task",
+          entityId: sanitizeBlockedEntityId(before.taskId, "blocked_task"),
+          entityRevision: before.revision,
+          eventType: "task.write_blocked_secret",
+          actor: sanitizeActorForBlockedAudit(input.actor),
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before: null,
+          after: null,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "SECRET_DETECTED",
+            findings: claimSecrets,
+          },
+          now: new Date().toISOString(),
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "SECRET_DETECTED",
+            `Task claim blocked: high-confidence secret pattern detected (${claimSecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never stored.`,
+            { findings: claimSecrets },
+          ),
+        };
+      }
+
+      if (before.status !== "ready") {
+        throw new TaskClaimConflictError(before.taskId, before.status, before.claimedByActorId);
+      }
+      if (before.revision !== input.expectedRevision) {
+        throw new RevisionConflictError(before.taskId, input.expectedRevision, before.revision);
+      }
+
+      const now = new Date().toISOString();
+      const nextRevision = before.revision + 1;
+      const contentHash = computeTaskContentHash({
+        taskId: before.taskId,
+        workspaceId: before.workspaceId,
+        projectId: before.projectId,
+        scopeId: before.scopeId,
+        title: before.title,
+        status: "in_progress",
+        priority: before.priority,
+        claimedByActorId: input.actor.actorId,
+        acceptanceCommand: before.acceptanceCommand,
+        verificationEvidenceJson: before.verificationEvidenceJson,
+        resumeTrigger: before.resumeTrigger,
+        discoveredFromTaskId: before.discoveredFromTaskId,
+        adrRef: before.adrRef,
+        revision: nextRevision,
+      });
+
+      const updated = this.#core.db.run(
+        `UPDATE tasks
+         SET status = 'in_progress',
+             claimed_by_actor_id = ?,
+             claimed_at = ?,
+             revision = ?,
+             content_hash = ?,
+             updated_at = ?
+         WHERE task_id = ?
+           AND project_id = ?
+           AND scope_id = ?
+           AND status = 'ready'
+           AND revision = ?`,
+        [
+          input.actor.actorId,
+          now,
+          nextRevision,
+          contentHash,
+          now,
+          before.taskId,
+          before.projectId,
+          before.scopeId,
+          input.expectedRevision,
+        ],
+      );
+
+      if (updated.changes !== 1) {
+        const latest = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+        if (latest.status !== "ready") {
+          throw new TaskClaimConflictError(latest.taskId, latest.status, latest.claimedByActorId);
+        }
+        throw new RevisionConflictError(latest.taskId, input.expectedRevision, latest.revision);
+      }
+
+      const after = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+      const eventId = this.#core.appendEvent({
+        workspaceId: after.workspaceId,
+        projectId: after.projectId,
+        scopeId: after.scopeId,
+        entityType: "task",
+        entityId: after.taskId,
+        entityRevision: after.revision,
+        eventType: "task.claimed",
+        actor: input.actor,
+        idempotencyKey,
+        requestFingerprint: idempotencyKey ? fingerprint : null,
+        before,
+        after,
+        payload: { claimedByActorId: input.actor.actorId },
+        now,
+      });
+
+      return { kind: "result", value: { record: after, eventId, replayed: false } };
+    });
+
+    if (outcome.kind === "throw") {
+      throw outcome.error;
+    }
+    return outcome.value;
+  }
+
+  updateTask(input: UpdateTaskInput): MutationResult<TaskRecord> {
+    const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    if (
+      input.status !== undefined &&
+      input.status !== "ready" &&
+      input.status !== "suspended" &&
+      input.status !== "archived"
+    ) {
+      throw new StoreError(
+        "INVALID_STATUS_TRANSITION",
+        `updateTask does not allow status "${String(input.status)}"; completion requires verified transition`,
+      );
+    }
+
+    const fingerprint = sha256Hex({
+      op: "updateTask",
+      projectId: input.projectId,
+      scopeId: input.scopeId,
+      taskId: input.taskId,
+      expectedRevision: input.expectedRevision,
+      title: input.title,
+      priority: input.priority,
+      status: input.status,
+      resumeTrigger: input.resumeTrigger,
+      actor: actorFingerprint(input.actor),
+    });
+
+    type TaskUpdateOutcome =
+      | { readonly kind: "result"; readonly value: MutationResult<TaskRecord> }
+      | { readonly kind: "throw"; readonly error: Error };
+
+    const outcome: TaskUpdateOutcome = this.#core.db.transaction(() => {
+      const replay = this.#core.findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
+      if (replay) {
+        return { kind: "result", value: replay };
+      }
+
+      const before = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+      if (before.status === "done" || before.status === "archived") {
+        throw new StoreError(
+          "INVALID_STATUS_TRANSITION",
+          `Task ${before.taskId} is in terminal state "${before.status}" and cannot be modified via updateTask`,
+        );
+      }
+      if (before.revision !== input.expectedRevision) {
+        throw new RevisionConflictError(before.taskId, input.expectedRevision, before.revision);
+      }
+
+      const title = input.title ?? before.title;
+      const priority = input.priority ?? before.priority;
+      const status = input.status ?? before.status;
+      const resumeTrigger =
+        input.resumeTrigger === undefined ? before.resumeTrigger : input.resumeTrigger;
+
+      const taskUpdateSecrets = scanFieldsForSecrets({
+        title,
+        ...(resumeTrigger ? { resumeTrigger } : {}),
+        actorId: input.actor.actorId,
+        sourceOrigin: input.actor.sourceOrigin,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+      if (taskUpdateSecrets.length > 0) {
+        const blockedNow = new Date().toISOString();
+        this.#core.appendEvent({
+          workspaceId: before.workspaceId,
+          projectId: before.projectId,
+          scopeId: before.scopeId,
+          entityType: "task",
+          entityId: sanitizeBlockedEntityId(before.taskId, "blocked_task"),
+          entityRevision: before.revision,
+          eventType: "task.write_blocked_secret",
+          actor: sanitizeActorForBlockedAudit(input.actor),
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before: null,
+          after: null,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "SECRET_DETECTED",
+            findings: taskUpdateSecrets,
+          },
+          now: blockedNow,
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "SECRET_DETECTED",
+            `Task update blocked: high-confidence secret pattern detected (${taskUpdateSecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never stored.`,
+            { findings: taskUpdateSecrets },
+          ),
+        };
+      }
+
+      const claimedByActorId = status === "ready" ? null : before.claimedByActorId;
+      const claimedAt = status === "ready" ? null : before.claimedAt;
+      const verificationEvidenceJson = status === "ready" ? null : before.verificationEvidenceJson;
+
+      const now = new Date().toISOString();
+      const nextRevision = before.revision + 1;
+      const contentHash = computeTaskContentHash({
+        taskId: before.taskId,
+        workspaceId: before.workspaceId,
+        projectId: before.projectId,
+        scopeId: before.scopeId,
+        title,
+        status,
+        priority,
+        claimedByActorId,
+        acceptanceCommand: before.acceptanceCommand,
+        verificationEvidenceJson,
+        resumeTrigger,
+        discoveredFromTaskId: before.discoveredFromTaskId,
+        adrRef: before.adrRef,
+        revision: nextRevision,
+      });
+
+      const updated = this.#core.db.run(
+        `UPDATE tasks
+         SET title = ?,
+             priority = ?,
+             status = ?,
+             claimed_by_actor_id = ?,
+             claimed_at = ?,
+             verification_evidence_json = ?,
+             resume_trigger = ?,
+             revision = ?,
+             content_hash = ?,
+             updated_at = ?
+         WHERE task_id = ?
+           AND project_id = ?
+           AND scope_id = ?
+           AND revision = ?`,
+        [
+          title,
+          priority,
+          status,
+          claimedByActorId,
+          claimedAt,
+          verificationEvidenceJson,
+          resumeTrigger,
+          nextRevision,
+          contentHash,
+          now,
+          before.taskId,
+          before.projectId,
+          before.scopeId,
+          input.expectedRevision,
+        ],
+      );
+
+      if (updated.changes !== 1) {
+        const latest = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+        throw new RevisionConflictError(latest.taskId, input.expectedRevision, latest.revision);
+      }
+
+      const after = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+      const eventId = this.#core.appendEvent({
+        workspaceId: after.workspaceId,
+        projectId: after.projectId,
+        scopeId: after.scopeId,
+        entityType: "task",
+        entityId: after.taskId,
+        entityRevision: after.revision,
+        eventType: "task.updated",
+        actor: input.actor,
+        idempotencyKey,
+        requestFingerprint: idempotencyKey ? fingerprint : null,
+        before,
+        after,
+        payload: { title, priority, status },
+        now,
+      });
+
+      return { kind: "result", value: { record: after, eventId, replayed: false } };
+    });
+
+    if (outcome.kind === "throw") {
+      throw outcome.error;
+    }
+    return outcome.value;
+  }
+
+  /**
+   * Persists content-tree and command-version-bound verification evidence onto an
+   * `in_progress` task in the same transaction as its audit event.
+   */
+  recordTaskVerification(input: RecordTaskVerificationInput): MutationResult<TaskRecord> {
+    const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    const evidenceJson = stableJson(input.evidence);
+    const fingerprint = sha256Hex({
+      op: "recordTaskVerification",
+      projectId: input.projectId,
+      scopeId: input.scopeId,
+      taskId: input.taskId,
+      expectedRevision: input.expectedRevision,
+      evidenceJson,
+      actor: actorFingerprint(input.actor),
+    });
+
+    return this.#core.db.transaction(() => {
+      const replay = this.#core.findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
+      if (replay) {
+        return replay;
+      }
+
+      const before = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+      if (before.status !== "in_progress") {
+        throw new StoreError(
+          "INVALID_STATUS_TRANSITION",
+          `Task ${before.taskId} must be in_progress to record verification (current=${before.status})`,
+        );
+      }
+      if (before.revision !== input.expectedRevision) {
+        throw new RevisionConflictError(before.taskId, input.expectedRevision, before.revision);
+      }
+      if (!before.acceptanceCommand) {
+        throw new VerificationGateError(
+          "MISSING_ACCEPTANCE_COMMAND",
+          `Task ${before.taskId} has no trusted acceptanceCommand configured`,
+        );
+      }
+
+      const ev = input.evidence;
+      if (
+        ev.taskId !== before.taskId ||
+        ev.projectId !== before.projectId ||
+        ev.scopeId !== before.scopeId ||
+        ev.acceptanceCommand !== before.acceptanceCommand
+      ) {
+        throw new VerificationGateError(
+          "INVALID_VERIFICATION_EVIDENCE",
+          `Verification evidence metadata does not match task ${before.taskId}`,
+        );
+      }
+
+      validateAcceptanceCommand(ev.acceptanceCommand);
+      const nowMs = Date.now();
+      validateVerificationTimestamp({
+        verifiedAt: ev.verifiedAt,
+        nowMs,
+        notBeforeIso: before.claimedAt ?? before.createdAt,
+      });
+
+      const now = new Date(nowMs).toISOString();
+      const nextRevision = before.revision + 1;
+      const contentHash = computeTaskContentHash({
+        taskId: before.taskId,
+        workspaceId: before.workspaceId,
+        projectId: before.projectId,
+        scopeId: before.scopeId,
+        title: before.title,
+        status: before.status,
+        priority: before.priority,
+        claimedByActorId: before.claimedByActorId,
+        acceptanceCommand: before.acceptanceCommand,
+        verificationEvidenceJson: evidenceJson,
+        resumeTrigger: before.resumeTrigger,
+        discoveredFromTaskId: before.discoveredFromTaskId,
+        adrRef: before.adrRef,
+        revision: nextRevision,
+      });
+
+      const updated = this.#core.db.run(
+        `UPDATE tasks
+         SET verification_evidence_json = ?,
+             revision = ?,
+             content_hash = ?,
+             updated_at = ?
+         WHERE task_id = ?
+           AND project_id = ?
+           AND scope_id = ?
+           AND status = 'in_progress'
+           AND revision = ?`,
+        [
+          evidenceJson,
+          nextRevision,
+          contentHash,
+          now,
+          before.taskId,
+          before.projectId,
+          before.scopeId,
+          input.expectedRevision,
+        ],
+      );
+
+      if (updated.changes !== 1) {
+        const latest = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+        throw new RevisionConflictError(latest.taskId, input.expectedRevision, latest.revision);
+      }
+
+      const after = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+      const eventId = this.#core.appendEvent({
+        workspaceId: after.workspaceId,
+        projectId: after.projectId,
+        scopeId: after.scopeId,
+        entityType: "task",
+        entityId: after.taskId,
+        entityRevision: after.revision,
+        eventType: ev.passed ? "task.verified_passed" : "task.verified_failed",
+        actor: input.actor,
+        idempotencyKey,
+        requestFingerprint: idempotencyKey ? fingerprint : null,
+        before,
+        after,
+        payload: {
+          passed: ev.passed,
+          exitCode: ev.exitCode,
+          gitHeadSha: ev.gitHeadSha,
+          contentTreeDigest: ev.contentTreeDigest,
+          commandVersionDigest: ev.commandVersionDigest,
+          verifiedAt: ev.verifiedAt,
+        },
+        now,
+      });
+
+      return { record: after, eventId, replayed: false };
+    });
+  }
+
+  /**
+   * Transitions an `in_progress` task to `done` ONLY when stored verification evidence
+   * passed, matches the live worktree content tree + HEAD + command version digest,
+   * has zero unexpected dirty protected paths, and passes timestamp ordering checks.
+   */
+  completeTask(input: CompleteTaskInput): MutationResult<TaskRecord> {
+    const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    const fingerprint = sha256Hex({
+      op: "completeTask",
+      projectId: input.projectId,
+      scopeId: input.scopeId,
+      taskId: input.taskId,
+      expectedRevision: input.expectedRevision,
+      currentGitHeadSha: input.currentGitHeadSha,
+      currentGitRef: input.currentGitRef,
+      currentContentTreeDigest: input.currentContentTreeDigest,
+      currentCommandVersionDigest: input.currentCommandVersionDigest,
+      unexpectedDirtyProtectedPaths: [...input.unexpectedDirtyProtectedPaths],
+      actor: actorFingerprint(input.actor),
+    });
+
+    return this.#core.db.transaction(() => {
+      const replay = this.#core.findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
+      if (replay) {
+        return replay;
+      }
+
+      const before = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+      if (before.status !== "in_progress") {
+        throw new StoreError(
+          "INVALID_STATUS_TRANSITION",
+          `Task ${before.taskId} must be in_progress to mark done (current=${before.status})`,
+        );
+      }
+      if (before.revision !== input.expectedRevision) {
+        throw new RevisionConflictError(before.taskId, input.expectedRevision, before.revision);
+      }
+      if (!before.acceptanceCommand) {
+        throw new VerificationGateError(
+          "MISSING_ACCEPTANCE_COMMAND",
+          `Task ${before.taskId} cannot be completed without a trusted acceptanceCommand`,
+        );
+      }
+      if (input.unexpectedDirtyProtectedPaths.length > 0) {
+        throw new VerificationGateError(
+          "PROTECTED_PATH_DIRTY",
+          `Cannot complete task ${before.taskId}: unexpected dirty test/config path(s): ${input.unexpectedDirtyProtectedPaths.join(", ")}`,
+          { unexpectedDirtyProtectedPaths: [...input.unexpectedDirtyProtectedPaths] },
+        );
+      }
+      if (!before.verificationEvidenceJson) {
+        throw new VerificationGateError(
+          "VERIFICATION_REQUIRED",
+          `Task ${before.taskId} has no recorded verification evidence. Run "ac verify ${before.taskId}" first.`,
+        );
+      }
+
+      let ev: VerificationEvidence;
+      try {
+        ev = JSON.parse(before.verificationEvidenceJson) as VerificationEvidence;
+      } catch {
+        throw new VerificationGateError(
+          "INVALID_VERIFICATION_EVIDENCE",
+          `Task ${before.taskId} has corrupted verification_evidence_json`,
+        );
+      }
+
+      if (
+        ev.schemaVersion !== 1 ||
+        ev.taskId !== before.taskId ||
+        ev.projectId !== before.projectId ||
+        ev.scopeId !== before.scopeId ||
+        ev.acceptanceCommand !== before.acceptanceCommand
+      ) {
+        throw new VerificationGateError(
+          "INVALID_VERIFICATION_EVIDENCE",
+          `Stored verification evidence does not match task ${before.taskId}`,
+        );
+      }
+
+      validateAcceptanceCommand(ev.acceptanceCommand);
+
+      if (ev.mutatedDuringVerify) {
+        throw new VerificationGateError(
+          "VERIFICATION_MUTATED_CONTENT",
+          `Task ${before.taskId} cannot be completed because repository content mutated during verification. Re-run "ac verify ${before.taskId}" on stable code.`,
+        );
+      }
+      if (!ev.passed || ev.exitCode !== 0) {
+        throw new VerificationGateError(
+          "VERIFICATION_FAILED",
+          `Task ${before.taskId} cannot be completed because the latest verification failed (exitCode=${ev.exitCode})`,
+          { exitCode: ev.exitCode, verifiedAt: ev.verifiedAt },
+        );
+      }
+      if (ev.unexpectedDirtyProtectedPaths.length > 0) {
+        throw new VerificationGateError(
+          "PROTECTED_PATH_DIRTY",
+          `Stored verification evidence recorded unexpected dirty protected paths: ${ev.unexpectedDirtyProtectedPaths.join(", ")}`,
+        );
+      }
+
+      const nowMs = Date.now();
+      const verifiedMs = validateVerificationTimestamp({
+        verifiedAt: ev.verifiedAt,
+        nowMs,
+        notBeforeIso: before.claimedAt ?? before.createdAt,
+      });
+      // Enforce verifiedAt <= completedAt (SG-03 last_verified_at <= updated_at invariant).
+      const completedMs = Math.max(nowMs, verifiedMs);
+
+      const staleReasons: string[] = [];
+      if (ev.commandVersionDigest !== input.currentCommandVersionDigest) {
+        staleReasons.push("acceptance command or project/package config changed");
+      }
+      if (ev.gitHeadSha !== input.currentGitHeadSha) {
+        staleReasons.push(`Git HEAD changed (${ev.gitHeadSha} -> ${input.currentGitHeadSha})`);
+      }
+      if (ev.gitRef !== input.currentGitRef) {
+        staleReasons.push(`Git ref changed (${ev.gitRef} -> ${input.currentGitRef})`);
+      }
+      if (ev.contentTreeDigest !== input.currentContentTreeDigest) {
+        staleReasons.push("working tree content changed after verification");
+      }
+      if (staleReasons.length > 0) {
+        throw new VerificationGateError(
+          "VERIFICATION_EVIDENCE_STALE",
+          `Verification evidence for task ${before.taskId} is stale (${staleReasons.join("; ")}). Re-run "ac verify ${before.taskId}".`,
+          { staleReasons },
+        );
+      }
+
+      const now = new Date(completedMs).toISOString();
+      const nextRevision = before.revision + 1;
+      const contentHash = computeTaskContentHash({
+        taskId: before.taskId,
+        workspaceId: before.workspaceId,
+        projectId: before.projectId,
+        scopeId: before.scopeId,
+        title: before.title,
+        status: "done",
+        priority: before.priority,
+        claimedByActorId: before.claimedByActorId,
+        acceptanceCommand: before.acceptanceCommand,
+        verificationEvidenceJson: before.verificationEvidenceJson,
+        resumeTrigger: null,
+        discoveredFromTaskId: before.discoveredFromTaskId,
+        adrRef: before.adrRef,
+        revision: nextRevision,
+      });
+
+      const updated = this.#core.db.run(
+        `UPDATE tasks
+         SET status = 'done',
+             resume_trigger = NULL,
+             revision = ?,
+             content_hash = ?,
+             updated_at = ?
+         WHERE task_id = ?
+           AND project_id = ?
+           AND scope_id = ?
+           AND status = 'in_progress'
+           AND revision = ?`,
+        [
+          nextRevision,
+          contentHash,
+          now,
+          before.taskId,
+          before.projectId,
+          before.scopeId,
+          input.expectedRevision,
+        ],
+      );
+
+      if (updated.changes !== 1) {
+        const latest = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+        throw new RevisionConflictError(latest.taskId, input.expectedRevision, latest.revision);
+      }
+
+      const after = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+      const eventId = this.#core.appendEvent({
+        workspaceId: after.workspaceId,
+        projectId: after.projectId,
+        scopeId: after.scopeId,
+        entityType: "task",
+        entityId: after.taskId,
+        entityRevision: after.revision,
+        eventType: "task.completed",
+        actor: input.actor,
+        idempotencyKey,
+        requestFingerprint: idempotencyKey ? fingerprint : null,
+        before,
+        after,
+        payload: {
+          verifiedAt: ev.verifiedAt,
+          gitHeadSha: ev.gitHeadSha,
+          contentTreeDigest: ev.contentTreeDigest,
+          commandVersionDigest: ev.commandVersionDigest,
+        },
+        now,
+      });
+
+      return { record: after, eventId, replayed: false };
+    });
+  }
+
+  getTask(projectId: string, scopeId: string, taskId: string): TaskRecord | undefined {
+    const row = this.#core.db.get(
+      "SELECT * FROM tasks WHERE project_id = ? AND scope_id = ? AND task_id = ?",
+      [projectId, scopeId, taskId],
+    );
+    return row ? mapTaskRow(row) : undefined;
+  }
+
+  listTasks(projectId: string, scopeId: string): TaskRecord[] {
+    return this.#core.db
+      .all(
+        "SELECT * FROM tasks WHERE project_id = ? AND scope_id = ? ORDER BY created_at ASC, task_id ASC",
+        [projectId, scopeId],
+      )
+      .map(mapTaskRow);
+  }
+}

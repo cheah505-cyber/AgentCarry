@@ -291,7 +291,7 @@ export function resolveBoundScope(options: {
       );
     }
 
-    return {
+    return Object.freeze({
       projectId: manifest.projectId,
       slug: manifest.slug,
       tokenBudget: manifest.tokenBudget,
@@ -302,7 +302,7 @@ export function resolveBoundScope(options: {
       cloneRootPath: git.cloneRootPath,
       gitRef: git.gitRef,
       dbPath,
-    };
+    });
   } finally {
     db.close();
   }

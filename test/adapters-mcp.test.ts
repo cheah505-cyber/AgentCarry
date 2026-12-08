@@ -23,9 +23,12 @@ import {
   claimScopedTask,
   completeScopedTask,
   initProject,
+  listScopedMemories,
   listScopedTasks,
   primeScope,
+  resolveBoundScope,
   saveScopedHandoff,
+  showScopedHandoff,
   verifyScopedTask,
   type ActorContext,
 } from "../dist/core/index.js";
@@ -590,11 +593,17 @@ describe("AC-008: host capability adapters, strict stdio MCP server, delta remin
       initNodeGitRepo(repoDir);
       initProject({ cwd: repoDir, homeDir });
 
-      // 1. TOML injection blocked on renderCodexMcpConfig (GLM M-4).
+      // 1. TOML injection blocked on renderCodexMcpConfig (GLM M-4) and CLI returns exit 2 cleanly (GLM G1).
       assert.throws(
         () => renderCodexMcpConfig({ serverName: "agentcarry]\n[mcp_servers.evil" }),
         /Invalid Codex MCP serverName/,
       );
+      const badServerCli = createCliBuffer();
+      assert.equal(
+        runCli(["adapter", "codex-config", "--server-name", "bad]\n[evil"], badServerCli.io),
+        2,
+      );
+      assert.match(badServerCli.err(), /Invalid Codex MCP serverName/);
       const escapedToml = renderCodexMcpConfig({ cwd: "/tmp/a\nb\tc" });
       assert.equal(escapedToml.includes("\\n"), true);
       assert.equal(escapedToml.includes("\\t"), true);
@@ -652,6 +661,43 @@ describe("AC-008: host capability adapters, strict stdio MCP server, delta remin
       });
       assert.equal(pipeOutcome.code, 1);
       assert.match(pipeOutcome.stderr, /STDIN_TOO_LARGE/);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("returns frozen BoundScopeResolution and honors passed boundScope without re-resolving cwd", () => {
+    const root = createTempDir("agentcarry-bound-handle-");
+    const repoDir = join(root, "repo");
+    const unrelatedDir = join(root, "unrelated-non-git");
+    const homeDir = join(root, "home");
+    try {
+      initNodeGitRepo(repoDir);
+      mkdirSync(unrelatedDir, { recursive: true });
+      initProject({ cwd: repoDir, homeDir });
+
+      const bound = resolveBoundScope({ cwd: repoDir, homeDir });
+      assert.equal(Object.isFrozen(bound), true);
+
+      // Even if cwd points at an uninitialized non-Git dir, passing verified `boundScope`
+      // executes strictly against the immutable bound handle without re-resolving cwd.
+      const primed = primeScope({ cwd: unrelatedDir, homeDir, boundScope: bound });
+      assert.equal(primed.projectId, bound.projectId);
+      assert.equal(primed.scopeId, bound.scopeId);
+
+      const delta = buildIncrementalDeltaReminder({ cwd: unrelatedDir, homeDir, boundScope: bound });
+      assert.equal(delta.projectId, bound.projectId);
+      assert.equal(delta.scopeId, bound.scopeId);
+
+      const tasks = listScopedTasks({ cwd: unrelatedDir, homeDir, boundScope: bound });
+      assert.equal(tasks.scope.scopeId, bound.scopeId);
+
+      const handoff = showScopedHandoff({ cwd: unrelatedDir, homeDir, boundScope: bound });
+      assert.equal(handoff.scope.scopeId, bound.scopeId);
+
+      const memories = listScopedMemories({ cwd: unrelatedDir, homeDir, boundScope: bound });
+      assert.equal(memories.projectId, bound.projectId);
+      assert.equal(memories.scopeId, bound.scopeId);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

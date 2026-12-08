@@ -1,0 +1,331 @@
+import type { ParsedEvidenceAnchor, TrustLevel } from "../../security/index.js";
+import type { VerificationEvidence } from "../verify/policy.js";
+
+export type ActorType = "human" | "agent" | "system_hook" | "cli_unverified";
+export type ProjectState = "ACTIVE" | "HIBERNATED" | "ARCHIVED";
+export type TaskStatus = "ready" | "in_progress" | "suspended" | "done" | "archived";
+export type TaskPriority = "P0" | "P1" | "P2" | "P3";
+export type HandoffState = "active" | "consumed" | "archived";
+export type MemoryTier = "L1_HOT" | "L2_WARM" | "L3_COLD";
+export type MemoryCategory = "overview" | "convention" | "friction" | "module_map" | "decision";
+export type MemoryState = "active" | "proposed" | "quarantined" | "superseded" | "archived";
+
+export const MAX_HANDOFF_TOKENS = 500;
+export const MAX_HANDOFF_BYTES = 16 * 1024;
+export const DEFAULT_MAX_L1_MEMORY_SLOTS = 12;
+export const DEFAULT_MAX_L1_MEMORY_TOKENS = 800;
+export const MAX_SINGLE_L1_MEMORY_TOKENS = 200;
+export const MAX_MEMORY_BYTES = 16 * 1024;
+/**
+ * Conservative default reserve for non-droppable prime static headers + redlines + dynamic trust header.
+ * Prevents low-tokenBudget projects from activating L1 rules that would self-lock `ac prime`.
+ */
+export const DEFAULT_PRIME_BASE_OVERHEAD_TOKENS = 320;
+
+export interface ActorContext {
+  readonly actorType: ActorType;
+  readonly actorId: string;
+  /** Separates raw write provenance from later trust classification. */
+  readonly sourceOrigin: string;
+}
+
+export interface ProjectRecord {
+  readonly projectId: string;
+  readonly workspaceId: string;
+  readonly slug: string;
+  readonly canonicalRootPath: string;
+  readonly state: ProjectState;
+  readonly tokenBudget: number;
+  readonly revision: number;
+  readonly schemaVersion: number;
+  readonly contentHash: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface ScopeRecord {
+  readonly scopeId: string;
+  readonly workspaceId: string;
+  readonly projectId: string;
+  readonly cloneInstanceId: string;
+  readonly worktreeInstanceId: string;
+  readonly cloneRootPath: string;
+  readonly worktreePath: string;
+  readonly gitRef: string;
+  readonly revision: number;
+  readonly schemaVersion: number;
+  readonly contentHash: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface TaskRecord {
+  readonly taskId: string;
+  readonly workspaceId: string;
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly title: string;
+  readonly status: TaskStatus;
+  readonly priority: TaskPriority;
+  readonly claimedByActorId: string | null;
+  readonly claimedAt: string | null;
+  readonly acceptanceCommand: string | null;
+  readonly verificationEvidenceJson: string | null;
+  readonly resumeTrigger: string | null;
+  readonly discoveredFromTaskId: string | null;
+  readonly adrRef: string | null;
+  readonly revision: number;
+  readonly schemaVersion: number;
+  readonly contentHash: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface HandoffRecord {
+  readonly handoffId: string;
+  readonly workspaceId: string;
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly taskId: string | null;
+  readonly fromActorId: string;
+  readonly doneSummary: string;
+  readonly nextFirstAction: string;
+  readonly openQuestions: string;
+  readonly blockers: string;
+  readonly tokenCount: number;
+  readonly state: HandoffState;
+  readonly revision: number;
+  readonly schemaVersion: number;
+  readonly contentHash: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface MemoryEntryRecord {
+  readonly entryId: string;
+  readonly workspaceId: string;
+  readonly projectId: string;
+  readonly scopeId: string | null;
+  readonly tier: MemoryTier;
+  readonly category: MemoryCategory;
+  readonly title: string;
+  readonly body: string;
+  readonly originWhy: string;
+  readonly evidenceAnchors: readonly ParsedEvidenceAnchor[];
+  readonly triggerCond: string;
+  readonly trustLevel: TrustLevel;
+  readonly sourceOrigin: string;
+  readonly state: MemoryState;
+  readonly quarantineReason: string | null;
+  readonly supersededByEntryId: string | null;
+  readonly tokenCount: number;
+  readonly revision: number;
+  readonly schemaVersion: number;
+  readonly contentHash: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface AuditEventRecord {
+  readonly seq: number;
+  readonly eventId: string;
+  readonly workspaceId: string;
+  readonly projectId: string;
+  readonly scopeId: string | null;
+  readonly entityType: "project" | "scope" | "task" | "handoff" | "memory";
+  readonly entityId: string;
+  readonly entityRevision: number;
+  readonly eventType: string;
+  readonly actorType: ActorType;
+  readonly actorId: string;
+  readonly sourceOrigin: string;
+  readonly idempotencyKey: string | null;
+  readonly requestFingerprint: string | null;
+  readonly schemaVersion: number;
+  readonly beforeJson: string | null;
+  readonly afterJson: string | null;
+  readonly payloadJson: string;
+  readonly contentHash: string;
+  readonly createdAt: string;
+}
+
+export interface MutationResult<T> {
+  readonly record: T;
+  readonly eventId: string;
+  readonly replayed: boolean;
+}
+
+export interface MemoryMutationResult extends MutationResult<MemoryEntryRecord> {
+  readonly quarantined: boolean;
+  readonly blockedPromotion: boolean;
+  readonly supersededEntryIds: readonly string[];
+  readonly quarantineReason: string | null;
+}
+
+export interface RegisterProjectInput {
+  readonly projectId: string;
+  readonly workspaceId?: string;
+  readonly slug: string;
+  readonly canonicalRootPath: string;
+  readonly tokenBudget?: number;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface RegisterScopeInput {
+  readonly scopeId: string;
+  readonly workspaceId?: string;
+  readonly projectId: string;
+  readonly cloneInstanceId: string;
+  readonly worktreeInstanceId: string;
+  readonly cloneRootPath: string;
+  readonly worktreePath: string;
+  readonly gitRef: string;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface CreateTaskInput {
+  readonly taskId?: string;
+  readonly workspaceId?: string;
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly title: string;
+  readonly priority?: TaskPriority;
+  readonly acceptanceCommand?: string;
+  readonly discoveredFromTaskId?: string;
+  readonly adrRef?: string;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface RecordTaskVerificationInput {
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly taskId: string;
+  readonly expectedRevision: number;
+  readonly evidence: VerificationEvidence;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface CompleteTaskInput {
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly taskId: string;
+  readonly expectedRevision: number;
+  readonly currentGitHeadSha: string;
+  readonly currentGitRef: string;
+  readonly currentContentTreeDigest: string;
+  readonly currentCommandVersionDigest: string;
+  readonly unexpectedDirtyProtectedPaths: readonly string[];
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface ClaimTaskInput {
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly taskId: string;
+  readonly expectedRevision: number;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+/**
+ * Generic task metadata update. Intentionally forbids setting status="done"
+ * (requires dedicated verification-bound completion in AC-006) and forbids
+ * overwriting trusted acceptanceCommand.
+ */
+export interface UpdateTaskInput {
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly taskId: string;
+  readonly expectedRevision: number;
+  readonly title?: string;
+  readonly priority?: TaskPriority;
+  readonly status?: "ready" | "suspended" | "archived";
+  readonly resumeTrigger?: string | null;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface SaveHandoffInput {
+  readonly handoffId?: string;
+  readonly workspaceId?: string;
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly taskId?: string;
+  readonly doneSummary: string;
+  readonly nextFirstAction: string;
+  readonly openQuestions?: string;
+  readonly blockers?: string;
+  /** Optional caller hint; server always enforces bilingual estimate + byte cap. */
+  readonly tokenCount?: number;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface CreateMemoryEntryInput {
+  readonly entryId?: string;
+  readonly workspaceId?: string;
+  readonly projectId: string;
+  readonly scopeId?: string | null;
+  readonly tier: MemoryTier;
+  readonly category: MemoryCategory;
+  readonly title: string;
+  readonly body: string;
+  readonly originWhy: string;
+  readonly extraAnchors?: readonly string[];
+  readonly triggerCond: string;
+  readonly requestedTrustLevel?: TrustLevel;
+  readonly proposeOnly?: boolean;
+  /** Required when L1_HOT hits slot or token ceiling (transactional zero-sum replacement). */
+  readonly replaceEntryIds?: readonly string[];
+  readonly maxL1Slots?: number;
+  readonly maxL1Tokens?: number;
+  readonly maxSingleL1Tokens?: number;
+  /** Exact non-L1 prime overhead tokens supplied by workflow callers to prevent prime self-lock. */
+  readonly reservedPrimeBaseTokens?: number;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface PromoteMemoryEntryInput {
+  readonly projectId: string;
+  readonly scopeId?: string | null;
+  readonly entryId: string;
+  readonly expectedRevision: number;
+  /** Optional snapshot lock binding human approval to exact content hash (Codex H5). */
+  readonly expectedContentHash?: string;
+  readonly originWhy?: string;
+  readonly extraAnchors?: readonly string[];
+  readonly triggerCond?: string;
+  readonly replaceEntryIds?: readonly string[];
+  readonly allowFromQuarantine?: boolean;
+  readonly maxL1Slots?: number;
+  readonly maxL1Tokens?: number;
+  readonly maxSingleL1Tokens?: number;
+  /** Exact non-L1 prime overhead tokens supplied by workflow callers to prevent prime self-lock. */
+  readonly reservedPrimeBaseTokens?: number;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface QuarantineMemoryEntryInput {
+  readonly projectId: string;
+  readonly scopeId?: string | null;
+  readonly entryId: string;
+  readonly expectedRevision?: number;
+  /** Optional snapshot lock binding human approval to exact content hash (Codex H5). */
+  readonly expectedContentHash?: string;
+  readonly reason: string;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface ListMemoryEntriesFilter {
+  readonly tier?: MemoryTier;
+  readonly state?: MemoryState;
+  readonly category?: MemoryCategory;
+}

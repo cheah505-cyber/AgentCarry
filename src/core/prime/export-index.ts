@@ -12,7 +12,7 @@ import {
   type ScopeRecord,
   type TaskRecord,
 } from "../db/state-store.js";
-import { resolveBoundScope } from "../scope/init.js";
+import { resolveBoundScope, type BoundScopeResolution } from "../scope/init.js";
 import { AGENTCARRY_DIR_NAME } from "../scope/manifest.js";
 import {
   UnsafeFileError,
@@ -97,6 +97,7 @@ export interface RenderedProjectIndex {
 export interface ExportProjectIndexOptions {
   readonly cwd?: string;
   readonly homeDir?: string;
+  readonly boundScope?: BoundScopeResolution;
   /** Optional hook used strictly by white-box TOCTOU tests right before replace. */
   readonly onBeforeReplaceForTest?: () => void;
 }
@@ -432,10 +433,12 @@ function buildCompactDiffPreview(existingText: string, desiredText: string, maxL
 export function exportProjectIndex(
   options: ExportProjectIndexOptions = {},
 ): ExportProjectIndexResult {
-  const bound = resolveBoundScope({
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  const bound =
+    options.boundScope ??
+    resolveBoundScope({
+      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+      ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+    });
 
   let rendered: RenderedProjectIndex;
   const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });

@@ -395,7 +395,7 @@ function assertScopeHasNotDrifted(
   startupBound: BoundScopeResolution,
   startupEffectiveCwd: string,
   options: CreateMcpServerOptions,
-): void {
+): BoundScopeResolution {
   let live: BoundScopeResolution;
   try {
     live = resolveBoundScope({
@@ -420,6 +420,7 @@ function assertScopeHasNotDrifted(
       `MCP_SCOPE_DRIFT: Active workspace scope changed from (${startupBound.projectId}, ${startupBound.scopeId}, ${startupBound.gitRef}) to (${live.projectId}, ${live.scopeId}, ${live.gitRef}). Restart the MCP server to bind the new scope.`,
     );
   }
+  return live;
 }
 
 export function createAgentCarryMcpServer(
@@ -456,10 +457,11 @@ export function createAgentCarryMcpServer(
     const args = validated.args;
 
     try {
-      assertScopeHasNotDrifted(boundScope, startupEffectiveCwd, options);
+      // Pass the verified immutable BoundScopeResolution handle downstream so workflows
+      // operate on the exact checked binding without a second check-vs-use resolution window.
+      const verifiedBound = assertScopeHasNotDrifted(boundScope, startupEffectiveCwd, options);
       const base = {
-        cwd: boundScope.worktreePath,
-        ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+        boundScope: verifiedBound,
       };
 
       switch (toolName) {

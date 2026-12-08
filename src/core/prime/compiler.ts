@@ -16,7 +16,7 @@ import {
   type TaskPriority,
   type TaskRecord,
 } from "../db/state-store.js";
-import { resolveBoundScope } from "../scope/init.js";
+import { resolveBoundScope, type BoundScopeResolution } from "../scope/init.js";
 import { validateTokenBudget } from "../scope/manifest.js";
 import { assertNoSymlinkSegments } from "../scope/path-safety.js";
 
@@ -134,6 +134,7 @@ export interface PrimeCompileResult {
 export interface PrimeScopeOptions {
   readonly cwd?: string;
   readonly homeDir?: string;
+  readonly boundScope?: BoundScopeResolution;
   readonly tokenBudget?: number;
   readonly extraRedlines?: readonly string[];
 }
@@ -392,6 +393,32 @@ function joinPrimeDocument(staticPrefix: string, dynamicSuffix: string): string 
 }
 
 /**
+ * Computes the exact non-droppable prime overhead (static headers, governance redlines,
+ * static route pointers, and dynamic trust boundary header) with zero L1 memories.
+ * Used by memory workflows to couple L1 activation with `project.tokenBudget`.
+ */
+export function estimatePrimeBaseOverheadTokens(args: {
+  readonly project: ProjectRecord;
+  readonly scope: ScopeRecord;
+  readonly staticRoutes?: readonly string[];
+  readonly extraRedlines?: readonly string[];
+}): number {
+  const redlines = [
+    ...DEFAULT_GOVERNANCE_REDLINES,
+    ...(args.extraRedlines ?? []).map((r) => r.trim()).filter((r) => r.length > 0),
+  ];
+  const staticRoutes = [...new Set(args.staticRoutes ?? [])].sort(compareCodePoint);
+  const baseStaticPrefix = buildStaticPrefix({
+    project: args.project,
+    redlines,
+    staticRoutes,
+    l1Memories: [],
+  });
+  const dynamicHeader = buildDynamicHeader(args.scope);
+  return estimateBilingualTokens(joinPrimeDocument(baseStaticPrefix, dynamicHeader));
+}
+
+/**
  * Pure, deterministic staged context compiler (DEC-06 / Google ADK projection model):
  * - Static prefix is byte-stable across repeated runs (no timestamps or volatile fields).
  * - Dynamic tail strictly isolates the bound scope and prunes lower-priority items
@@ -646,10 +673,12 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
  * the cache-friendly static prefix + dynamic scope suffix without mutating DB or Git files.
  */
 export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult {
-  const bound = resolveBoundScope({
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  const bound =
+    options.boundScope ??
+    resolveBoundScope({
+      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+      ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+    });
 
   const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
   try {

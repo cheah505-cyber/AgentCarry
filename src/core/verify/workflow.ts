@@ -30,8 +30,23 @@ import {
 export interface ScopedCommandBaseOptions {
   readonly cwd?: string;
   readonly homeDir?: string;
+  readonly boundScope?: BoundScopeResolution;
   readonly actor?: ActorContext;
   readonly idempotencyKey?: string;
+}
+
+function resolveWorkflowBoundScope(options: {
+  readonly cwd?: string;
+  readonly homeDir?: string;
+  readonly boundScope?: BoundScopeResolution;
+}): BoundScopeResolution {
+  return (
+    options.boundScope ??
+    resolveBoundScope({
+      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+      ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+    })
+  );
 }
 
 function defaultCliActor(sourceOrigin: string): ActorContext {
@@ -99,10 +114,7 @@ export interface SaveScopedHandoffOptions extends ScopedCommandBaseOptions {
 export function saveScopedHandoff(
   options: SaveScopedHandoffOptions,
 ): MutationResult<HandoffRecord> & { readonly scope: BoundScopeResolution } {
-  const bound = resolveBoundScope({
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  const bound = resolveWorkflowBoundScope(options);
   const { db, store } = openWritableStore(bound);
   try {
     const result = store.saveHandoff({
@@ -129,11 +141,9 @@ export function saveScopedHandoff(
 export function showScopedHandoff(options: {
   readonly cwd?: string;
   readonly homeDir?: string;
+  readonly boundScope?: BoundScopeResolution;
 } = {}): { readonly scope: BoundScopeResolution; readonly handoff: HandoffRecord | null } {
-  const bound = resolveBoundScope({
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  const bound = resolveWorkflowBoundScope(options);
   const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
   try {
     const store = new AgentCarryStore(db);
@@ -156,10 +166,7 @@ export interface AddScopedTaskOptions extends ScopedCommandBaseOptions {
 export function addScopedTask(
   options: AddScopedTaskOptions,
 ): MutationResult<TaskRecord> & { readonly scope: BoundScopeResolution } {
-  const bound = resolveBoundScope({
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  const bound = resolveWorkflowBoundScope(options);
   const validatedAdrRef =
     options.adrRef !== undefined
       ? validateAdrRefUnderWorktree(bound.worktreePath, options.adrRef)
@@ -192,11 +199,9 @@ export function addScopedTask(
 export function listScopedTasks(options: {
   readonly cwd?: string;
   readonly homeDir?: string;
+  readonly boundScope?: BoundScopeResolution;
 } = {}): { readonly scope: BoundScopeResolution; readonly tasks: readonly TaskRecord[] } {
-  const bound = resolveBoundScope({
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  const bound = resolveWorkflowBoundScope(options);
   const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
   try {
     const store = new AgentCarryStore(db);
@@ -209,12 +214,10 @@ export function listScopedTasks(options: {
 export function showScopedTask(options: {
   readonly cwd?: string;
   readonly homeDir?: string;
+  readonly boundScope?: BoundScopeResolution;
   readonly taskId: string;
 }): { readonly scope: BoundScopeResolution; readonly task: TaskRecord } {
-  const bound = resolveBoundScope({
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  const bound = resolveWorkflowBoundScope(options);
   const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
   try {
     const store = new AgentCarryStore(db);
@@ -236,10 +239,7 @@ export interface ClaimScopedTaskOptions extends ScopedCommandBaseOptions {
 export function claimScopedTask(
   options: ClaimScopedTaskOptions,
 ): MutationResult<TaskRecord> & { readonly scope: BoundScopeResolution } {
-  const bound = resolveBoundScope({
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  const bound = resolveWorkflowBoundScope(options);
   const { db, store } = openWritableStore(bound);
   try {
     const existing = store.getTask(bound.projectId, bound.scopeId, options.taskId);
@@ -269,10 +269,7 @@ export interface SuspendScopedTaskOptions extends ScopedCommandBaseOptions {
 export function suspendScopedTask(
   options: SuspendScopedTaskOptions,
 ): MutationResult<TaskRecord> & { readonly scope: BoundScopeResolution } {
-  const bound = resolveBoundScope({
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  const bound = resolveWorkflowBoundScope(options);
   const { db, store } = openWritableStore(bound);
   try {
     const existing = store.getTask(bound.projectId, bound.scopeId, options.taskId);
@@ -309,10 +306,7 @@ export interface ResumeScopedTaskOptions extends ScopedCommandBaseOptions {
 export function resumeScopedTask(
   options: ResumeScopedTaskOptions,
 ): MutationResult<TaskRecord> & { readonly scope: BoundScopeResolution } {
-  const bound = resolveBoundScope({
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  const bound = resolveWorkflowBoundScope(options);
   const { db, store } = openWritableStore(bound);
   try {
     const existing = store.getTask(bound.projectId, bound.scopeId, options.taskId);
@@ -356,10 +350,7 @@ export interface VerifyScopedTaskResult extends MutationResult<TaskRecord> {
 }
 
 export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScopedTaskResult {
-  const bound = resolveBoundScope({
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  const bound = resolveWorkflowBoundScope(options);
   const { db, store } = openWritableStore(bound);
   try {
     const existing = store.getTask(bound.projectId, bound.scopeId, options.taskId);
@@ -460,10 +451,7 @@ export interface CompleteScopedTaskOptions extends ScopedCommandBaseOptions {
 export function completeScopedTask(
   options: CompleteScopedTaskOptions,
 ): MutationResult<TaskRecord> & { readonly scope: BoundScopeResolution } {
-  const bound = resolveBoundScope({
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  const bound = resolveWorkflowBoundScope(options);
   const { db, store } = openWritableStore(bound);
   try {
     const existing = store.getTask(bound.projectId, bound.scopeId, options.taskId);

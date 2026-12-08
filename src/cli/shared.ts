@@ -1,0 +1,229 @@
+import { readSync } from "node:fs";
+
+import {
+  MAX_TOKEN_BUDGET,
+  MIN_TOKEN_BUDGET,
+  type ActorContext,
+} from "../core/index.js";
+
+export const CLI_VERSION = "0.1.0-alpha.0";
+
+export interface HumanApprovalRequest {
+  readonly action:
+    | "task.add.acceptance_command"
+    | "task.verify.allow_dirty_protected_paths"
+    | "memory.add.l1_active"
+    | "memory.promote.l1_active"
+    | "memory.quarantine.l1_active";
+  readonly summary: string;
+  readonly details: readonly string[];
+}
+
+export interface CliIo {
+  readonly stdout: (text: string) => void;
+  readonly stderr: (text: string) => void;
+  /** Optional stdin text injection for deterministic testing of stdin-reading subcommands. */
+  readonly stdinText?: string;
+  /**
+   * Optional interactive human-approval callback (used for deterministic testing).
+   * In real CLI execution, omitting this enforces live TTY confirmation (`APPROVE`).
+   */
+  readonly confirmHumanApproval?: (request: HumanApprovalRequest) => boolean;
+}
+
+export const DEFAULT_IO: CliIo = {
+  stdout: (text) => process.stdout.write(text),
+  stderr: (text) => process.stderr.write(text),
+};
+
+export function defaultConfirmHumanApproval(request: HumanApprovalRequest, io: CliIo): boolean {
+  if (!process.stdin.isTTY || !process.stderr.isTTY) {
+    io.stderr(
+      `HUMAN_APPROVAL_REQUIRES_TTY: --human-approved-policy requires an interactive TTY confirmation (${request.action}). Non-interactive callers cannot self-elevate to actorType="human".\n`,
+    );
+    return false;
+  }
+
+  io.stderr(
+    [
+      "",
+      `[AgentCarry RED APPROVAL] ${request.summary}`,
+      ...request.details.map((line) => `  - ${line}`),
+      'Type exact word "APPROVE" and press Enter to confirm (anything else cancels): ',
+    ].join("\n"),
+  );
+
+  const buf = Buffer.alloc(64);
+  let text = "";
+  try {
+    while (text.length < 64) {
+      const bytesRead = readSync(0, buf, 0, 1, null);
+      if (bytesRead === 0) {
+        break;
+      }
+      const ch = buf.toString("utf8", 0, 1);
+      if (ch === "\n") {
+        break;
+      }
+      if (ch !== "\r") {
+        text += ch;
+      }
+    }
+  } catch {
+    return false;
+  }
+  return text.trim() === "APPROVE";
+}
+
+export function parseBudgetFlag(raw: string, io: CliIo): number | null {
+  if (!/^\d+$/.test(raw)) {
+    io.stderr(`Invalid --budget value: "${raw}" (must be a positive integer)\n`);
+    return null;
+  }
+  const tokenBudget = Number(raw);
+  if (
+    !Number.isSafeInteger(tokenBudget) ||
+    tokenBudget < MIN_TOKEN_BUDGET ||
+    tokenBudget > MAX_TOKEN_BUDGET
+  ) {
+    io.stderr(
+      `Invalid --budget value: "${raw}" (must be within ${MIN_TOKEN_BUDGET}..${MAX_TOKEN_BUDGET})\n`,
+    );
+    return null;
+  }
+  return tokenBudget;
+}
+
+export function parsePositiveIntFlag(raw: string, flagName: string, io: CliIo): number | null {
+  if (!/^\d+$/.test(raw)) {
+    io.stderr(`Invalid --${flagName} value: "${raw}" (must be a positive integer)\n`);
+    return null;
+  }
+  const value = Number(raw);
+  if (!Number.isSafeInteger(value) || value <= 0) {
+    io.stderr(`Invalid --${flagName} value: "${raw}" (must be a positive safe integer)\n`);
+    return null;
+  }
+  return value;
+}
+
+export function rejectEmptyStringFlags(
+  values: Readonly<Record<string, unknown>>,
+  flags: readonly string[],
+  io: CliIo,
+): boolean {
+  for (const flag of flags) {
+    const val = values[flag];
+    if (typeof val === "string" && val.trim().length === 0) {
+      io.stderr(`Invalid --${flag} value: must not be empty\n`);
+      return true;
+    }
+  }
+  return false;
+}
+
+export function buildCliActor(args: {
+  readonly humanApprovedPolicy?: boolean;
+  readonly approvalRequest?: HumanApprovalRequest;
+  readonly io: CliIo;
+  readonly actorId?: string;
+  readonly sourceOrigin: string;
+}): ActorContext | null {
+  const requestedId = args.actorId?.trim();
+  if (!args.humanApprovedPolicy) {
+    if (requestedId && /^human:/i.test(requestedId)) {
+      args.io.stderr(
+        `Invalid --actor-id "${requestedId}": reserved prefix "human:" is forbidden for unverified CLI callers\n`,
+      );
+      return null;
+    }
+    return {
+      actorType: "cli_unverified",
+      actorId: requestedId || "cli:local",
+      sourceOrigin: args.sourceOrigin,
+    };
+  }
+
+  const request: HumanApprovalRequest = args.approvalRequest ?? {
+    action: "task.add.acceptance_command",
+    summary: "Approve privileged local policy change",
+    details: [`source=${args.sourceOrigin}`],
+  };
+  const approved = args.io.confirmHumanApproval
+    ? args.io.confirmHumanApproval(request)
+    : defaultConfirmHumanApproval(request, args.io);
+  if (!approved) {
+    if (args.io.confirmHumanApproval) {
+      args.io.stderr(`Human policy approval declined for ${request.action}.\n`);
+    }
+    return null;
+  }
+
+  return {
+    actorType: "human",
+    actorId: requestedId || "human:local",
+    sourceOrigin: `${args.sourceOrigin}:human_tty_approved`,
+  };
+}
+
+const SLEEP_SAB = new Int32Array(new SharedArrayBuffer(4));
+
+function sleepSyncMs(ms: number): void {
+  Atomics.wait(SLEEP_SAB, 0, 0, ms);
+}
+
+/**
+ * Truly bounded chunked stdin reader (closing Codex M1 & GLM H-2):
+ * stops immediately once `maxBytes + 1` bytes are observed without waiting for EOF
+ * or buffering unbounded payloads, and handles non-blocking pipe EAGAIN cleanly.
+ */
+export function readStdinUtf8Bounded(io: CliIo, maxBytes = 256 * 1024): string {
+  if (io.stdinText !== undefined) {
+    if (Buffer.byteLength(io.stdinText, "utf8") > maxBytes) {
+      throw new Error(`STDIN_TOO_LARGE: stdin input exceeds maximum allowed ${maxBytes} bytes`);
+    }
+    return io.stdinText;
+  }
+
+  const chunkSize = 16 * 1024;
+  const chunks: Buffer[] = [];
+  let totalBytes = 0;
+  let eagainRetries = 0;
+  const maxEagainRetries = 200; // ~1s max wait on stalled non-blocking fd 0
+
+  while (true) {
+    const remainingBudget = maxBytes + 1 - totalBytes;
+    const toRead = Math.min(chunkSize, remainingBudget);
+    const buf = Buffer.allocUnsafe(toRead);
+    let bytesRead: number;
+    try {
+      bytesRead = readSync(0, buf, 0, toRead, null);
+      eagainRetries = 0;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === "EINTR") {
+        continue;
+      }
+      if (code === "EAGAIN" || code === "EWOULDBLOCK") {
+        eagainRetries += 1;
+        if (eagainRetries > maxEagainRetries) {
+          throw new Error("STDIN_READ_TIMEOUT: timed out waiting for non-blocking stdin");
+        }
+        sleepSyncMs(5);
+        continue;
+      }
+      throw error;
+    }
+
+    if (bytesRead === 0) {
+      break;
+    }
+    totalBytes += bytesRead;
+    if (totalBytes > maxBytes) {
+      throw new Error(`STDIN_TOO_LARGE: stdin input exceeds maximum allowed ${maxBytes} bytes`);
+    }
+    chunks.push(buf.subarray(0, bytesRead));
+  }
+
+  return Buffer.concat(chunks, totalBytes).toString("utf8");
+}

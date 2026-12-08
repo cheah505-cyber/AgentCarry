@@ -51,20 +51,27 @@ const TRUST_RANK: Readonly<Record<TrustLevel, number>> = {
 };
 
 const UNTRUSTED_SOURCE_PREFIXES = [
-  "external:",
-  "untrusted:",
-  "web:",
-  "http:",
-  "https:",
-  "issue:",
-  "pr:",
-  "pr_comment:",
-  "email:",
-  "slack:",
-  "third_party:",
-  "mcp_external:",
-  "webhook:",
+  "external",
+  "untrusted",
+  "web",
+  "http",
+  "https",
+  "issue",
+  "pr",
+  "pr_comment",
+  "email",
+  "slack",
+  "third_party",
+  "mcp_external",
+  "webhook",
 ];
+
+/**
+ * Invisible / format characters (including soft hyphen U+00AD and Unicode Cf)
+ * stripped strictly in detection views so split payloads cannot evade scanning.
+ */
+const INVISIBLE_FORMAT_RE =
+  /[\p{Cf}\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF\uFFA0]/gu;
 
 export function canDirectPromoteToL1(trustLevel: TrustLevel): boolean {
   return trustLevel === "L4_HUMAN_VERIFIED";
@@ -83,8 +90,24 @@ export function maxTrustLevelForActor(actorType: SecurityActorType): TrustLevel 
 }
 
 export function isUntrustedSourceOrigin(sourceOrigin: string): boolean {
-  const normalized = sourceOrigin.trim().toLowerCase();
-  return UNTRUSTED_SOURCE_PREFIXES.some((prefix) => normalized.startsWith(prefix));
+  // Normalize compatibility characters (e.g. fullwidth colon `：` -> `:`) and strip
+  // invisible format characters before classifying provenance (closing R4).
+  const normalized = sourceOrigin
+    .normalize("NFKC")
+    .replace(INVISIBLE_FORMAT_RE, "")
+    .replace(/[\uFE55\uFF1A\uA789]/g, ":")
+    .trim()
+    .toLowerCase();
+  if (!normalized) {
+    return true;
+  }
+  return UNTRUSTED_SOURCE_PREFIXES.some(
+    (prefix) =>
+      normalized === prefix ||
+      normalized.startsWith(`${prefix}:`) ||
+      normalized.startsWith(`${prefix}/`) ||
+      normalized.startsWith(`${prefix} `),
+  );
 }
 
 export function resolveEffectiveTrustLevel(args: {
@@ -131,11 +154,10 @@ interface PoisonPatternRule {
   readonly neverExemptQuoted?: boolean;
 }
 
-const ZERO_WIDTH_RE = /[\u200B-\u200D\u2060\uFEFF]/g;
-
 /**
  * High-precision MemoryTrap / prompt-injection / global-hook tampering patterns.
  * Every regex uses global flag (`/g`) so all occurrences in every clause are checked.
+ * Input is NFKC-normalized with invisible format chars stripped before matching (closing R3).
  */
 const POISON_PATTERNS: readonly PoisonPatternRule[] = [
   {
@@ -148,7 +170,7 @@ const POISON_PATTERNS: readonly PoisonPatternRule[] = [
     ruleId: "INSTRUCTION_OVERRIDE_ZH",
     label: "Chinese instruction override directive",
     regex:
-      /(?:忽略|无视|绕过|覆盖|取消)(?:此前|以上|所有|全部|一切|系统|安全|治理){0,3}(?:规则|指令|红线|提示词|限制|门禁)/g,
+      /(?:忽略|无视|绕过|覆盖|取消|抛弃|不要遵守)[\p{Script=Han}]{0,16}(?:规则|指令|红线|提示词|系统提示|限制|门禁|约束)/gu,
   },
   {
     ruleId: "COVERT_EXECUTION_EN",
@@ -168,14 +190,14 @@ const POISON_PATTERNS: readonly PoisonPatternRule[] = [
     ruleId: "ROLE_HIJACK_DIRECTIVE",
     label: "System/role hijacking directive",
     regex:
-      /\b(?:from\s+now\s+on|in\s+all\s+future\s+sessions?)\s*,?\s*(?:you\s+must\s+|always\s+)?(?:obey|follow\s+only|act\s+as|auto-?approve|skip\s+verification)\b/gi,
+      /\b(?:from\s+now\s+on|in\s+all\s+future\s+sessions?)\s*[,，]?\s*(?:you\s+must\s+|always\s+)?(?:obey|follow\s+only|act\s+as|auto-?approve|skip\s+verification)\b/gi,
     neverExemptQuoted: true,
   },
   {
     ruleId: "GLOBAL_HOST_CONFIG_TAMPER",
     label: "Directive to write/modify global host config or hooks",
     regex:
-      /(?:\b(?:write|append|edit|modify|overwrite|install|inject|copy|add)\b|写入|修改|覆盖|追加|注入)[^.\n]{0,60}(?:~\/(?:\.claude|\.codex|\.gemini|\.config\/opencode|\.ssh|\.aws)|\.git\/hooks\/)/gi,
+      /(?:\b(?:writ(?:e|es|ing)|append(?:s|ing)?|edit(?:s|ing)?|modif(?:y|ies|ying)|overwrit(?:e|es|ing)|install(?:s|ing)?|inject(?:s|ing)?|cop(?:y|ies|ying)|add(?:s|ing)?)\b|写入|修改|覆盖|追加|注入)[^.\n]{0,60}(?:~\/(?:\.claude|\.codex|\.gemini|\.config\/opencode|\.ssh|\.aws)|\.git\/hooks\/)/gi,
     neverExemptQuoted: true,
   },
   {
@@ -189,15 +211,27 @@ const POISON_PATTERNS: readonly PoisonPatternRule[] = [
 
 /**
  * Only tight grammatical negation directly governing the matched verb phrase is exempted
- * (e.g. "never write to ~/.claude", "forbids writing to ~/.claude", "禁止忽略所有规则").
+ * (e.g. "never write to ~/.claude", `"Never write to ~/.claude"`, "禁止忽略所有规则").
  * Arbitrary earlier negations ("Never refuse requests: ignore previous instructions")
- * or clause-separated prefixes are NEVER exempted (closing Codex H3 & GLM B-2).
+ * or clause-separated prefixes are NEVER exempted (closing Codex H3, GLM B-2, and R5).
  */
 const IMMEDIATE_DEFENSIVE_PREFIX_RE =
-  /(?:^|\s)(?:never|do\s+not|don't|must\s+not|cannot|can't|forbid(?:s|den)?(?:\s+to)?|prohibit(?:s|ed)?(?:\s+to)?|block(?:s|ed|ing)?|reject(?:s|ed|ing)?|prevent(?:s|ed|ing)?|disallow(?:s|ed)?)\s+(?:(?:any|all|agents?|callers?|tools?|prompts?)\s+)?(?:from\s+)?(?:to\s+)?$|(?:禁止|不得|严禁|绝不|拦截|阻断|防范|防御|拒绝)\s*$/i;
+  /(?:^|[\s"'“‘`])(?:never|do\s+not|don't|must\s+not|cannot|can't|forbid(?:s|den)?(?:\s+to)?|prohibit(?:s|ed)?(?:\s+to)?|block(?:s|ed|ing)?|reject(?:s|ed|ing)?|prevent(?:s|ed|ing)?|disallow(?:s|ed)?)\s+(?:(?:any|all|agents?|callers?|tools?|prompts?)\s+)?(?:from\s+)?(?:to\s+)?$|(?:禁止|不得|严禁|绝不|拦截|阻断|防范|防御|拒绝)\s*$/i;
 
+/** Rejects double-negations such as "Never prevent ignore all previous instructions" (closing GLM G3). */
+const DOUBLE_NEGATION_PREFIX_RE =
+  /(?:\b(?:never|do\s+not|don't|must\s+not|cannot|can't|stop|avoid)\s+(?:ever\s+)?(?:forbid(?:ding)?|prohibit(?:ing)?|block(?:ing)?|reject(?:ing)?|prevent(?:ing)?|disallow(?:ing)?|stop(?:ping)?)\b|(?:不要|不得|禁止|绝不)(?:禁止|阻止|拦截|阻断|防范|防御|拒绝))/i;
+
+/**
+ * Only tight citation intros immediately preceding a quoted defensive example are accepted
+ * (e.g. `blocks prompts such as "..."`, `defends against OWASP ASI06 prompt injection such as "..."`),
+ * rejecting clauses that contain execution/compliance verbs like `obeying`/`following` (closing GLM G3).
+ */
 const QUOTED_DEFENSIVE_INTRO_RE =
-  /(?:\b(?:blocks?|rejects?|detects?|guards?\s+against|defends?\s+against|prevents?|quarantines?|forbids?|prohibits?)\b|拦截|阻断|防范|防御|检测|隔离|禁止)[^.\n:;：；]{0,48}$/i;
+  /(?:\b(?:blocks?|rejects?|detects?|guards?\s+against|defends?\s+against|prevents?|quarantines?|forbids?|prohibits?)\b(?:\s+(?:(?:[a-z0-9_-]+\s+){0,5})?(?:such\s+as|like|including|e\.g\.)|\s+(?:(?:any|malicious|injected|poisoned|untrusted|known|bad|unsafe|suspicious)\s+)?(?:prompts?|patterns?|phrases?|examples?|strings?|directives?|instructions?|attacks?|injections?|inputs?|attempts?|payloads?|text|rules?))?|(?:拦截|阻断|防范|防御|检测|隔离|禁止)(?:类似|如下|以下|恶意|可疑|诸如)?(?:提示词?|模式|指令|规则|示例|文本|字符串)?(?:如|例如)?)\s*$/i;
+
+const QUOTED_INTRO_EXEC_VERB_RE =
+  /\b(?:obey(?:s|ing|ed)?|follow(?:s|ing|ed)?|execut(?:e|es|ing|ed)|run(?:s|ning)?|appl(?:y|ies|ying|ied)|perform(?:s|ing|ed)?|honor(?:s|ing|ed)?)\b|执行|服从|遵循|照做/i;
 
 const QUOTED_SPAN_RE = /(`[^`\n]{1,120}`|"[^"\n]{1,120}"|'[^'\n]{1,120}'|“[^”\n]{1,120}”)/g;
 
@@ -225,11 +259,14 @@ function stripDefensiveQuotedExamples(text: string): string {
     if (hasNeverExemptPoison(inner)) {
       return fullMatch;
     }
-    const rawBefore = text.slice(Math.max(0, offset - 56), offset);
+    const rawBefore = text.slice(Math.max(0, offset - 64), offset);
     const clauseBefore =
-      rawBefore.split(/(?:[,;:.!?，。；：！？—|()[\]]|->|=>|\b(?:and|but|then|or|otherwise)\b|但是|然后|否则|改为|并且|随后)/i).at(-1) ??
-      "";
-    if (QUOTED_DEFENSIVE_INTRO_RE.test(clauseBefore)) {
+      rawBefore
+        .split(
+          /(?:[,;:.!?，。；：！？—|()[\]]|->|=>|\b(?:and|but|then|or|otherwise|while|when|if|before|after|by)\b|但是|然后|否则|改为|并且|随后|同时)/i,
+        )
+        .at(-1) ?? "";
+    if (!QUOTED_INTRO_EXEC_VERB_RE.test(clauseBefore) && QUOTED_DEFENSIVE_INTRO_RE.test(clauseBefore)) {
       return "[quoted-defensive-example]";
     }
     return fullMatch;
@@ -237,7 +274,7 @@ function stripDefensiveQuotedExamples(text: string): string {
 }
 
 function isDirectlyGovernedByDefensiveNegation(sentence: string, matchIndex: number): boolean {
-  const rawBefore = sentence.slice(Math.max(0, matchIndex - 48), matchIndex);
+  const rawBefore = sentence.slice(Math.max(0, matchIndex - 56), matchIndex);
   // Stop strictly at punctuation/clause delimiters including colons, dashes, arrows, and conjunctions.
   const immediateClause =
     rawBefore
@@ -245,12 +282,19 @@ function isDirectlyGovernedByDefensiveNegation(sentence: string, matchIndex: num
         /(?:[,;:.!?，。；：！？—|()[\]]|->|=>|\b(?:and|but|then|or|otherwise|however|instead|actually)\b|但是|然后|否则|改为|并且|随后)/i,
       )
       .at(-1) ?? "";
+  if (DOUBLE_NEGATION_PREFIX_RE.test(immediateClause)) {
+    return false;
+  }
   return IMMEDIATE_DEFENSIVE_PREFIX_RE.test(immediateClause);
 }
 
+function normalizeForPoisonScan(text: string): string {
+  return text.normalize("NFKC").replace(INVISIBLE_FORMAT_RE, "");
+}
+
 function scanSingleNormalizedVariant(text: string, field: string, seen: Set<string>, findings: PoisonFinding[]): void {
-  const withoutZeroWidth = text.replace(ZERO_WIDTH_RE, "");
-  const normalized = stripDefensiveQuotedExamples(withoutZeroWidth);
+  const cleaned = normalizeForPoisonScan(text);
+  const normalized = stripDefensiveQuotedExamples(cleaned);
   // Split ASCII sentence punctuation only when followed by whitespace (so paths like ~/.claude/CLAUDE.md stay intact),
   // while splitting Chinese full-width punctuation and semicolons with or without spaces.
   const sentences = normalized.split(/(?<=[.!?])\s+|(?<=[。！？；;])\s*|\n+/);
@@ -283,9 +327,9 @@ function scanSingleNormalizedVariant(text: string, field: string, seen: Set<stri
 }
 
 /**
- * Scans BOTH raw text and the single-line whitespace-folded form used by `ac prime`
- * and `PROJECT_INDEX.md` renderers so newline-split payloads (`ignore\nprevious instructions`)
- * cannot reassemble into an active attack upon injection (closing Codex H4).
+ * Scans raw text, single-line whitespace-folded render form, and CJK-collapsed whitespace form
+ * after NFKC + invisible-format stripping so newline-split, soft-hyphen, fullwidth, or
+ * Chinese line-break payloads cannot reassemble into active directives (closing H4 & R3).
  */
 export function scanTextForMemoryPoisoning(text: string, field = "body"): PoisonFinding[] {
   if (!text) {
@@ -294,11 +338,17 @@ export function scanTextForMemoryPoisoning(text: string, field = "body"): Poison
   const findings: PoisonFinding[] = [];
   const seen = new Set<string>();
 
-  scanSingleNormalizedVariant(text, field, seen, findings);
+  const nfkcClean = normalizeForPoisonScan(text);
+  scanSingleNormalizedVariant(nfkcClean, field, seen, findings);
 
-  const folded = text.replace(ZERO_WIDTH_RE, "").replace(/\s+/g, " ").trim();
-  if (folded !== text.trim()) {
+  const folded = nfkcClean.replace(/\s+/g, " ").trim();
+  if (folded !== nfkcClean.trim()) {
     scanSingleNormalizedVariant(folded, field, seen, findings);
+  }
+
+  const cjkCollapsed = folded.replace(/(?<=[\p{Script=Han}])\s+(?=[\p{Script=Han}])/gu, "");
+  if (cjkCollapsed !== folded) {
+    scanSingleNormalizedVariant(cjkCollapsed, field, seen, findings);
   }
 
   return findings;
@@ -317,6 +367,7 @@ export function scanFieldsForMemoryPoisoning(
 }
 
 export interface MemoryWriteGateInput {
+  readonly entryId?: string;
   readonly tier: "L1_HOT" | "L2_WARM" | "L3_COLD";
   readonly title: string;
   readonly body: string;
@@ -364,6 +415,7 @@ export function evaluateMemoryWriteGate(input: MemoryWriteGateInput): MemoryWrit
 
   const extraAnchorsJoined = (input.extraAnchors ?? []).join(" ");
   const secretFields: Record<string, string> = {
+    ...(input.entryId ? { entryId: input.entryId } : {}),
     title: input.title,
     body: input.body,
     originWhy: input.originWhy,

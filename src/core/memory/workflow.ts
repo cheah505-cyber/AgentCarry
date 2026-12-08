@@ -16,16 +16,44 @@ import {
   type MutationResult,
 } from "../db/state-store.js";
 import {
+  discoverStaticRoutePointers,
+  estimatePrimeBaseOverheadTokens,
+} from "../prime/compiler.js";
+import {
   ExportManualEditConflictError,
   exportProjectIndex,
   getProjectIndexRelativePath,
   type ExportProjectIndexResult,
 } from "../prime/export-index.js";
-import { resolveBoundScope } from "../scope/init.js";
+import { resolveBoundScope, type BoundScopeResolution } from "../scope/init.js";
 
 export interface ScopedMemoryBaseOptions {
   readonly cwd?: string;
   readonly homeDir?: string;
+  readonly boundScope?: BoundScopeResolution;
+}
+
+function resolveMemoryBoundScope(options: ScopedMemoryBaseOptions): BoundScopeResolution {
+  return (
+    options.boundScope ??
+    resolveBoundScope({
+      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+      ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+    })
+  );
+}
+
+function computeReservedPrimeBaseTokens(
+  store: AgentCarryStore,
+  bound: BoundScopeResolution,
+): number | undefined {
+  const project = store.getProject(bound.projectId);
+  const scope = store.getScope(bound.projectId, bound.scopeId);
+  if (!project || !scope) {
+    return undefined;
+  }
+  const staticRoutes = discoverStaticRoutePointers(bound.worktreePath);
+  return estimatePrimeBaseOverheadTokens({ project, scope, staticRoutes });
 }
 
 export interface AddScopedMemoryOptions extends ScopedMemoryBaseOptions {
@@ -43,6 +71,7 @@ export interface AddScopedMemoryOptions extends ScopedMemoryBaseOptions {
   readonly maxL1Slots?: number;
   readonly maxL1Tokens?: number;
   readonly maxSingleL1Tokens?: number;
+  readonly reservedPrimeBaseTokens?: number;
   readonly actor: ActorContext;
   readonly idempotencyKey?: string;
 }
@@ -67,6 +96,7 @@ export interface PromoteScopedMemoryOptions extends ScopedMemoryBaseOptions {
   readonly maxL1Slots?: number;
   readonly maxL1Tokens?: number;
   readonly maxSingleL1Tokens?: number;
+  readonly reservedPrimeBaseTokens?: number;
   readonly actor: ActorContext;
   readonly idempotencyKey?: string;
 }
@@ -95,15 +125,15 @@ export interface QuarantineScopedMemoryResult extends MutationResult<MemoryEntry
 }
 
 export function addScopedMemory(options: AddScopedMemoryOptions): MemoryMutationResult {
-  const bound = resolveBoundScope({
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  const bound = resolveMemoryBoundScope(options);
 
   const db = openNodeSqliteAdapter(bound.dbPath);
   try {
     runMigrations(db);
     const store = new AgentCarryStore(db);
+    const reservedPrimeBaseTokens =
+      options.reservedPrimeBaseTokens ??
+      (options.tier === "L1_HOT" ? computeReservedPrimeBaseTokens(store, bound) : undefined);
     return store.createMemoryEntry({
       ...(options.entryId !== undefined ? { entryId: options.entryId } : {}),
       projectId: bound.projectId,
@@ -125,6 +155,7 @@ export function addScopedMemory(options: AddScopedMemoryOptions): MemoryMutation
       ...(options.maxSingleL1Tokens !== undefined
         ? { maxSingleL1Tokens: options.maxSingleL1Tokens }
         : {}),
+      ...(reservedPrimeBaseTokens !== undefined ? { reservedPrimeBaseTokens } : {}),
       actor: options.actor,
       ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
     });
@@ -138,10 +169,7 @@ export function listScopedMemories(options: ListScopedMemoriesOptions = {}): {
   readonly scopeId: string;
   readonly entries: readonly MemoryEntryRecord[];
 } {
-  const bound = resolveBoundScope({
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  const bound = resolveMemoryBoundScope(options);
 
   const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
   try {
@@ -165,10 +193,7 @@ export function showScopedMemory(options: ShowScopedMemoryOptions): {
   readonly scopeId: string;
   readonly entry: MemoryEntryRecord;
 } {
-  const bound = resolveBoundScope({
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  const bound = resolveMemoryBoundScope(options);
 
   const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
   try {
@@ -191,10 +216,7 @@ export function showScopedMemory(options: ShowScopedMemoryOptions): {
 }
 
 export function promoteScopedMemory(options: PromoteScopedMemoryOptions): MemoryMutationResult {
-  const bound = resolveBoundScope({
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  const bound = resolveMemoryBoundScope(options);
 
   const db = openNodeSqliteAdapter(bound.dbPath);
   try {
@@ -204,6 +226,8 @@ export function promoteScopedMemory(options: PromoteScopedMemoryOptions): Memory
     if (!existing) {
       throw new EntityNotFoundError("memory", options.entryId);
     }
+    const reservedPrimeBaseTokens =
+      options.reservedPrimeBaseTokens ?? computeReservedPrimeBaseTokens(store, bound);
     return store.promoteMemoryEntry({
       projectId: bound.projectId,
       scopeId: bound.scopeId,
@@ -224,6 +248,7 @@ export function promoteScopedMemory(options: PromoteScopedMemoryOptions): Memory
       ...(options.maxSingleL1Tokens !== undefined
         ? { maxSingleL1Tokens: options.maxSingleL1Tokens }
         : {}),
+      ...(reservedPrimeBaseTokens !== undefined ? { reservedPrimeBaseTokens } : {}),
       actor: options.actor,
       ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
     });
@@ -235,10 +260,7 @@ export function promoteScopedMemory(options: PromoteScopedMemoryOptions): Memory
 export function quarantineScopedMemory(
   options: QuarantineScopedMemoryOptions,
 ): QuarantineScopedMemoryResult {
-  const bound = resolveBoundScope({
-    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  const bound = resolveMemoryBoundScope(options);
 
   let quarantineResult: MutationResult<MemoryEntryRecord>;
   const db = openNodeSqliteAdapter(bound.dbPath);
@@ -279,10 +301,7 @@ export function quarantineScopedMemory(
   }
 
   try {
-    const exported = exportProjectIndex({
-      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-      ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-    });
+    const exported = exportProjectIndex({ boundScope: bound });
     return {
       ...quarantineResult,
       reexportStatus: exported.action,
