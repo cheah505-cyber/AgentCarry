@@ -18,7 +18,7 @@ export interface MigrationRunResult {
   readonly currentVersion: number;
 }
 
-export const SCHEMA_VERSION = 4;
+export const SCHEMA_VERSION = 5;
 
 function runV2Upgrade(db: DbAdapter): void {
   const scopeCols = db.all<{ name: string }>("PRAGMA table_info(scopes)");
@@ -237,6 +237,100 @@ function runV4Upgrade(db: DbAdapter): void {
   `);
 }
 
+function runV5Upgrade(db: DbAdapter): void {
+  db.exec(`
+    DROP TRIGGER IF EXISTS trg_audit_events_no_update;
+    DROP TRIGGER IF EXISTS trg_audit_events_no_delete;
+
+    CREATE TABLE audit_events_v5 (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_id TEXT NOT NULL UNIQUE,
+      workspace_id TEXT NOT NULL DEFAULT 'local-default',
+      project_id TEXT NOT NULL,
+      scope_id TEXT,
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('project', 'scope', 'task', 'handoff', 'memory', 'capsule')),
+      entity_id TEXT NOT NULL,
+      entity_revision INTEGER NOT NULL CHECK (entity_revision >= 1),
+      event_type TEXT NOT NULL,
+      actor_type TEXT NOT NULL CHECK (actor_type IN ('human', 'agent', 'system_hook', 'cli_unverified')),
+      actor_id TEXT NOT NULL,
+      source_origin TEXT NOT NULL,
+      idempotency_key TEXT UNIQUE,
+      request_fingerprint TEXT,
+      schema_version INTEGER NOT NULL DEFAULT 5,
+      before_json TEXT,
+      after_json TEXT,
+      payload_json TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    INSERT INTO audit_events_v5 (
+      seq, event_id, workspace_id, project_id, scope_id, entity_type, entity_id,
+      entity_revision, event_type, actor_type, actor_id, source_origin,
+      idempotency_key, request_fingerprint, schema_version,
+      before_json, after_json, payload_json, content_hash, created_at
+    )
+    SELECT
+      seq, event_id, workspace_id, project_id, scope_id, entity_type, entity_id,
+      entity_revision, event_type, actor_type, actor_id, source_origin,
+      idempotency_key, request_fingerprint, schema_version,
+      before_json, after_json, payload_json, content_hash, created_at
+    FROM audit_events;
+
+    DROP TABLE audit_events;
+    ALTER TABLE audit_events_v5 RENAME TO audit_events;
+
+    CREATE INDEX IF NOT EXISTS idx_audit_events_entity
+      ON audit_events(project_id, entity_type, entity_id, seq);
+
+    CREATE TRIGGER trg_audit_events_no_update
+    BEFORE UPDATE ON audit_events
+    BEGIN
+      SELECT RAISE(ABORT, 'audit_events is append-only');
+    END;
+
+    CREATE TRIGGER trg_audit_events_no_delete
+    BEFORE DELETE ON audit_events
+    BEGIN
+      SELECT RAISE(ABORT, 'audit_events is append-only');
+    END;
+
+    CREATE TABLE IF NOT EXISTS capsules (
+      capsule_id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL DEFAULT 'local-default',
+      project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE RESTRICT,
+      scope_id TEXT NOT NULL REFERENCES scopes(scope_id) ON DELETE RESTRICT,
+      state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active', 'woken', 'superseded')),
+      reason TEXT NOT NULL DEFAULT '',
+      resume_condition TEXT NOT NULL DEFAULT '',
+      git_ref TEXT NOT NULL,
+      git_head_sha TEXT NOT NULL,
+      git_dirty_count INTEGER NOT NULL DEFAULT 0 CHECK (git_dirty_count >= 0),
+      in_progress_task_ids_json TEXT NOT NULL DEFAULT '[]',
+      ready_task_ids_json TEXT NOT NULL DEFAULT '[]',
+      suspended_task_ids_json TEXT NOT NULL DEFAULT '[]',
+      active_handoff_id TEXT,
+      l1_memory_ids_json TEXT NOT NULL DEFAULT '[]',
+      summary_text TEXT NOT NULL,
+      token_count INTEGER NOT NULL CHECK (token_count >= 0),
+      revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+      schema_version INTEGER NOT NULL DEFAULT 5,
+      content_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      woken_at TEXT
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_capsules_project_state
+      ON capsules(project_id, state);
+
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_capsules_one_active_per_project
+      ON capsules(project_id)
+      WHERE state = 'active';
+  `);
+}
+
 /**
  * Append-only versioned migrations (never mutate an already-issued migration version):
  * - v1: initial v0.1a core tables
@@ -390,6 +484,12 @@ export const CORE_MIGRATIONS: readonly Migration[] = [
     name: "v01b_memory_entries_and_audit_entity",
     requiresForeignKeysOff: true,
     up: runV4Upgrade,
+  },
+  {
+    version: 5,
+    name: "v02_capsules_and_audit_entity",
+    requiresForeignKeysOff: true,
+    up: runV5Upgrade,
   },
 ];
 

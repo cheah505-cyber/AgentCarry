@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
 import { join } from "node:path";
 
 import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
@@ -578,4 +579,205 @@ export function exportProjectIndex(
     contentSha256: rendered.bodySha256,
     bytesWritten: newBytes.length,
   };
+}
+
+export type ProjectIndexStalenessStatus =
+  | "fresh"
+  | "stale"
+  | "manual_edit_conflict"
+  | "missing"
+  | "worktree_missing"
+  | "unsafe_file";
+
+export interface ProjectIndexStalenessItem {
+  readonly scopeId: string;
+  readonly worktreePath: string;
+  readonly gitRef: string;
+  readonly targetPath: string;
+  readonly isCurrentScope: boolean;
+  readonly status: ProjectIndexStalenessStatus;
+  readonly reason?: string;
+  readonly fileSourceRevision?: string;
+  readonly expectedSourceRevision?: string;
+}
+
+export interface ProjectIndexStalenessReport {
+  readonly projectId: string;
+  readonly currentScopeId: string;
+  readonly totalScopes: number;
+  readonly staleCount: number;
+  readonly conflictCount: number;
+  readonly items: readonly ProjectIndexStalenessItem[];
+}
+
+/**
+ * Read-only cross-worktree staleness detector for `.agentcarry/PROJECT_INDEX.md` (AC-009).
+ * Inspects every registered scope of the bound project without ever modifying files on disk.
+ */
+export function inspectStaleProjectIndexExports(
+  options: {
+    readonly cwd?: string;
+    readonly homeDir?: string;
+    readonly boundScope?: BoundScopeResolution;
+  } = {},
+): ProjectIndexStalenessReport {
+  const bound =
+    options.boundScope ??
+    resolveBoundScope({
+      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+      ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+    });
+
+  const db = openNodeSqliteAdapter(bound.dbPath);
+  const store = new AgentCarryStore(db);
+  const relativePath = getProjectIndexRelativePath();
+
+  try {
+    const project = store.getProject(bound.projectId);
+    if (!project) {
+      throw new EntityNotFoundError("project", bound.projectId);
+    }
+    const scopes = store.listScopes(bound.projectId);
+    const l1Memories = store.listActiveL1Memories(bound.projectId);
+    const items: ProjectIndexStalenessItem[] = [];
+
+    for (const scope of scopes) {
+      const targetPath = join(scope.worktreePath, relativePath);
+      const isCurrentScope = scope.scopeId === bound.scopeId;
+      if (!existsSync(scope.worktreePath)) {
+        items.push({
+          scopeId: scope.scopeId,
+          worktreePath: scope.worktreePath,
+          gitRef: scope.gitRef,
+          targetPath,
+          isCurrentScope,
+          status: "worktree_missing",
+          reason: "Registered worktree path no longer exists on disk",
+        });
+        continue;
+      }
+
+      let existingRead;
+      try {
+        existingRead = readSmallRegularBytesUnderRoot(
+          scope.worktreePath,
+          relativePath,
+          MAX_PROJECT_INDEX_BYTES,
+        );
+      } catch (error) {
+        items.push({
+          scopeId: scope.scopeId,
+          worktreePath: scope.worktreePath,
+          gitRef: scope.gitRef,
+          targetPath,
+          isCurrentScope,
+          status: "unsafe_file",
+          reason: error instanceof Error ? error.message : String(error),
+        });
+        continue;
+      }
+
+      if (!existingRead) {
+        items.push({
+          scopeId: scope.scopeId,
+          worktreePath: scope.worktreePath,
+          gitRef: scope.gitRef,
+          targetPath,
+          isCurrentScope,
+          status: "missing",
+        });
+        continue;
+      }
+
+      const verified = verifyExistingGeneratedIndex(existingRead.bytes, project.projectId);
+      if (!verified.valid) {
+        items.push({
+          scopeId: scope.scopeId,
+          worktreePath: scope.worktreePath,
+          gitRef: scope.gitRef,
+          targetPath,
+          isCurrentScope,
+          status: "manual_edit_conflict",
+          reason: verified.reason ?? "MANUAL_EDIT_OR_UNMANAGED",
+        });
+        continue;
+      }
+
+      const text = existingRead.bytes.toString("utf8").replace(/\r\n/g, "\n");
+      const firstLine = text.split("\n")[0] ?? "";
+      const headerMatch = GENERATED_HEADER_RE.exec(firstLine);
+      const fileScopeId = headerMatch?.[3] ?? "";
+      const fileSourceRev = headerMatch?.[4] ?? "";
+      const fileContentSha = headerMatch?.[5] ?? "";
+
+      const tasks = store.listTasks(project.projectId, scope.scopeId);
+      const activeHandoff = store.getActiveHandoff(project.projectId, scope.scopeId) ?? null;
+      const staticRoutes = discoverStaticRoutePointers(scope.worktreePath);
+      const expected = renderProjectIndex({
+        project,
+        scope,
+        tasks,
+        activeHandoff,
+        l1Memories,
+        staticRoutes,
+      });
+
+      if (fileScopeId !== scope.scopeId) {
+        items.push({
+          scopeId: scope.scopeId,
+          worktreePath: scope.worktreePath,
+          gitRef: scope.gitRef,
+          targetPath,
+          isCurrentScope,
+          status: "stale",
+          reason: `SCOPE_MISMATCH (file=${fileScopeId}, expected=${scope.scopeId})`,
+          fileSourceRevision: fileSourceRev,
+          expectedSourceRevision: expected.sourceRevision,
+        });
+        continue;
+      }
+
+      if (fileSourceRev !== expected.sourceRevision || fileContentSha !== expected.bodySha256) {
+        items.push({
+          scopeId: scope.scopeId,
+          worktreePath: scope.worktreePath,
+          gitRef: scope.gitRef,
+          targetPath,
+          isCurrentScope,
+          status: "stale",
+          reason:
+            fileSourceRev !== expected.sourceRevision
+              ? "SOURCE_REV_STALE"
+              : "CONTENT_DRIFT",
+          fileSourceRevision: fileSourceRev,
+          expectedSourceRevision: expected.sourceRevision,
+        });
+        continue;
+      }
+
+      items.push({
+        scopeId: scope.scopeId,
+        worktreePath: scope.worktreePath,
+        gitRef: scope.gitRef,
+        targetPath,
+        isCurrentScope,
+        status: "fresh",
+        fileSourceRevision: fileSourceRev,
+        expectedSourceRevision: expected.sourceRevision,
+      });
+    }
+
+    return {
+      projectId: project.projectId,
+      currentScopeId: bound.scopeId,
+      totalScopes: items.length,
+      staleCount: items.filter((item) => item.status === "stale").length,
+      conflictCount: items.filter(
+        (item) => item.status === "manual_edit_conflict" || item.status === "unsafe_file",
+      ).length,
+      items,
+    };
+  } finally {
+    db.close();
+  }
 }

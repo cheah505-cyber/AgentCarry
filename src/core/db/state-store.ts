@@ -1,16 +1,19 @@
 import type { DbAdapter } from "../index.js";
 import { StoreCore } from "./audit-repo.js";
+import { CapsuleRepository } from "./capsule-repo.js";
 import { HandoffRepository } from "./handoff-repo.js";
 import { MemoryRepository } from "./memory-repo.js";
 import { ProjectRepository } from "./project-repo.js";
 import { TaskRepository } from "./task-repo.js";
 import type {
   AuditEventRecord,
+  CapsuleRecord,
   ClaimTaskInput,
   CompleteTaskInput,
   CreateMemoryEntryInput,
   CreateTaskInput,
   HandoffRecord,
+  HibernateProjectInput,
   ListMemoryEntriesFilter,
   MemoryEntryRecord,
   MemoryMutationResult,
@@ -25,6 +28,8 @@ import type {
   ScopeRecord,
   TaskRecord,
   UpdateTaskInput,
+  WakeProjectInput,
+  WakeProjectRecord,
 } from "./types.js";
 
 export {
@@ -44,6 +49,8 @@ export {
   DEFAULT_MAX_L1_MEMORY_SLOTS,
   DEFAULT_MAX_L1_MEMORY_TOKENS,
   DEFAULT_PRIME_BASE_OVERHEAD_TOKENS,
+  MAX_CAPSULE_SUMMARY_BYTES,
+  MAX_CAPSULE_SUMMARY_TOKENS,
   MAX_HANDOFF_BYTES,
   MAX_HANDOFF_TOKENS,
   MAX_MEMORY_BYTES,
@@ -51,12 +58,15 @@ export {
   type ActorContext,
   type ActorType,
   type AuditEventRecord,
+  type CapsuleRecord,
+  type CapsuleState,
   type ClaimTaskInput,
   type CompleteTaskInput,
   type CreateMemoryEntryInput,
   type CreateTaskInput,
   type HandoffRecord,
   type HandoffState,
+  type HibernateProjectInput,
   type ListMemoryEntriesFilter,
   type MemoryCategory,
   type MemoryEntryRecord,
@@ -77,6 +87,8 @@ export {
   type TaskRecord,
   type TaskStatus,
   type UpdateTaskInput,
+  type WakeProjectInput,
+  type WakeProjectRecord,
 } from "./types.js";
 
 /**
@@ -90,6 +102,7 @@ export class AgentCarryStore {
   readonly #tasks: TaskRepository;
   readonly #handoffs: HandoffRepository;
   readonly #memories: MemoryRepository;
+  readonly #capsules: CapsuleRepository;
 
   constructor(db: DbAdapter) {
     this.#core = new StoreCore(db);
@@ -97,6 +110,7 @@ export class AgentCarryStore {
     this.#tasks = new TaskRepository(this.#core);
     this.#handoffs = new HandoffRepository(this.#core);
     this.#memories = new MemoryRepository(this.#core);
+    this.#capsules = new CapsuleRepository(this.#core);
   }
 
   registerProject(input: RegisterProjectInput): MutationResult<ProjectRecord> {
@@ -177,6 +191,26 @@ export class AgentCarryStore {
 
   listActiveL1Memories(projectId: string): MemoryEntryRecord[] {
     return this.#memories.listActiveL1Memories(projectId);
+  }
+
+  hibernateProject(input: HibernateProjectInput): MutationResult<CapsuleRecord> {
+    return this.#capsules.hibernateProject(input);
+  }
+
+  wakeProject(input: WakeProjectInput): MutationResult<WakeProjectRecord> {
+    return this.#capsules.wakeProject(input);
+  }
+
+  getActiveCapsule(projectId: string): CapsuleRecord | undefined {
+    return this.#capsules.getActiveCapsule(projectId);
+  }
+
+  getLatestCapsule(projectId: string): CapsuleRecord | undefined {
+    return this.#capsules.getLatestCapsule(projectId);
+  }
+
+  listCapsules(projectId: string): CapsuleRecord[] {
+    return this.#capsules.listCapsules(projectId);
   }
 
   listScopeAuditEvents(projectId: string, scopeId: string, entityId?: string): AuditEventRecord[] {

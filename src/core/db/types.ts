@@ -9,9 +9,12 @@ export type HandoffState = "active" | "consumed" | "archived";
 export type MemoryTier = "L1_HOT" | "L2_WARM" | "L3_COLD";
 export type MemoryCategory = "overview" | "convention" | "friction" | "module_map" | "decision";
 export type MemoryState = "active" | "proposed" | "quarantined" | "superseded" | "archived";
+export type CapsuleState = "active" | "woken" | "superseded";
 
 export const MAX_HANDOFF_TOKENS = 500;
 export const MAX_HANDOFF_BYTES = 16 * 1024;
+export const MAX_CAPSULE_SUMMARY_TOKENS = 500;
+export const MAX_CAPSULE_SUMMARY_BYTES = 16 * 1024;
 export const DEFAULT_MAX_L1_MEMORY_SLOTS = 12;
 export const DEFAULT_MAX_L1_MEMORY_TOKENS = 800;
 export const MAX_SINGLE_L1_MEMORY_TOKENS = 200;
@@ -132,7 +135,7 @@ export interface AuditEventRecord {
   readonly workspaceId: string;
   readonly projectId: string;
   readonly scopeId: string | null;
-  readonly entityType: "project" | "scope" | "task" | "handoff" | "memory";
+  readonly entityType: "project" | "scope" | "task" | "handoff" | "memory" | "capsule";
   readonly entityId: string;
   readonly entityRevision: number;
   readonly eventType: string;
@@ -328,4 +331,66 @@ export interface ListMemoryEntriesFilter {
   readonly tier?: MemoryTier;
   readonly state?: MemoryState;
   readonly category?: MemoryCategory;
+}
+
+export interface CapsuleRecord {
+  readonly capsuleId: string;
+  readonly workspaceId: string;
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly state: CapsuleState;
+  readonly reason: string;
+  readonly resumeCondition: string;
+  readonly gitRef: string;
+  readonly gitHeadSha: string;
+  readonly gitDirtyCount: number;
+  readonly inProgressTaskIds: readonly string[];
+  readonly readyTaskIds: readonly string[];
+  readonly suspendedTaskIds: readonly string[];
+  readonly activeHandoffId: string | null;
+  readonly l1MemoryIds: readonly string[];
+  readonly summaryText: string;
+  readonly tokenCount: number;
+  readonly revision: number;
+  readonly schemaVersion: number;
+  readonly contentHash: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+  readonly wokenAt: string | null;
+}
+
+export interface HibernateProjectInput {
+  readonly capsuleId?: string;
+  readonly workspaceId?: string;
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly reason?: string;
+  readonly resumeCondition?: string;
+  readonly gitRef: string;
+  readonly gitHeadSha: string;
+  readonly gitDirtyCount: number;
+  readonly inProgressTaskIds?: readonly string[];
+  readonly readyTaskIds?: readonly string[];
+  readonly suspendedTaskIds?: readonly string[];
+  readonly activeHandoffId?: string | null;
+  readonly l1MemoryIds?: readonly string[];
+  readonly summaryText: string;
+  readonly expectedProjectRevision?: number;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface WakeProjectInput {
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly note?: string;
+  readonly expectedProjectRevision?: number;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface WakeProjectRecord {
+  readonly project: ProjectRecord;
+  readonly capsule: CapsuleRecord | null;
+  readonly alreadyActive: boolean;
 }

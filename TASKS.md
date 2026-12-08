@@ -57,7 +57,9 @@
 
 ## Phase 2 & Phase 3 里程碑锚点（细化拆解待 Phase 1 结案后展开）
 
-- [ ] **`AC-009`** [Phase 2] 实现项目级 `ac hibernate / ac wake` 冷启动休眠胶囊与多项目零串味验证。
+- [x] **`AC-009`** | status: `done` | priority: `P0` | depends_on: `AC-005, AC-006, AC-007`
+  - **目标**：实现项目级 `ac hibernate / ac wake` 冷启动休眠胶囊、跨 worktree 陈旧 `PROJECT_INDEX.md` 导出检测与多项目零串味验证。
+  - **DoD**：休眠/唤醒原子流转并留只追加审计记录；重复休眠旧胶囊标记 `superseded` 不静默覆盖；写前密钥零明文落盘；跨 worktree 陈旧导出可检出且绝不静默覆写；双项目切换零串味。（已验证：50/50 全绿，含 `Migration v5` `capsules` 表升级、休眠→取代→唤醒→幂等重放、Git HEAD/脏树漂移报告、双 worktree `SOURCE_REV_STALE` 检出与 `proj-alpha`/`proj-beta` CLI 零串味回归）
 - [ ] **`AC-010`** [Phase 2] 实现轻量本地 Web 控制台（`ac ui`：多项目总控、Proposal 一键审批、健康度、安全审计回滚）。
 - [ ] **`AC-011`** [Phase 2] 实现 `ac doctor`（吸收原 ShiftGate `SG-DOC-01..06` 跨宿主污染/膨胀/混合运行时/死链体检，遵循 84 仓调研“服从仓库自身声明”降噪原则；同时吸收 `~/Projects/_control` 工作区级 3 项护栏：跨项目脏树对照、L0 全局配置专名串味扫描与远端 `0/0` 同步门禁，为未来平滑接管多项目工作区零退化铺路）、`ac distill`（借鉴 Auto Dream / Gemini Auto Memory 不可变输入 → 候选收件箱 → 人工审核晋升）与 `ac import`（从 `CLAUDE.md`/`AGENTS.md` 一键迁移）。
 - [ ] **`AC-012`** [Phase 2] 补齐 Cursor / Antigravity / Gemini CLI 适配，跑通 `evals/` 公开防漂移与 Token 节省基准测试。

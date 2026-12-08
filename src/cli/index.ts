@@ -10,6 +10,10 @@ import {
   runMcpCliAsync,
 } from "./commands/adapter-commands.js";
 import {
+  handleHibernateCommand,
+  handleWakeCommand,
+} from "./commands/capsule-commands.js";
+import {
   handleExportIndexCommand,
   handleInitCommand,
   handlePrimeCommand,
@@ -35,6 +39,8 @@ Commands:
   init             Initialize .agentcarry/project.toml and bind current Git worktree/ref scope
   prime            Compile cache-friendly L1 static prefix + dynamic scope tail
   export-index     One-way read-only export of .agentcarry/PROJECT_INDEX.md from SQLite state
+  hibernate        Hibernate bound project into a <=500-token cold-start capsule
+  wake             Wake hibernated project, report drift/stale exports, and emit fresh prime context
   handoff          Save or inspect scoped <=500-token handoff (save | show)
   memory           Manage L1/L2 memory entries with write-gate, zero-sum replacement, and quarantine (add | list | show | promote | quarantine)
   task             Manage scoped tasks and version-bound verification (add | list | show | claim | suspend | resume | verify | done)
@@ -68,6 +74,14 @@ export function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): number 
 
   if (first === "export-index") {
     return handleExportIndexCommand(rest, io);
+  }
+
+  if (first === "hibernate") {
+    return handleHibernateCommand(rest, io);
+  }
+
+  if (first === "wake") {
+    return handleWakeCommand(rest, io);
   }
 
   if (first === "handoff") {
