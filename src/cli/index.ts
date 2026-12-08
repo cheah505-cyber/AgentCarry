@@ -18,6 +18,11 @@ import {
   handleInitCommand,
   handlePrimeCommand,
 } from "./commands/core-commands.js";
+import {
+  handleDistillCommand,
+  handleDoctorCommand,
+  handleImportCommand,
+} from "./commands/governance-commands.js";
 import { handleMemoryCommand } from "./commands/memory-command.js";
 import { handleHandoffCommand, handleTaskCommand, handleTaskVerifySubcommand } from "./commands/workflow-commands.js";
 import { CLI_VERSION, DEFAULT_IO, type CliIo, type HumanApprovalRequest } from "./shared.js";
@@ -41,6 +46,9 @@ Commands:
   export-index     One-way read-only export of .agentcarry/PROJECT_INDEX.md from SQLite state
   hibernate        Hibernate bound project into a <=500-token cold-start capsule
   wake             Wake hibernated project, report drift/stale exports, and emit fresh prime context
+  doctor           Run read-only repo hygiene (SG-DOC-01..06) and workspace guardrails (WS-01..03)
+  distill          Distill verified task/capsule history into proposed L1 candidates (never auto-promotes)
+  import           Safely import rules from CLAUDE.md / AGENTS.md into proposed L1 candidates
   handoff          Save or inspect scoped <=500-token handoff (save | show)
   memory           Manage L1/L2 memory entries with write-gate, zero-sum replacement, and quarantine (add | list | show | promote | quarantine)
   task             Manage scoped tasks and version-bound verification (add | list | show | claim | suspend | resume | verify | done)
@@ -82,6 +90,18 @@ export function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): number 
 
   if (first === "wake") {
     return handleWakeCommand(rest, io);
+  }
+
+  if (first === "doctor") {
+    return handleDoctorCommand(rest, io);
+  }
+
+  if (first === "distill") {
+    return handleDistillCommand(rest, io);
+  }
+
+  if (first === "import") {
+    return handleImportCommand(rest, io);
   }
 
   if (first === "handoff") {

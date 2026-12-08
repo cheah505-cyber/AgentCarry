@@ -1,0 +1,512 @@
+import { execFileSync } from "node:child_process";
+import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+
+import { scanTextForSecrets } from "../../security/index.js";
+import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
+import { AgentCarryStore, estimateBilingualTokens } from "../db/state-store.js";
+import { inspectStaleProjectIndexExports } from "../prime/export-index.js";
+import { buildSanitizedGitEnv, resolveGitContext } from "../scope/git-scope.js";
+import { resolveBoundScope } from "../scope/init.js";
+import { isPathInsideRoot, readSmallRegularBytesUnderRoot } from "../scope/path-safety.js";
+
+const MAX_DOCTOR_READ_BYTES = 512 * 1024;
+const GIT_DOCTOR_TIMEOUT_MS = 5000;
+const MD_LINK_RE = /\[[^\]]+\]\(([^)\s]+)\)/g;
+const LOCKFILES: readonly { readonly file: string; readonly manager: string }[] = [
+  { file: "package-lock.json", manager: "npm" },
+  { file: "pnpm-lock.yaml", manager: "pnpm" },
+  { file: "yarn.lock", manager: "yarn" },
+  { file: "bun.lockb", manager: "bun" },
+  { file: "bun.lock", manager: "bun" },
+];
+
+export type DoctorSeverity = "error" | "warn" | "info";
+
+export interface DoctorFinding {
+  readonly ruleId: string;
+  readonly severity: DoctorSeverity;
+  readonly title: string;
+  readonly detail: string;
+  readonly path?: string;
+  readonly remediation?: string;
+}
+
+export interface WorkspaceRepoStatus {
+  readonly name: string;
+  readonly path: string;
+  readonly branch: string;
+  readonly dirtyCount: number;
+  readonly ahead: number | null;
+  readonly behind: number | null;
+  readonly hasUpstream: boolean;
+}
+
+export interface DoctorReport {
+  readonly cwd: string;
+  readonly repoRoot: string | null;
+  readonly initialized: boolean;
+  readonly projectId: string | null;
+  readonly workspaceDir: string | null;
+  readonly workspaceRepos: readonly WorkspaceRepoStatus[];
+  readonly findings: readonly DoctorFinding[];
+  readonly errorCount: number;
+  readonly warnCount: number;
+  readonly infoCount: number;
+  readonly ok: boolean;
+}
+
+export interface RunDoctorOptions {
+  readonly cwd?: string;
+  readonly homeDir?: string;
+  readonly workspaceDir?: string;
+  /** Optional override for L0 global host config files scanned by DOC-01 / WS-03. */
+  readonly globalConfigPaths?: readonly string[];
+  /** Set true to skip scanning default ~/.claude, ~/.codex, ~/.gemini files. */
+  readonly skipDefaultGlobalConfigs?: boolean;
+}
+
+function readSmallExternalFileSafe(filePath: string): string | null {
+  try {
+    const stat = lstatSync(filePath);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_DOCTOR_READ_BYTES) {
+      return null;
+    }
+    return readFileSync(filePath, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+function readRepoFileSafe(repoRoot: string, relPath: string): string | null {
+  try {
+    const res = readSmallRegularBytesUnderRoot(repoRoot, relPath, MAX_DOCTOR_READ_BYTES);
+    return res ? res.bytes.toString("utf8") : null;
+  } catch {
+    return null;
+  }
+}
+
+function runReadOnlyGit(cwd: string, args: readonly string[]): string | null {
+  try {
+    return execFileSync("git", ["-c", "core.fsmonitor=false", ...args], {
+      cwd,
+      encoding: "utf8",
+      env: buildSanitizedGitEnv(),
+      timeout: GIT_DOCTOR_TIMEOUT_MS,
+      stdio: ["ignore", "pipe", "pipe"],
+    }).trim();
+  } catch {
+    return null;
+  }
+}
+
+function probeWorkspaceRepos(workspaceDir: string): WorkspaceRepoStatus[] {
+  const absWorkspace = resolve(workspaceDir);
+  if (!existsSync(absWorkspace)) {
+    return [];
+  }
+  const entries = readdirSync(absWorkspace, { withFileTypes: true }).sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  );
+  const repos: WorkspaceRepoStatus[] = [];
+
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.name.startsWith(".")) {
+      continue;
+    }
+    const candidate = join(absWorkspace, entry.name);
+    if (!existsSync(join(candidate, ".git"))) {
+      continue;
+    }
+    const branch =
+      runReadOnlyGit(candidate, ["rev-parse", "--abbrev-ref", "HEAD"]) ?? "DETACHED";
+    const statusRaw = runReadOnlyGit(candidate, ["status", "--porcelain=v1"]) ?? "";
+    const dirtyCount = statusRaw ? statusRaw.split(/\r?\n/).filter((l) => l.length > 0).length : 0;
+    const revCounts = runReadOnlyGit(candidate, [
+      "rev-list",
+      "--left-right",
+      "--count",
+      "HEAD...@{u}",
+    ]);
+    let ahead: number | null = null;
+    let behind: number | null = null;
+    let hasUpstream = false;
+    if (revCounts) {
+      const parts = revCounts.split(/\s+/);
+      if (parts.length === 2) {
+        ahead = Number.parseInt(parts[0]!, 10);
+        behind = Number.parseInt(parts[1]!, 10);
+        hasUpstream = Number.isFinite(ahead) && Number.isFinite(behind);
+      }
+    }
+    repos.push({
+      name: entry.name,
+      path: candidate,
+      branch,
+      dirtyCount,
+      ahead,
+      behind,
+      hasUpstream,
+    });
+  }
+  return repos;
+}
+
+function getDefaultGlobalConfigPaths(): string[] {
+  const home = homedir();
+  return [
+    join(home, ".claude", "CLAUDE.md"),
+    join(home, ".codex", "AGENTS.md"),
+    join(home, ".gemini", "GEMINI.md"),
+  ];
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * Read-only hygiene & governance doctor (AC-011):
+ * - Single-repo rules DOC-01..DOC-06 (absorbing ShiftGate SG-DOC-01..06 with repo-declared runtime deference)
+ * - Workspace guardrails WS-01..WS-03 (absorbing _control cross-repo dirty check, remote 0/0 sync gate, L0 bleed scan)
+ */
+export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
+  const cwd = resolve(options.cwd ?? process.cwd());
+  const findings: DoctorFinding[] = [];
+  let repoRoot: string | null = null;
+  let initialized = false;
+  let projectId: string | null = null;
+  let projectSlug: string | null = null;
+
+  try {
+    const gitCtx = resolveGitContext(cwd);
+    repoRoot = gitCtx.worktreePath;
+  } catch {
+    repoRoot = null;
+  }
+
+  // Workspace-level guardrails (WS-01 dirty tree, WS-02 remote 0/0 sync, WS-03 sibling name collection)
+  const workspaceDir = options.workspaceDir ? resolve(options.workspaceDir) : null;
+  const workspaceRepos = workspaceDir ? probeWorkspaceRepos(workspaceDir) : [];
+  if (workspaceDir) {
+    for (const repo of workspaceRepos) {
+      if (repo.dirtyCount > 0) {
+        findings.push({
+          ruleId: "WS-01",
+          severity: "warn",
+          title: `Workspace repo "${repo.name}" has uncommitted changes`,
+          detail: `${repo.dirtyCount} dirty path(s) on branch "${repo.branch}".`,
+          path: repo.path,
+          remediation: `Inspect "git -C ${repo.path} status -sb" before switching projects.`,
+        });
+      }
+      if (!repo.hasUpstream) {
+        findings.push({
+          ruleId: "WS-02",
+          severity: "info",
+          title: `Workspace repo "${repo.name}" has no upstream tracking branch`,
+          detail: `Branch "${repo.branch}" is not tracking a remote branch.`,
+          path: repo.path,
+        });
+      } else if ((repo.ahead ?? 0) !== 0 || (repo.behind ?? 0) !== 0) {
+        findings.push({
+          ruleId: "WS-02",
+          severity: "warn",
+          title: `Workspace repo "${repo.name}" is not 0/0 synced with remote`,
+          detail: `Branch "${repo.branch}" is ahead=${repo.ahead}, behind=${repo.behind}.`,
+          path: repo.path,
+          remediation: "Review unpushed/unpulled commits to maintain 0/0 remote sync.",
+        });
+      }
+    }
+  }
+
+  // DOC-05: AgentCarry state & cross-worktree export staleness
+  if (repoRoot) {
+    try {
+      const bound = resolveBoundScope({
+        cwd: repoRoot,
+        ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+      });
+      initialized = true;
+      projectId = bound.projectId;
+
+      const staleness = inspectStaleProjectIndexExports({ boundScope: bound });
+      if (staleness.staleCount > 0) {
+        findings.push({
+          ruleId: "DOC-05",
+          severity: "warn",
+          title: `Stale PROJECT_INDEX.md export(s) detected (${staleness.staleCount}/${staleness.totalScopes})`,
+          detail: staleness.items
+            .filter((i) => i.status === "stale")
+            .map((i) => `${i.worktreePath} (${i.reason ?? "stale"})`)
+            .join("; "),
+          remediation: 'Run "ac export-index" inside affected worktrees.',
+        });
+      }
+      if (staleness.conflictCount > 0) {
+        findings.push({
+          ruleId: "DOC-05",
+          severity: "error",
+          title: `Manual-edit or unsafe PROJECT_INDEX.md conflict(s) (${staleness.conflictCount})`,
+          detail: staleness.items
+            .filter((i) => i.status === "manual_edit_conflict" || i.status === "unsafe_file")
+            .map((i) => `${i.targetPath} (${i.reason ?? i.status})`)
+            .join("; "),
+          remediation: "Inspect manual edits or unsafe file targets; never rely on reverse sync.",
+        });
+      }
+
+      const db = openNodeSqliteAdapter(bound.dbPath);
+      const store = new AgentCarryStore(db);
+      try {
+        const project = store.getProject(bound.projectId);
+        projectSlug = project?.slug ?? null;
+        if (project?.state === "HIBERNATED") {
+          findings.push({
+            ruleId: "DOC-05",
+            severity: "info",
+            title: `Project "${project.slug}" is currently HIBERNATED`,
+            detail: 'Run "ac wake" before starting active implementation work.',
+          });
+        }
+        const quarantined = store.listMemoryEntries(bound.projectId, { state: "quarantined" });
+        if (quarantined.length > 0) {
+          findings.push({
+            ruleId: "DOC-05",
+            severity: "warn",
+            title: `${quarantined.length} quarantined memory entry(ies) require human review`,
+            detail: quarantined.map((e) => `${e.entryId} (${e.title})`).join("; "),
+            remediation: 'Inspect with "ac memory list --state quarantined".',
+          });
+        }
+      } finally {
+        db.close();
+      }
+    } catch {
+      findings.push({
+        ruleId: "DOC-05",
+        severity: "info",
+        title: "Repository is not initialized with AgentCarry",
+        detail: `No bound .agentcarry/project.toml found under "${repoRoot}".`,
+        remediation: 'Run "ac init" to initialize project identity and scope isolation.',
+      });
+    }
+  }
+
+  // DOC-01 / WS-03: L0 global config project-name / path bleed scan
+  const globalConfigs =
+    options.globalConfigPaths ??
+    (options.skipDefaultGlobalConfigs ? [] : getDefaultGlobalConfigPaths());
+  const bleedTerms = new Set<string>();
+  if (projectSlug && projectSlug.length >= 4) {
+    bleedTerms.add(projectSlug);
+  }
+  if (repoRoot) {
+    const baseName = repoRoot.split(/[/\\]/).filter(Boolean).pop();
+    if (baseName && baseName.length >= 4) {
+      bleedTerms.add(baseName);
+    }
+  }
+  for (const repo of workspaceRepos) {
+    if (repo.name.length >= 4) {
+      bleedTerms.add(repo.name);
+    }
+  }
+
+  for (const cfgPath of globalConfigs) {
+    const content = readSmallExternalFileSafe(cfgPath);
+    if (!content) {
+      continue;
+    }
+    const matchedTerms: string[] = [];
+    for (const term of bleedTerms) {
+      const re = new RegExp(`(?<![A-Za-z0-9_-])${escapeRegExp(term)}(?![A-Za-z0-9_-])`, "i");
+      if (re.test(content)) {
+        matchedTerms.push(term);
+      }
+    }
+    if (matchedTerms.length > 0) {
+      findings.push({
+        ruleId: workspaceDir ? "WS-03" : "DOC-01",
+        severity: "warn",
+        title: "L0 global host config contains project-specific name(s)",
+        detail: `Found project/repo term(s) [${matchedTerms.join(", ")}] in global config "${cfgPath}".`,
+        path: cfgPath,
+        remediation: "Keep L0 global configs strictly project-neutral; move project rules into repo AGENTS.md or AgentCarry L1.",
+      });
+    }
+  }
+
+  if (repoRoot) {
+    // DOC-02: Dual instruction entrypoints & parent directory upward bleed
+    const agentsMd = readRepoFileSafe(repoRoot, "AGENTS.md");
+    const claudeMd = readRepoFileSafe(repoRoot, "CLAUDE.md");
+    if (agentsMd && claudeMd) {
+      const claudeBridgesAgents = /AGENTS\.md|ac\s+prime/i.test(claudeMd);
+      if (!claudeBridgesAgents) {
+        findings.push({
+          ruleId: "DOC-02",
+          severity: "warn",
+          title: "Dual instruction entrypoints (AGENTS.md + CLAUDE.md) without bridge pointer",
+          detail: "CLAUDE.md does not reference AGENTS.md or ac prime, risking cross-host rule drift.",
+          path: join(repoRoot, "CLAUDE.md"),
+          remediation: 'Point CLAUDE.md to AGENTS.md or insert "ac adapter agents-bridge".',
+        });
+      }
+    }
+    const parentDir = dirname(repoRoot);
+    if (parentDir && parentDir !== repoRoot) {
+      for (const parentInstruction of ["AGENTS.md", "CLAUDE.md"]) {
+        const parentFile = join(parentDir, parentInstruction);
+        if (existsSync(parentFile)) {
+          findings.push({
+            ruleId: "DOC-02",
+            severity: "warn",
+            title: `Parent directory contains ${parentInstruction} that may bleed upward into this repo`,
+            detail: `Detected "${parentFile}" above repo root "${repoRoot}".`,
+            path: parentFile,
+            remediation: "Avoid placing project-specific instruction files in shared workspace parent directories.",
+          });
+        }
+      }
+    }
+
+    // DOC-03: Mixed runtime / lockfile conflict (honors repo-declared packageManager)
+    const pkgRaw = readRepoFileSafe(repoRoot, "package.json");
+    let declaredPm: string | null = null;
+    if (pkgRaw) {
+      try {
+        const pkg = JSON.parse(pkgRaw) as { packageManager?: unknown };
+        if (typeof pkg.packageManager === "string" && pkg.packageManager.trim().length > 0) {
+          declaredPm = pkg.packageManager.trim().split("@")[0] ?? null;
+        }
+      } catch {
+        findings.push({
+          ruleId: "DOC-03",
+          severity: "error",
+          title: "Invalid JSON in package.json",
+          detail: `Could not parse "${join(repoRoot, "package.json")}".`,
+          path: join(repoRoot, "package.json"),
+        });
+      }
+    }
+    const presentLocks = LOCKFILES.filter((lf) => existsSync(join(repoRoot!, lf.file)));
+    const distinctManagers = [...new Set(presentLocks.map((lf) => lf.manager))];
+    if (distinctManagers.length > 1) {
+      findings.push({
+        ruleId: "DOC-03",
+        severity: declaredPm ? "info" : "warn",
+        title: `Multiple package lockfiles detected (${presentLocks.map((l) => l.file).join(", ")})`,
+        detail: declaredPm
+          ? `Repository declares packageManager="${declaredPm}", but extra lockfiles remain.`
+          : "No packageManager field declared in package.json; agents may pick conflicting package managers.",
+        path: repoRoot,
+        remediation: "Keep a single canonical lockfile or declare packageManager in package.json.",
+      });
+    }
+
+    // DOC-04 & DOC-06: Dead relative links, doc bloat, and static secret scan across core docs
+    const coreDocs = ["AGENTS.md", "CLAUDE.md", "HANDOFF.md", "项目摘要.md", "TASKS.md"];
+    for (const relDoc of coreDocs) {
+      const text = readRepoFileSafe(repoRoot, relDoc);
+      if (!text) {
+        continue;
+      }
+      const absDoc = join(repoRoot, relDoc);
+
+      // DOC-06a: Static secret scan
+      const secrets = scanTextForSecrets(text);
+      if (secrets.length > 0) {
+        findings.push({
+          ruleId: "DOC-06",
+          severity: "error",
+          title: `High-confidence secret detected in ${relDoc}`,
+          detail: `Matched rule(s): ${[...new Set(secrets.map((s) => s.ruleId))].join(", ")}.`,
+          path: absDoc,
+          remediation: "Remove plaintext secrets immediately and rotate affected credentials.",
+        });
+      }
+
+      // DOC-06b: Doc bloat limits
+      const lineCount = text.split(/\r?\n/).length;
+      const tokens = estimateBilingualTokens(text);
+      if (relDoc === "项目摘要.md" && lineCount > 120) {
+        findings.push({
+          ruleId: "DOC-06",
+          severity: "warn",
+          title: `项目摘要.md exceeds 120-line L1 ceiling (${lineCount} lines)`,
+          detail: `Estimated ${tokens} tokens; roll older milestones into docs/reviews/.`,
+          path: absDoc,
+        });
+      } else if ((relDoc === "AGENTS.md" || relDoc === "CLAUDE.md") && (lineCount > 300 || tokens > 3000)) {
+        findings.push({
+          ruleId: "DOC-06",
+          severity: "warn",
+          title: `${relDoc} instruction file is bloated (${lineCount} lines, ~${tokens} tokens)`,
+          detail: "Large always-loaded instruction files degrade prompt adherence and increase cost.",
+          path: absDoc,
+          remediation: "Keep root instructions concise and move details into linked docs or AgentCarry L1/L2.",
+        });
+      }
+
+      // DOC-04: Dead relative Markdown links
+      MD_LINK_RE.lastIndex = 0;
+      let match: RegExpExecArray | null;
+      while ((match = MD_LINK_RE.exec(text)) !== null) {
+        const rawTarget = match[1]?.trim() ?? "";
+        if (
+          !rawTarget ||
+          /^(https?:|mailto:|file:|#)/i.test(rawTarget) ||
+          rawTarget.startsWith("conversation://")
+        ) {
+          continue;
+        }
+        const cleanedTarget = rawTarget.split("#")[0]?.split("?")[0] ?? "";
+        if (!cleanedTarget) {
+          continue;
+        }
+        const resolvedTarget = resolve(dirname(absDoc), cleanedTarget);
+        if (!isPathInsideRoot(resolvedTarget, repoRoot)) {
+          findings.push({
+            ruleId: "DOC-04",
+            severity: "warn",
+            title: `Out-of-repo relative link in ${relDoc}`,
+            detail: `Link "${rawTarget}" resolves outside repository root.`,
+            path: absDoc,
+          });
+          continue;
+        }
+        if (!existsSync(resolvedTarget)) {
+          findings.push({
+            ruleId: "DOC-04",
+            severity: "warn",
+            title: `Dead relative link in ${relDoc}`,
+            detail: `Target "${rawTarget}" does not exist on disk.`,
+            path: absDoc,
+          });
+        }
+      }
+    }
+  }
+
+  const errorCount = findings.filter((f) => f.severity === "error").length;
+  const warnCount = findings.filter((f) => f.severity === "warn").length;
+  const infoCount = findings.filter((f) => f.severity === "info").length;
+
+  return {
+    cwd,
+    repoRoot,
+    initialized,
+    projectId,
+    workspaceDir,
+    workspaceRepos,
+    findings,
+    errorCount,
+    warnCount,
+    infoCount,
+    ok: errorCount === 0,
+  };
+}

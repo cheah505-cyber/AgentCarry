@@ -214,6 +214,24 @@ export {
   type WakeScopedProjectResult,
 } from "./capsule/workflow.js";
 export {
+  runDoctor,
+  type DoctorFinding,
+  type DoctorReport,
+  type DoctorSeverity,
+  type RunDoctorOptions,
+  type WorkspaceRepoStatus,
+} from "./doctor/doctor.js";
+export {
+  distillScopedMemory,
+  importRulesToMemory,
+  type CandidateMemoryProposal,
+  type DistillMemoryOptions,
+  type DistillMemoryResult,
+  type ImportRulesOptions,
+  type ImportRulesResult,
+  type RejectedProposalItem,
+} from "./memory/distill-import.js";
+export {
   MAX_ACCEPTANCE_COMMAND_LENGTH,
   MAX_FUTURE_CLOCK_SKEW_MS,
   VerificationGateError,
