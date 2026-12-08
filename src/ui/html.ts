@@ -1,0 +1,250 @@
+/**
+ * Self-contained zero-dependency local dashboard HTML for `ac ui` (AC-010).
+ * Escapes all dynamic text via DOM textContent (never innerHTML for untrusted data).
+ */
+export function renderLocalUiHtml(sessionToken: string): string {
+  const safeToken = JSON.stringify(sessionToken);
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>AgentCarry Local Console</title>
+  <style>
+    :root {
+      --bg: #0d1117; --panel: #161b22; --border: #30363d; --text: #e6edf3;
+      --muted: #8b949e; --accent: #58a6ff; --ok: #3fb950; --warn: #d29922; --err: #f85149;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
+    header { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; border-bottom: 1px solid var(--border); background: var(--panel); }
+    header h1 { margin: 0; font-size: 16px; letter-spacing: 0.3px; }
+    header .badge { font-size: 12px; color: var(--ok); border: 1px solid var(--ok); padding: 2px 8px; border-radius: 999px; }
+    main { display: grid; grid-template-columns: 300px 1fr; min-height: calc(100vh - 53px); }
+    aside { border-right: 1px solid var(--border); padding: 16px; overflow-y: auto; }
+    section { padding: 20px; overflow-y: auto; }
+    h2 { margin: 0 0 12px; font-size: 14px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.5px; }
+    .card { background: var(--panel); border: 1px solid var(--border); border-radius: 8px; padding: 12px 14px; margin-bottom: 12px; }
+    .proj-item { cursor: pointer; transition: border-color 0.15s; }
+    .proj-item:hover, .proj-item.active { border-color: var(--accent); }
+    .row { display: flex; justify-content: space-between; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .pill { font-size: 11px; padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--muted); }
+    .pill.ok { color: var(--ok); border-color: var(--ok); }
+    .pill.warn { color: var(--warn); border-color: var(--warn); }
+    .pill.err { color: var(--err); border-color: var(--err); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; color: var(--muted); }
+    button { background: #21262d; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; cursor: pointer; font-size: 12px; }
+    button:hover { border-color: var(--accent); }
+    button.approve { border-color: var(--ok); color: var(--ok); }
+    button.danger { border-color: var(--err); color: var(--err); }
+    pre { white-space: pre-wrap; word-break: break-word; background: #090c10; border: 1px solid var(--border); padding: 10px; border-radius: 6px; font-size: 12px; margin: 8px 0; }
+    .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; } .grid2 { grid-template-columns: 1fr; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>AgentCarry（智续）Local Governance Console</h1>
+    <div class="row">
+      <span class="badge">127.0.0.1 Loopback Only</span>
+      <button id="refreshBtn">Refresh</button>
+    </div>
+  </header>
+  <main>
+    <aside>
+      <h2>Registered Projects</h2>
+      <div id="projectList"></div>
+      <h2 style="margin-top:20px;">Doctor Snapshot</h2>
+      <div id="doctorBox" class="card mono">Loading...</div>
+    </aside>
+    <section id="detailPane">
+      <div class="card mono">Select a project on the left to inspect proposals, tasks, capsules, and append-only audit trail.</div>
+    </section>
+  </main>
+  <script>
+    const SESSION_TOKEN = ${safeToken};
+    let selectedProjectId = null;
+
+    function el(tag, props = {}, ...children) {
+      const node = document.createElement(tag);
+      for (const [k, v] of Object.entries(props)) {
+        if (k === "className") node.className = v;
+        else if (k === "text") node.textContent = String(v);
+        else if (k.startsWith("on") && typeof v === "function") node.addEventListener(k.slice(2).toLowerCase(), v);
+        else node.setAttribute(k, String(v));
+      }
+      for (const child of children) {
+        if (child != null) node.append(typeof child === "string" ? document.createTextNode(child) : child);
+      }
+      return node;
+    }
+
+    async function apiGet(path) {
+      const res = await fetch(path, { credentials: "same-origin" });
+      if (!res.ok) throw new Error(await res.text());
+      return res.json();
+    }
+
+    async function apiPost(path, body) {
+      const res = await fetch(path, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-AgentCarry-Token": SESSION_TOKEN
+        },
+        body: JSON.stringify(body)
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      return data;
+    }
+
+    async function loadProjects() {
+      const list = document.getElementById("projectList");
+      list.textContent = "Loading...";
+      const data = await apiGet("/api/projects");
+      list.textContent = "";
+      if (!data.projects.length) {
+        list.append(el("div", { className: "card mono", text: "No initialized projects found under AGENTCARRY_HOME." }));
+        return;
+      }
+      for (const p of data.projects) {
+        const card = el("div", {
+          className: "card proj-item" + (p.projectId === selectedProjectId ? " active" : ""),
+          onClick: () => { selectedProjectId = p.projectId; loadProjects(); loadProjectDetail(p.projectId); }
+        },
+          el("div", { className: "row" },
+            el("strong", { text: p.slug }),
+            el("span", { className: "pill " + (p.state === "ACTIVE" ? "ok" : "warn"), text: p.state })
+          ),
+          el("div", { className: "mono", text: p.projectId }),
+          el("div", { className: "row", style: "margin-top:6px;" },
+            el("span", { className: "pill", text: "tasks: " + p.taskCounts.done + "/" + p.taskCounts.total }),
+            el("span", { className: "pill " + (p.proposedMemoryCount > 0 ? "warn" : ""), text: "proposed: " + p.proposedMemoryCount }),
+            el("span", { className: "pill " + (p.quarantinedMemoryCount > 0 ? "err" : ""), text: "quarantined: " + p.quarantinedMemoryCount })
+          )
+        );
+        list.append(card);
+      }
+      if (!selectedProjectId && data.projects.length > 0) {
+        selectedProjectId = data.projects[0].projectId;
+        loadProjects();
+        loadProjectDetail(selectedProjectId);
+      }
+    }
+
+    async function loadDoctor() {
+      const box = document.getElementById("doctorBox");
+      try {
+        const doc = await apiGet("/api/doctor");
+        box.textContent = (doc.ok ? "OK" : "ISSUES") + " | err=" + doc.errorCount + " warn=" + doc.warnCount + " info=" + doc.infoCount;
+      } catch (e) {
+        box.textContent = "Doctor unavailable: " + e.message;
+      }
+    }
+
+    async function handlePromote(projectId, entry) {
+      const phrase = prompt("Approve promoting L1 proposal\\n\\nTitle: " + entry.title + "\\nRevision: " + entry.revision + "\\nHash: " + entry.contentHash.slice(0, 16) + "...\\n\\nType exact word APPROVE to confirm:");
+      if (phrase !== "APPROVE") return;
+      try {
+        await apiPost("/api/projects/" + encodeURIComponent(projectId) + "/memory/promote", {
+          entryId: entry.entryId,
+          expectedRevision: entry.revision,
+          expectedContentHash: entry.contentHash,
+          confirmPhrase: phrase
+        });
+        await loadProjects();
+        await loadProjectDetail(projectId);
+      } catch (e) {
+        alert("Promote failed: " + e.message);
+      }
+    }
+
+    async function handleQuarantine(projectId, entry) {
+      const reason = prompt("Reason for quarantining " + entry.entryId + ":", "Manual rollback via Web UI");
+      if (!reason) return;
+      const phrase = prompt("Type exact word APPROVE to quarantine " + entry.entryId + ":");
+      if (phrase !== "APPROVE") return;
+      try {
+        await apiPost("/api/projects/" + encodeURIComponent(projectId) + "/memory/quarantine", {
+          entryId: entry.entryId,
+          expectedRevision: entry.revision,
+          expectedContentHash: entry.contentHash,
+          reason,
+          confirmPhrase: phrase
+        });
+        await loadProjects();
+        await loadProjectDetail(projectId);
+      } catch (e) {
+        alert("Quarantine failed: " + e.message);
+      }
+    }
+
+    async function loadProjectDetail(projectId) {
+      const pane = document.getElementById("detailPane");
+      pane.textContent = "Loading...";
+      const d = await apiGet("/api/projects/" + encodeURIComponent(projectId));
+      pane.textContent = "";
+
+      pane.append(el("div", { className: "card" },
+        el("div", { className: "row" },
+          el("strong", { text: d.project.slug + " (" + d.project.projectId + ")" }),
+          el("span", { className: "pill " + (d.project.state === "ACTIVE" ? "ok" : "warn"), text: d.project.state + " rev=" + d.project.revision })
+        ),
+        el("div", { className: "mono", text: "Root: " + d.project.canonicalRootPath + " | Budget: " + d.project.tokenBudget + " tokens | Scopes: " + d.scopes.length })
+      ));
+
+      pane.append(el("h2", { text: "Memory Proposals & L1 Governance (" + d.memories.length + ")" }));
+      if (!d.memories.length) {
+        pane.append(el("div", { className: "card mono", text: "No memory entries in this project." }));
+      } else {
+        for (const m of d.memories) {
+          const actions = el("div", { className: "row" });
+          if (m.state === "proposed") {
+            actions.append(el("button", { className: "approve", text: "Approve & Promote", onClick: () => handlePromote(projectId, m) }));
+          }
+          if (m.state === "active" || m.state === "proposed") {
+            actions.append(el("button", { className: "danger", text: "Quarantine / Rollback", onClick: () => handleQuarantine(projectId, m) }));
+          }
+          pane.append(el("div", { className: "card" },
+            el("div", { className: "row" },
+              el("strong", { text: "[" + m.tier + "][" + m.state + "] " + m.title }),
+              actions
+            ),
+            el("div", { className: "mono", text: m.entryId + " | rev=" + m.revision + " | trust=" + m.trustLevel + " | tokens=" + m.tokenCount + " | hash=" + m.contentHash.slice(0, 12) }),
+            el("pre", { text: m.body }),
+            el("div", { className: "mono", text: "origin_why: " + m.originWhy + " | trigger: " + m.triggerCond })
+          ));
+        }
+      }
+
+      const lower = el("div", { className: "grid2" });
+      const capCol = el("div", {}, el("h2", { text: "Hibernation Capsules (" + d.capsules.length + ")" }));
+      for (const c of d.capsules.slice(0, 5)) {
+        capCol.append(el("div", { className: "card" },
+          el("div", { className: "row" }, el("strong", { text: c.capsuleId }), el("span", { className: "pill", text: c.state })),
+          el("div", { className: "mono", text: c.gitRef + " @ " + c.gitHeadSha.slice(0, 12) + " (dirty=" + c.gitDirtyCount + ")" }),
+          el("pre", { text: c.summaryText })
+        ));
+      }
+      const auditCol = el("div", {}, el("h2", { text: "Recent Append-Only Audit Events (" + d.auditEvents.length + ")" }));
+      for (const ev of d.auditEvents.slice(0, 15)) {
+        auditCol.append(el("div", { className: "card mono", text: "#" + ev.seq + " [" + ev.eventType + "] " + ev.entityType + ":" + ev.entityId + " by " + ev.actorId + " @ " + ev.createdAt }));
+      }
+      lower.append(capCol, auditCol);
+      pane.append(lower);
+    }
+
+    document.getElementById("refreshBtn").addEventListener("click", () => {
+      loadProjects();
+      loadDoctor();
+      if (selectedProjectId) loadProjectDetail(selectedProjectId);
+    });
+
+    loadProjects();
+    loadDoctor();
+  </script>
+</body>
+</html>`;
+}

@@ -657,7 +657,7 @@ export function inspectStaleProjectIndexExports(
         continue;
       }
 
-      let existingRead;
+      let existingRead: ReturnType<typeof readSmallRegularBytesUnderRoot> | null = null;
       try {
         existingRead = readSmallRegularBytesUnderRoot(
           scope.worktreePath,
@@ -665,16 +665,21 @@ export function inspectStaleProjectIndexExports(
           MAX_PROJECT_INDEX_BYTES,
         );
       } catch (error) {
-        items.push({
-          scopeId: scope.scopeId,
-          worktreePath: scope.worktreePath,
-          gitRef: scope.gitRef,
-          targetPath,
-          isCurrentScope,
-          status: "unsafe_file",
-          reason: error instanceof Error ? error.message : String(error),
-        });
-        continue;
+        const errCode = (error as NodeJS.ErrnoException | undefined)?.code;
+        if (errCode === "ENOENT") {
+          existingRead = null;
+        } else {
+          items.push({
+            scopeId: scope.scopeId,
+            worktreePath: scope.worktreePath,
+            gitRef: scope.gitRef,
+            targetPath,
+            isCurrentScope,
+            status: "unsafe_file",
+            reason: error instanceof Error ? error.message : String(error),
+          });
+          continue;
+        }
       }
 
       if (!existingRead) {

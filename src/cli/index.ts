@@ -24,10 +24,19 @@ import {
   handleImportCommand,
 } from "./commands/governance-commands.js";
 import { handleMemoryCommand } from "./commands/memory-command.js";
+import { parseUiCliArgs, runUiCliAsync } from "./commands/ui-command.js";
 import { handleHandoffCommand, handleTaskCommand, handleTaskVerifySubcommand } from "./commands/workflow-commands.js";
 import { CLI_VERSION, DEFAULT_IO, type CliIo, type HumanApprovalRequest } from "./shared.js";
 
-export { CLI_VERSION, parseMcpCliArgs, runMcpCliAsync, type CliIo, type HumanApprovalRequest };
+export {
+  CLI_VERSION,
+  parseMcpCliArgs,
+  parseUiCliArgs,
+  runMcpCliAsync,
+  runUiCliAsync,
+  type CliIo,
+  type HumanApprovalRequest,
+};
 
 const HELP_TEXT = `AgentCarry (智续) v${CLI_VERSION}
 Local-first, vendor-neutral AI Agent project continuity & governance CLI.
@@ -49,6 +58,7 @@ Commands:
   doctor           Run read-only repo hygiene (SG-DOC-01..06) and workspace guardrails (WS-01..03)
   distill          Distill verified task/capsule history into proposed L1 candidates (never auto-promotes)
   import           Safely import rules from CLAUDE.md / AGENTS.md into proposed L1 candidates
+  ui               Start local-only Web governance console on 127.0.0.1 (overview, approvals, audit)
   handoff          Save or inspect scoped <=500-token handoff (save | show)
   memory           Manage L1/L2 memory entries with write-gate, zero-sum replacement, and quarantine (add | list | show | promote | quarantine)
   task             Manage scoped tasks and version-bound verification (add | list | show | claim | suspend | resume | verify | done)
@@ -144,6 +154,18 @@ export function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): number 
     return 1;
   }
 
+  if (first === "ui") {
+    const parsed = parseUiCliArgs(rest, io);
+    if (parsed.kind === "help") {
+      return 0;
+    }
+    if (parsed.kind === "error") {
+      return parsed.exitCode;
+    }
+    io.stderr('Use CLI binary entrypoint ("ac ui") or runUiCliAsync() to start the local Web console.\n');
+    return 1;
+  }
+
   io.stderr(`Unknown command: ${first}\nRun "ac --help" for available commands.\n`);
   return 2;
 }
@@ -160,6 +182,12 @@ if (invokedPath) {
     const cliArgs = process.argv.slice(2);
     if (cliArgs[0] === "mcp") {
       void runMcpCliAsync(cliArgs.slice(1)).then((code) => {
+        if (code !== 0) {
+          process.exitCode = code;
+        }
+      });
+    } else if (cliArgs[0] === "ui") {
+      void runUiCliAsync(cliArgs.slice(1), DEFAULT_IO).then((code) => {
         if (code !== 0) {
           process.exitCode = code;
         }
