@@ -35,9 +35,15 @@ describe("AC-012: Cursor / Antigravity / Gemini CLI adapters & reproducible eval
       assert.equal(hostIds.has(id), true, `Missing hostId ${id}`);
       const entry = DEFAULT_HOST_CAPABILITY_MATRIX.find((h) => h.hostId === id)!;
       assert.equal(entry.protocolAdapterImplemented, true);
-      // Honest reporting: unverified until live binary signoff is performed.
-      assert.equal(entry.verified, false);
       assert.equal(entry.capabilities.stdioMcp, true);
+      if (id === "gemini-cli") {
+        // Honest reporting: unverified until live @google/gemini-cli binary signoff is performed.
+        assert.equal(entry.verified, false);
+      } else {
+        // Live-verified on agy 1.5.26 and cursor-agent 2026.12.04-3564be9 (2026-12-09).
+        assert.equal(entry.verified, true);
+        assert.ok(entry.minVerifiedVersion && entry.minVerifiedVersion.length > 0);
+      }
     }
 
     const cursorJson = JSON.parse(renderCursorMcpConfig({ cwd: "/repo/demo" })) as {

@@ -87,12 +87,14 @@ ac ui
 | :--- | :--- | :--- |
 | **Claude Code (`>= 2.1.339`)** | **Verified** (2026-12-09) | `SessionStart` hook + stdio MCP (`ac mcp`) + CLI |
 | **Codex CLI (`>= 0.174.0`)** | **Verified** (2026-12-09) | Explicit CLI + `AGENTS.md` bridge + stdio MCP (`ac mcp`) |
+| **Google Antigravity (`>= 1.5.26`)** | **Verified** (2026-12-09) | `mcp_config.json` + `AGENTS.md` bridge + stdio MCP (7/7 tools) |
+| **Cursor (`>= 2026.12.04`)** | **Verified** (2026-12-09) | `.cursor/mcp.json` + `.cursor/rules/agentcarry.mdc` + stdio MCP |
 | **Generic CLI / IDE Agent** | **Verified** | `AGENTS.md` bridge + `ac` CLI + stdio MCP |
-| **Cursor IDE** | Unverified (`protocolAdapterImplemented`) | Read-only `.cursor/mcp.json` + `.cursor/rules/agentcarry.mdc` |
-| **Google Antigravity** | Unverified (`protocolAdapterImplemented`) | Read-only `mcp_config.json` + `AGENTS.md` bridge |
 | **Gemini CLI** | Unverified (`protocolAdapterImplemented`) | Read-only `.gemini/settings.json` (`trust: false`) + `AGENTS.md` bridge |
 
-- **Live Cross-Host Signoff Evidence** (`docs/reviews/2026-12-09-ac008-live-signoff.md`): Claude Code `2.1.339` ↔ Codex CLI `0.174.0` completed **3 real switches** across **5 real tasks** (`26/26` sandbox tests passing, `4/4` = **100% first-step accuracy**, **0 human corrections**, **0 manual copy-paste**).
+- **Live Cross-Host Signoff Evidence**:
+  - `docs/reviews/2026-12-09-ac008-live-signoff.md`: Claude Code `2.1.339` ↔ Codex CLI `0.174.0` completed **3 real switches** across **5 real tasks** (`26/26` sandbox tests passing, `4/4` = **100% first-step accuracy**, **0 human corrections**, **0 manual copy-paste**).
+  - `docs/reviews/2026-12-09-ecosystem-live-signoff.md`: Google Antigravity `1.5.26` ↔ Cursor `cursor-agent 2026.12.04` completed zero-copy cold handoff across **2 real tasks** (`5/5` sandbox tests passing, `7/7` MCP tools on Antigravity + `.cursor/mcp.json`/`.mdc` on Cursor, **100% first-step accuracy**, **0 human corrections**).
 
 ---
 
@@ -107,7 +109,7 @@ npm run evals
 ```
 
 Latest verified local baseline (Node `v24.23.0`, Linux):
-- **Unit & Integration Tests**: `59/59 PASS` (11 suites, including long `TMPDIR` budget guard & dual-blind audit regressions)
+- **Unit & Integration Tests**: `60/60 PASS` (11 suites, including long `TMPDIR` budget guard, `ac ui` port auto-fallback, and dual-blind audit regressions)
 - **Prompt Cache Static Prefix Stability**: `100%` (byte-identical across dynamic task/handoff mutations)
 - **Fair-Baseline Token Savings**: `ac prime` saves `19.2%` vs raw SQLite task/handoff dump (`835` vs `1033` tokens); steady-turn `ac hook delta` emits **`0` tokens (`100%` saved)** when scope state is unchanged
 - **Anti-Drift & Security Probes**: `6/6 PASS` (cache prefix stability, worktree zero-bleed, multi-project hibernate/wake zero-bleed, `VERIFICATION_REQUIRED` / `VERIFICATION_EVIDENCE_STALE`, MemoryTrap quarantine, `SECRET_DETECTED` with zero DB persistence)

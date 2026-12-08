@@ -61,7 +61,8 @@ export const DEFAULT_HOST_CAPABILITY_MATRIX: readonly HostAdapterDescriptor[] = 
   {
     hostId: "cursor",
     displayName: "Cursor IDE",
-    verified: false,
+    verified: true,
+    minVerifiedVersion: "2026.12.04",
     protocolAdapterImplemented: true,
     capabilities: {
       sessionStartInjection: false,
@@ -72,12 +73,13 @@ export const DEFAULT_HOST_CAPABILITY_MATRIX: readonly HostAdapterDescriptor[] = 
     },
     fallbackEntrypoint: "rules-bridge",
     notes:
-      "Read-only `.cursor/mcp.json` + `.cursor/rules/agentcarry.mdc` generators implemented and unit-tested; live Cursor IDE binary signoff pending.",
+      "Live-verified on cursor-agent 2026.12.04-3564be9 (2026-12-09): `.cursor/mcp.json` + `.cursor/rules/agentcarry.mdc` + stdio MCP (`carry_prime`/`carry_task_claim`/`carry_handoff_save`) + `ac verify`/`task done` completed zero-copy cold handoff from Antigravity; see docs/reviews/2026-12-09-ecosystem-live-signoff.md.",
   },
   {
     hostId: "antigravity",
     displayName: "Google Antigravity",
-    verified: false,
+    verified: true,
+    minVerifiedVersion: "1.5.26",
     protocolAdapterImplemented: true,
     capabilities: {
       sessionStartInjection: false,
@@ -88,7 +90,7 @@ export const DEFAULT_HOST_CAPABILITY_MATRIX: readonly HostAdapterDescriptor[] = 
     },
     fallbackEntrypoint: "rules-bridge",
     notes:
-      "Read-only `mcp_config.json` + `AGENTS.md` bridge generators implemented and unit-tested; live Antigravity stdio MCP signoff pending.",
+      "Live-verified on agy 1.5.26 (2026-12-09): `mcp_config.json` + `AGENTS.md` bridge auto-discovered and invoked all 7 stdio MCP tools (`carry_prime`, `carry_handoff_show/save`, `carry_task_list/claim/done`, `carry_memory_propose`) in cross-host signoff with Cursor; see docs/reviews/2026-12-09-ecosystem-live-signoff.md.",
   },
   {
     hostId: "gemini-cli",
