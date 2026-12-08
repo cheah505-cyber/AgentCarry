@@ -431,8 +431,19 @@ describe("AC-008: host capability adapters, strict stdio MCP server, delta remin
 
       const matrixCli = createCliBuffer();
       assert.equal(runCli(["adapter", "matrix", "--json"], matrixCli.io), 0);
-      const matrix = JSON.parse(matrixCli.out()) as Array<{ hostId: string; verified: boolean }>;
-      assert.equal(matrix.some((m) => m.hostId === "claude-code" && m.verified === false), true);
+      const matrix = JSON.parse(matrixCli.out()) as Array<{
+        hostId: string;
+        verified: boolean;
+        minVerifiedVersion?: string;
+      }>;
+      assert.equal(
+        matrix.some((m) => m.hostId === "claude-code" && m.verified === true && m.minVerifiedVersion === "2.1.339"),
+        true,
+      );
+      assert.equal(
+        matrix.some((m) => m.hostId === "codex-cli" && m.verified === true && m.minVerifiedVersion === "0.174.0"),
+        true,
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

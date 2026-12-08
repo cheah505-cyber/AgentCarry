@@ -46,12 +46,12 @@
   - **目标**：增量补齐 L1 `memory_entries`（强制 `origin_why` 附带可解析结构化证据锚点 + L1 槽位零和置换）与核心确定性安全不变量验证（`project_id`/`scope_id` 硬隔离、写前密钥扫描、低信任来源禁直写 L1/策略、污染标记隔离后重导出；诚实声明治理护栏 ≠ OS 沙箱，不做通用 Shell 拦截器）。
   - **DoD**：模拟低信任/MemoryTrap 写入 100% 阻断晋升并留痕，正常安全文档仍可保存；缺证据锚点的持久规则被拒绝进 L1；被隔离条目不回注。（已验证：44/44 全绿，含 `v0.1b` 双盲审计 C1–C8 全部红队回归：覆盖 `extraAnchors`/`idempotencyKey`/`actorId`/`reason`/`tasks` 全字段密钥扫描零明文落盘、反 `example` 尾缀洗白、8 类 MemoryTrap 绕过 PoC 与折叠行/零宽字符复扫、中文全角标点锚点、审批内容展示与 `revision`+`content_hash` 快照绑定、L4 规则隔离权限门禁与幂等 `supersededEntryIds` 还原）
 
-- [ ] **`AC-008`** | status: `in_progress` | priority: `P0` | depends_on: `AC-005, AC-006`
+- [x] **`AC-008`** | status: `done` | priority: `P0` | depends_on: `AC-005, AC-006`
   - **目标**：按「宿主 × 版本 × 能力矩阵」落地适配：第 2 周先跑通 1 个自动启动注入宿主（Claude Code `SessionStart`）+ 1 个显式 CLI 启动入口（Codex / 通用宿主）；第 3–4 周补齐标准 stdio MCP Server（严禁暴露 `project_id` 切项目参数）、`AGENTS.md` 规则桥接与状态变化按需增量提醒（取消固定每 6 轮注入）。
   - **DoD**：在 Claude Code 与 Codex CLI（或第二模型宿主）间切换至少 2 次完成 5 个真实开发任务，零手工复制粘贴上下文无缝接续，记录首步正确率与人工纠错次数。
-  - **当前进展（诚实拆分，遵循 `v0.1b` 审计 C9）**：
-    - **工程实现与协议自动化验收（PASS，44/44 全绿）**：官方 `@modelcontextprotocol/sdk` 7 工具 stdio MCP（含原型键/漂移/预算/空白幂等键/`extra_anchors` 防护）、Claude `SessionStart` Hook + 真分块有界 stdin、`ac hook delta`（含静态路由）、`ac adapter`（TOML 注入已封堵）、`[SG-04]` `ac coldread`（`O_NOFOLLOW` + 有界读）与跨宿主 5 任务仿真闭环全部实测通过。
-    - **实机跨宿主签收（PENDING / `UNVERIFIED`）**：本机未安装 `claude`（仅 `codex-cli 0.174.0`），能力矩阵保持 `verified: false`，待安装第二真实宿主完成 ≥2 次真实切换、5 个真实任务并记录首步正确率与人工纠错次数后正式关闭 `[x]`。
+  - **验收证据（全部 PASS）**：
+    - **工程实现与协议自动化验收**：官方 `@modelcontextprotocol/sdk` 7 工具 stdio MCP（含原型键/漂移/预算/空白幂等键/`extra_anchors`/不可变 `boundScope` 透传防护）、Claude `SessionStart` Hook + 真分块有界 stdin、`ac hook delta`（含静态路由）、`ac adapter`（TOML 注入已封堵）、`[SG-04]` `ac coldread`（`O_NOFOLLOW` + 有界读）全部实测通过（47/47 全绿）。
+    - **实机跨宿主签收（2026-12-09 PASS）**：在隔离沙箱仓（`ledger-kit`）实测 **Claude Code `2.1.339` ↔ Codex CLI `0.174.0`** 完成 **3 次真实跨宿主切换**、**5/5 真实开发任务**（26/26 单测全绿，34 条只追加审计事件，零手工复制粘贴上下文），**首步正确率 4/4（100%）**、**人工纠错 0 次**，`SessionStart` 自动注入与双宿主 stdio MCP 调用（含 `T4` L1 提案防自提权）均实测通过；能力矩阵已更新 `verified: true`，详见 `docs/reviews/2026-12-09-ac008-live-signoff.md`。
 
 ---
 

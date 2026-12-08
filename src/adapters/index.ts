@@ -27,7 +27,8 @@ export const DEFAULT_HOST_CAPABILITY_MATRIX: readonly HostAdapterDescriptor[] = 
   {
     hostId: "claude-code",
     displayName: "Claude Code",
-    verified: false,
+    verified: true,
+    minVerifiedVersion: "2.1.339",
     protocolAdapterImplemented: true,
     capabilities: {
       sessionStartInjection: true,
@@ -38,12 +39,12 @@ export const DEFAULT_HOST_CAPABILITY_MATRIX: readonly HostAdapterDescriptor[] = 
     },
     fallbackEntrypoint: "cli-wrapper",
     notes:
-      "SessionStart hook adapter (`ac hook claude-session-start`) and stdio MCP (`ac mcp`) implemented and protocol-tested; live Claude Code binary verification pending (`claude` not installed in local test env).",
+      "Live-verified on Claude Code 2.1.339 (2026-12-09): SessionStart hook auto-injection and stdio MCP (`ac mcp`, 6 tools) passed 5-task / 3-switch cross-host signoff with Codex CLI (4/4 first-step accuracy, 0 human corrections); see docs/reviews/2026-12-09-ac008-live-signoff.md.",
   },
   {
     hostId: "codex-cli",
     displayName: "Codex CLI",
-    verified: false,
+    verified: true,
     minVerifiedVersion: "0.174.0",
     protocolAdapterImplemented: true,
     capabilities: {
@@ -55,7 +56,7 @@ export const DEFAULT_HOST_CAPABILITY_MATRIX: readonly HostAdapterDescriptor[] = 
     },
     fallbackEntrypoint: "cli-wrapper",
     notes:
-      "Detected codex-cli 0.174.0 locally; explicit CLI + `.codex/config.toml` stdio MCP (`ac mcp`) + AGENTS.md bridge implemented and protocol-tested; live 5-task interactive cross-host signoff pending.",
+      "Live-verified on codex-cli 0.174.0 (2026-12-09): explicit `ac` CLI + AGENTS.md bridge + stdio MCP (`ac mcp`, 4 tools) passed 5-task / 3-switch cross-host signoff with Claude Code (4/4 first-step accuracy, 0 human corrections); see docs/reviews/2026-12-09-ac008-live-signoff.md.",
   },
   {
     hostId: "generic-agent",
