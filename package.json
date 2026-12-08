@@ -1,9 +1,13 @@
 {
   "name": "agentcarry",
-  "version": "1.0.0-rc.1",
+  "version": "1.0.0",
   "description": "Local-first, vendor-neutral, security-first AI Agent project continuity and governance engine.",
   "license": "MIT",
   "type": "module",
+  "homepage": "https://github.com/cheah505-cyber/AgentCarry#readme",
+  "bugs": {
+    "url": "https://github.com/cheah505-cyber/AgentCarry/issues"
+  },
   "keywords": [
     "ai-agent",
     "mcp",
@@ -38,6 +42,7 @@
     "typecheck": "npm run build && tsc --noEmit -p tsconfig.typecheck.json",
     "test": "npm run build && node --test \"test/**/*.test.ts\"",
     "evals": "npm run build && node evals/run-benchmarks.mjs",
+    "prepublishOnly": "npm run typecheck && npm test && npm run evals",
     "ac": "node ./dist/cli/index.js"
   },
   "devDependencies": {
