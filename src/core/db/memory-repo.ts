@@ -1298,6 +1298,12 @@ export class MemoryRepository {
   }
 
   listMemoryEntries(projectId: string, filter: ListMemoryEntriesFilter = {}): MemoryEntryRecord[] {
+    const hasTable = this.#core.db.get<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memory_entries'",
+    );
+    if (!hasTable) {
+      return [];
+    }
     const clauses = ["project_id = ?"];
     const params: string[] = [projectId];
     if (filter.tier) {

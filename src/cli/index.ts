@@ -65,7 +65,7 @@ Commands:
   verify           Run trusted acceptance verification for a task (alias for "ac task verify")
   mcp              Start strictly scope-bound stdio MCP server (7 tools, no project_id param)
   hook             Run host lifecycle hook or event-driven delta reminder (claude-session-start | delta)
-  adapter          Inspect host capability matrix or print read-only host config snippets (matrix | claude-config | codex-config | agents-bridge)
+  adapter          Inspect host capability matrix or print read-only host config snippets (matrix | claude-config | codex-config | cursor-config | cursor-rules | antigravity-config | gemini-config | agents-bridge)
   coldread         Generate 5-question cold-read prompt or form-score a cross-host handoff answer (prompt | score)
 `;
 

@@ -13,6 +13,7 @@ import {
   type ScopeRecord,
   type TaskRecord,
 } from "../db/state-store.js";
+import { resolveGitContext } from "../scope/git-scope.js";
 import { resolveBoundScope, type BoundScopeResolution } from "../scope/init.js";
 import { AGENTCARRY_DIR_NAME } from "../scope/manifest.js";
 import {
@@ -628,7 +629,7 @@ export function inspectStaleProjectIndexExports(
       ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
     });
 
-  const db = openNodeSqliteAdapter(bound.dbPath);
+  const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
   const store = new AgentCarryStore(db);
   const relativePath = getProjectIndexRelativePath();
 
@@ -641,10 +642,30 @@ export function inspectStaleProjectIndexExports(
     const l1Memories = store.listActiveL1Memories(bound.projectId);
     const items: ProjectIndexStalenessItem[] = [];
 
+    const activeRefByWorktree = new Map<string, string | null>();
+    for (const scope of scopes) {
+      if (!activeRefByWorktree.has(scope.worktreePath)) {
+        if (!existsSync(scope.worktreePath)) {
+          activeRefByWorktree.set(scope.worktreePath, null);
+        } else {
+          try {
+            activeRefByWorktree.set(scope.worktreePath, resolveGitContext(scope.worktreePath).gitRef);
+          } catch {
+            activeRefByWorktree.set(scope.worktreePath, null);
+          }
+        }
+      }
+    }
+
+    const seenWorktrees = new Set<string>();
     for (const scope of scopes) {
       const targetPath = join(scope.worktreePath, relativePath);
       const isCurrentScope = scope.scopeId === bound.scopeId;
       if (!existsSync(scope.worktreePath)) {
+        if (seenWorktrees.has(scope.worktreePath)) {
+          continue;
+        }
+        seenWorktrees.add(scope.worktreePath);
         items.push({
           scopeId: scope.scopeId,
           worktreePath: scope.worktreePath,
@@ -657,12 +678,22 @@ export function inspectStaleProjectIndexExports(
         continue;
       }
 
+      const activeRef = activeRefByWorktree.get(scope.worktreePath);
+      if (activeRef !== null && activeRef !== undefined && scope.gitRef !== activeRef) {
+        continue;
+      }
+      if (seenWorktrees.has(scope.worktreePath)) {
+        continue;
+      }
+      seenWorktrees.add(scope.worktreePath);
+
       let existingRead: ReturnType<typeof readSmallRegularBytesUnderRoot> | null = null;
       try {
         existingRead = readSmallRegularBytesUnderRoot(
           scope.worktreePath,
           relativePath,
           MAX_PROJECT_INDEX_BYTES,
+          { allowEmpty: true },
         );
       } catch (error) {
         const errCode = (error as NodeJS.ErrnoException | undefined)?.code;

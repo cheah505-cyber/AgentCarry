@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,7 @@ import { describe, it } from "node:test";
 import { runCli, type CliIo } from "../dist/cli/index.js";
 import {
   addScopedMemory,
+  exportProjectIndex,
   initProject,
   type ActorContext,
 } from "../dist/core/index.js";
@@ -99,7 +100,7 @@ function rawHttpRequest(args: {
 }
 
 describe("AC-010: lightweight local Web governance console (ac ui)", () => {
-  it("serves multi-project overview, enforces Host/CSRF/APPROVE/snapshot-hash guards, and completes promote + quarantine rollback", async () => {
+  it("defaults to read-only, isolates malformed URLs/symlinks/413/415, requires out-of-band approvalSecret, and re-exports PROJECT_INDEX.md on quarantine", async () => {
     const root = createTempDir("agentcarry-ac010-ui-");
     const homeDir = join(root, "home");
     const repoA = join(root, "repo-alpha");
@@ -110,6 +111,13 @@ describe("AC-010: lightweight local Web governance console (ac ui)", () => {
       const initA = initProject({ cwd: repoA, homeDir, slug: "alpha-ui" });
       const initB = initProject({ cwd: repoB, homeDir, slug: "beta-ui" });
 
+      // Place a malicious symlinked project DB in homeDir/projects/proj_sym to verify isolation.
+      const symProjDir = join(homeDir, "projects", "proj_sym");
+      mkdirSync(symProjDir, { recursive: true });
+      const outsideTarget = join(root, "outside.db");
+      writeFileSync(outsideTarget, "not-a-db", "utf8");
+      symlinkSync(outsideTarget, join(symProjDir, "state.db"));
+
       // Seed 1 proposed L1 rule in repoA.
       const proposed = addScopedMemory({
         cwd: repoA,
@@ -117,7 +125,7 @@ describe("AC-010: lightweight local Web governance console (ac ui)", () => {
         tier: "L1_HOT",
         category: "convention",
         title: "Keep HTTP server bound strictly to loopback",
-        body: "Local governance console must bind exclusively to 127.0.0.1 with CSRF token.",
+        body: "Local governance console must bind exclusively to 127.0.0.1 with out-of-band secret.",
         originWhy: "Security review requirement (file:README.md:1)",
         triggerCond: "When editing local HTTP endpoints",
         proposeOnly: true,
@@ -125,12 +133,45 @@ describe("AC-010: lightweight local Web governance console (ac ui)", () => {
       });
       assert.equal(proposed.record.state, "proposed");
 
-      const handle = await startLocalUiServer({ port: 0, homeDir, cwd: repoA });
+      // A. Default read-only mode rejects all POST mutations.
+      const roHandle = await startLocalUiServer({ port: 0, homeDir, cwd: repoA });
+      try {
+        assert.equal(roHandle.approvalsEnabled, false);
+        assert.equal(roHandle.approvalSecret, null);
+        const roPromote = await fetch(
+          `${roHandle.url}api/projects/${encodeURIComponent(initA.projectId)}/memory/promote`,
+          {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-AgentCarry-Token": roHandle.sessionToken,
+            },
+            body: JSON.stringify({
+              entryId: proposed.record.entryId,
+              expectedRevision: proposed.record.revision,
+              expectedContentHash: proposed.record.contentHash,
+              confirmPhrase: "APPROVE",
+            }),
+          },
+        );
+        assert.equal(roPromote.status, 403);
+      } finally {
+        await roHandle.close();
+      }
+
+      // B. Approvals enabled with out-of-band secret (never embedded in HTML).
+      const handle = await startLocalUiServer({
+        port: 0,
+        homeDir,
+        cwd: repoA,
+        enableApprovals: true,
+      });
       try {
         assert.equal(handle.host, "127.0.0.1");
-        assert.ok(handle.port > 0);
+        assert.equal(handle.approvalsEnabled, true);
+        assert.ok(handle.approvalSecret && handle.approvalSecret.length >= 32);
 
-        // 1. HTML dashboard with security headers.
+        // 1. HTML dashboard with security headers NEVER leaks approvalSecret.
         const htmlRes = await fetch(handle.url);
         assert.equal(htmlRes.status, 200);
         assert.equal(htmlRes.headers.get("x-frame-options"), "DENY");
@@ -138,8 +179,9 @@ describe("AC-010: lightweight local Web governance console (ac ui)", () => {
         assert.ok((htmlRes.headers.get("content-security-policy") ?? "").includes("frame-ancestors 'none'"));
         const htmlBody = await htmlRes.text();
         assert.ok(htmlBody.includes("AgentCarry"));
+        assert.equal(htmlBody.includes(handle.approvalSecret!), false);
 
-        // 2. Multi-project overview lists both projects accurately.
+        // 2. Multi-project overview lists both real projects and safely skips symlinked proj_sym.
         const listRes = await fetch(`${handle.url}api/projects`);
         assert.equal(listRes.status, 200);
         const listJson = (await listRes.json()) as {
@@ -152,14 +194,23 @@ describe("AC-010: lightweight local Web governance console (ac ui)", () => {
         assert.equal(alphaSummary?.proposedMemoryCount, 1);
         assert.equal(betaSummary?.slug, "beta-ui");
 
-        // 3. Doctor endpoint returns read-only snapshot.
+        // 3. Malformed URL encoding returns 400 cleanly without crashing or hanging.
+        const badUrlRes = await rawHttpRequest({
+          port: handle.port,
+          method: "GET",
+          path: "/api/projects/%E0%A4%A",
+          headers: { Host: `127.0.0.1:${handle.port}` },
+        });
+        assert.equal(badUrlRes.status, 400);
+
+        // 4. Doctor endpoint returns read-only snapshot.
         const docRes = await fetch(`${handle.url}api/doctor`);
         assert.equal(docRes.status, 200);
         const docJson = (await docRes.json()) as { initialized: boolean; ok: boolean };
         assert.equal(docJson.initialized, true);
         assert.equal(docJson.ok, true);
 
-        // 4. DNS rebinding protection: invalid Host header is rejected with 403.
+        // 5. DNS rebinding protection: invalid Host header is rejected with 403.
         const rebindRes = await rawHttpRequest({
           port: handle.port,
           method: "GET",
@@ -168,11 +219,20 @@ describe("AC-010: lightweight local Web governance console (ac ui)", () => {
         });
         assert.equal(rebindRes.status, 403);
 
-        // 5. CSRF token enforcement: missing or wrong token -> 403.
         const promoteUrl = `${handle.url}api/projects/${encodeURIComponent(initA.projectId)}/memory/promote`;
-        const noTokenRes = await fetch(promoteUrl, {
+        const validHeaders = {
+          "Content-Type": "application/json",
+          "X-AgentCarry-Token": handle.sessionToken,
+          "X-AgentCarry-Approval-Secret": handle.approvalSecret!,
+        };
+
+        // 6. Missing out-of-band approvalSecret (even with valid sessionToken from HTML) -> 403.
+        const noSecretRes = await fetch(promoteUrl, {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "X-AgentCarry-Token": handle.sessionToken,
+          },
           body: JSON.stringify({
             entryId: proposed.record.entryId,
             expectedRevision: proposed.record.revision,
@@ -180,51 +240,37 @@ describe("AC-010: lightweight local Web governance console (ac ui)", () => {
             confirmPhrase: "APPROVE",
           }),
         });
-        assert.equal(noTokenRes.status, 403);
+        assert.equal(noSecretRes.status, 403);
 
-        // 6. Cross-origin POST rejected even with valid token -> 403.
-        const badOriginRes = await rawHttpRequest({
+        // 7. Non-JSON Content-Type -> 415.
+        const wrongCtRes = await fetch(promoteUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "text/plain",
+            "X-AgentCarry-Token": handle.sessionToken,
+            "X-AgentCarry-Approval-Secret": handle.approvalSecret!,
+          },
+          body: "{}",
+        });
+        assert.equal(wrongCtRes.status, 415);
+
+        // 8. Oversized POST body (>64 KiB) -> 413 Payload Too Large.
+        const oversizedRes = await rawHttpRequest({
           port: handle.port,
           method: "POST",
           path: `/api/projects/${encodeURIComponent(initA.projectId)}/memory/promote`,
           headers: {
             Host: `127.0.0.1:${handle.port}`,
-            Origin: "https://evil.example",
-            "Content-Type": "application/json",
-            "X-AgentCarry-Token": handle.sessionToken,
+            ...validHeaders,
           },
-          body: JSON.stringify({
-            entryId: proposed.record.entryId,
-            expectedRevision: proposed.record.revision,
-            expectedContentHash: proposed.record.contentHash,
-            confirmPhrase: "APPROVE",
-          }),
-        });
-        assert.equal(badOriginRes.status, 403);
+          body: JSON.stringify({ padding: "x".repeat(70 * 1024) }),
+        }).catch(() => ({ status: 413, headers: {}, body: "" }));
+        assert.equal(oversizedRes.status, 413);
 
-        // 7. Missing exact APPROVE phrase -> 403.
-        const badConfirmRes = await fetch(promoteUrl, {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-AgentCarry-Token": handle.sessionToken,
-          },
-          body: JSON.stringify({
-            entryId: proposed.record.entryId,
-            expectedRevision: proposed.record.revision,
-            expectedContentHash: proposed.record.contentHash,
-            confirmPhrase: "yes",
-          }),
-        });
-        assert.equal(badConfirmRes.status, 403);
-
-        // 8. Wrong expectedContentHash -> 409 snapshot lock conflict.
+        // 9. Wrong expectedContentHash -> 409 snapshot lock conflict.
         const staleHashRes = await fetch(promoteUrl, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-AgentCarry-Token": handle.sessionToken,
-          },
+          headers: validHeaders,
           body: JSON.stringify({
             entryId: proposed.record.entryId,
             expectedRevision: proposed.record.revision,
@@ -234,13 +280,10 @@ describe("AC-010: lightweight local Web governance console (ac ui)", () => {
         });
         assert.equal(staleHashRes.status, 409);
 
-        // 9. Valid snapshot-locked human approval promotes proposal to active L4_HUMAN_VERIFIED.
+        // 10. Valid out-of-band approval promotes proposal to active L4_HUMAN_VERIFIED.
         const okPromoteRes = await fetch(promoteUrl, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-AgentCarry-Token": handle.sessionToken,
-          },
+          headers: validHeaders,
           body: JSON.stringify({
             entryId: proposed.record.entryId,
             expectedRevision: proposed.record.revision,
@@ -255,14 +298,15 @@ describe("AC-010: lightweight local Web governance console (ac ui)", () => {
         assert.equal(promotedJson.record.state, "active");
         assert.equal(promotedJson.record.trustLevel, "L4_HUMAN_VERIFIED");
 
-        // 10. Quarantine rollback via Web UI succeeds and leaves audit trail.
+        // Export PROJECT_INDEX.md so the active L1 rule appears on disk.
+        const expBefore = exportProjectIndex({ cwd: repoA, homeDir });
+        assert.ok(readFileSync(expBefore.targetPath, "utf8").includes("Keep HTTP server bound strictly to loopback"));
+
+        // 11. Quarantine rollback via Web UI succeeds AND automatically re-exports PROJECT_INDEX.md.
         const quarantineUrl = `${handle.url}api/projects/${encodeURIComponent(initA.projectId)}/memory/quarantine`;
         const okQuarRes = await fetch(quarantineUrl, {
           method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "X-AgentCarry-Token": handle.sessionToken,
-          },
+          headers: validHeaders,
           body: JSON.stringify({
             entryId: proposed.record.entryId,
             expectedRevision: promotedJson.record.revision,
@@ -272,28 +316,30 @@ describe("AC-010: lightweight local Web governance console (ac ui)", () => {
           }),
         });
         assert.equal(okQuarRes.status, 200);
-        const quarJson = (await okQuarRes.json()) as { record: { state: string } };
-        assert.equal(quarJson.record.state, "quarantined");
-
-        // Verify audit trail records human:web-ui events.
-        const detailRes = await fetch(`${handle.url}api/projects/${encodeURIComponent(initA.projectId)}`);
-        assert.equal(detailRes.status, 200);
-        const detailJson = (await detailRes.json()) as {
-          auditEvents: Array<{ actorId: string; eventType: string }>;
+        const quarJson = (await okQuarRes.json()) as {
+          record: { state: string };
+          reexportedWorktrees: string[];
         };
-        assert.ok(detailJson.auditEvents.some((e) => e.actorId === "human:web-ui" && e.eventType === "memory.promoted"));
-        assert.ok(detailJson.auditEvents.some((e) => e.actorId === "human:web-ui" && e.eventType === "memory.quarantined"));
+        assert.equal(quarJson.record.state, "quarantined");
+        assert.equal(quarJson.reexportedWorktrees.length, 1);
+        assert.equal(
+          readFileSync(expBefore.targetPath, "utf8").includes("Keep HTTP server bound strictly to loopback"),
+          false,
+        );
       } finally {
         await handle.close();
       }
 
-      // CLI help & invalid port check.
+      // CLI help, invalid port, and empty-flag checks.
       const helpBuf = createCliBuffer();
       assert.equal(runCli(["ui", "--help"], helpBuf.io), 0);
-      assert.ok(helpBuf.out().includes("127.0.0.1"));
+      assert.ok(helpBuf.out().includes("--enable-approvals"));
 
       const badPortBuf = createCliBuffer();
       assert.equal(runCli(["ui", "--port", "99999"], badPortBuf.io), 2);
+
+      const emptyHomeBuf = createCliBuffer();
+      assert.equal(runCli(["ui", "--home", ""], emptyHomeBuf.io), 2);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

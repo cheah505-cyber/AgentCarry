@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -322,13 +322,106 @@ describe("AC-011: ac doctor (SG-DOC-01..06 + _control WS-01..03), ac distill, an
       assert.equal(imported.quarantined.length, 1);
       assert.equal(imported.quarantined[0]?.state, "quarantined");
 
-      // CLI dry-run smoke check on ac import.
+      // CLI dry-run smoke check on ac import must NEVER echo rejected plaintext secrets in JSON.
       const cliBuf = createCliBuffer();
       assert.equal(
         runCli(["import", "--cwd", repoDir, "--home", homeDir, "--dry-run", "--json"], cliBuf.io),
         0,
         cliBuf.err(),
       );
+      assert.equal(cliBuf.out().includes(fakeSecret), false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("ignores fenced code-block links/headings, catches symlinked out-of-repo links, and clamps long Chinese rules within 200 tokens", () => {
+    const root = createTempDir("agentcarry-ac011-edge-");
+    const homeDir = join(root, "home");
+    const repoDir = join(root, "repo");
+    const outsideFile = join(root, "outside-secret.txt");
+    try {
+      writeFileSync(outsideFile, "outside\n", "utf8");
+      initGitRepo(repoDir);
+      initProject({ cwd: repoDir, homeDir, slug: "edge-demo" });
+      runGit(repoDir, ["add", ".agentcarry/project.toml"]);
+      runGit(repoDir, ["commit", "-q", "-m", "chore: manifest"]);
+
+      // Create an in-repo symlink pointing outside repo root.
+      symlinkSync(outsideFile, join(repoDir, "escape-link.md"));
+
+      writeFileSync(
+        join(repoDir, "AGENTS.md"),
+        [
+          "# Rules",
+          "",
+          "```md",
+          "[fenced-demo](does/not/exist.md)",
+          "```",
+          "",
+          "See [sym](escape-link.md).",
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      // Declare pnpm@9 but only provide package-lock.json -> DOC-03 conflict warning.
+      writeFileSync(
+        join(repoDir, "package.json"),
+        JSON.stringify({ name: "edge-demo", packageManager: "pnpm@9.0.0" }),
+        "utf8",
+      );
+      writeFileSync(join(repoDir, "package-lock.json"), "{}\n", "utf8");
+
+      const docReport = runDoctor({
+        cwd: repoDir,
+        homeDir,
+        workspaceDir: outsideFile, // non-directory workspace must produce structured error, not ENOTDIR throw
+        skipDefaultGlobalConfigs: true,
+      });
+      assert.equal(
+        docReport.findings.some((f) => f.ruleId === "DOC-04" && f.detail.includes("does/not/exist.md")),
+        false,
+      );
+      assert.ok(
+        docReport.findings.some((f) => f.ruleId === "DOC-04" && f.title.includes("symlink")),
+      );
+      assert.ok(
+        docReport.findings.some((f) => f.ruleId === "DOC-03" && f.severity === "warn"),
+      );
+      assert.ok(
+        docReport.findings.some((f) => f.ruleId === "WS-01" && f.severity === "error"),
+      );
+
+      // CLAUDE.md with fenced fake heading + >250-token Chinese rule.
+      const longChineseBody = "所有跨仓库状态变更必须经过事务审计与作用域隔离校验，禁止静默覆写用户手改文件并保持单向事实源不变量。".repeat(6);
+      writeFileSync(
+        join(repoDir, "CLAUDE.md"),
+        [
+          "# Guide",
+          "",
+          "```bash",
+          "## Fake Heading Inside Fence",
+          "echo should not be parsed",
+          "```",
+          "",
+          "## 长中文核心治理规范",
+          longChineseBody,
+          "",
+        ].join("\n"),
+        "utf8",
+      );
+
+      const imported = importRulesToMemory({
+        cwd: repoDir,
+        homeDir,
+        filePath: "CLAUDE.md",
+        actor: CLI_ACTOR,
+      });
+      assert.equal(imported.rejected.length, 0);
+      assert.equal(imported.proposed.length, 1);
+      assert.equal(imported.proposed[0]?.title.includes("Fake Heading"), false);
+      assert.ok((imported.proposed[0]?.tokenCount ?? 999) <= 200);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

@@ -6,10 +6,16 @@ import { join } from "node:path";
 
 import {
   AgentCarryStore,
+  EntityNotFoundError,
+  RevisionConflictError,
+  StoreError,
+  estimatePrimeBaseOverheadTokens,
+  exportProjectIndex,
   openNodeSqliteAdapter,
   resolveAgentCarryHome,
   resolveProjectDbPath,
   runDoctor,
+  runMigrations,
   type ActorContext,
   type AuditEventRecord,
   type CapsuleRecord,
@@ -18,12 +24,20 @@ import {
   type ScopeRecord,
   type TaskRecord,
 } from "../core/index.js";
+import { SecurityGateError } from "../security/index.js";
 import { renderLocalUiHtml } from "./html.js";
 
 export const DEFAULT_UI_PORT = 47821;
 const LOOPBACK_HOST = "127.0.0.1";
 const MAX_JSON_BODY_BYTES = 64 * 1024;
 const SAFE_PROJECT_ID_RE = /^[a-zA-Z0-9_-]{3,128}$/;
+
+class PayloadTooLargeError extends Error {
+  constructor(limitBytes: number) {
+    super(`Request body exceeds ${limitBytes} bytes`);
+    this.name = "PayloadTooLargeError";
+  }
+}
 
 export interface UiProjectSummary {
   readonly projectId: string;
@@ -59,6 +73,13 @@ export interface StartLocalUiServerOptions {
   readonly port?: number;
   readonly homeDir?: string;
   readonly cwd?: string;
+  /**
+   * Default `false` (strict read-only console). When `true`, enables POST approval
+   * endpoints protected by an out-of-band `approvalSecret` that is NEVER embedded in HTML.
+   */
+  readonly enableApprovals?: boolean;
+  /** Optional caller-supplied out-of-band secret when `enableApprovals` is true. */
+  readonly approvalSecret?: string;
 }
 
 export interface LocalUiServerHandle {
@@ -67,10 +88,16 @@ export interface LocalUiServerHandle {
   readonly port: number;
   readonly url: string;
   readonly sessionToken: string;
+  readonly approvalsEnabled: boolean;
+  /** Non-null only when `approvalsEnabled === true`; NEVER served in HTTP HTML responses. */
+  readonly approvalSecret: string | null;
   close(): Promise<void>;
 }
 
 function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
+  if (res.headersSent || res.writableEnded) {
+    return;
+  }
   const body = JSON.stringify(payload);
   res.writeHead(statusCode, {
     "Content-Type": "application/json; charset=utf-8",
@@ -82,6 +109,9 @@ function sendJson(res: ServerResponse, statusCode: number, payload: unknown): vo
 }
 
 function sendHtml(res: ServerResponse, html: string): void {
+  if (res.headersSent || res.writableEnded) {
+    return;
+  }
   res.writeHead(200, {
     "Content-Type": "text/html; charset=utf-8",
     "Cache-Control": "no-store",
@@ -109,6 +139,13 @@ function isAllowedOriginHeader(originHeader: string | undefined, port: number): 
   return normalized === `http://127.0.0.1:${port}` || normalized === `http://localhost:${port}`;
 }
 
+function getSingleHeaderValue(value: string | string[] | undefined): string | undefined {
+  if (Array.isArray(value)) {
+    return value.length === 1 ? value[0] : undefined;
+  }
+  return value;
+}
+
 function tokensEqualConstantTime(provided: string | undefined, expected: string): boolean {
   if (!provided) {
     return false;
@@ -121,6 +158,14 @@ function tokensEqualConstantTime(provided: string | undefined, expected: string)
   return timingSafeEqual(a, b);
 }
 
+function safeDecodePathSegment(raw: string): string | null {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return null;
+  }
+}
+
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
@@ -128,7 +173,8 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
     const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
     totalBytes += buf.length;
     if (totalBytes > MAX_JSON_BODY_BYTES) {
-      throw new Error(`Request body exceeds ${MAX_JSON_BODY_BYTES} bytes`);
+      req.destroy();
+      throw new PayloadTooLargeError(MAX_JSON_BODY_BYTES);
     }
     chunks.push(buf);
   }
@@ -158,12 +204,13 @@ function listAllRegisteredProjects(homeDir?: string): UiProjectSummary[] {
     if (!entry.isDirectory() || !SAFE_PROJECT_ID_RE.test(entry.name)) {
       continue;
     }
-    const dbPath = resolveProjectDbPath(entry.name, homeDir);
-    if (!existsSync(dbPath)) {
-      continue;
-    }
-    const db = openNodeSqliteAdapter(dbPath);
+    let db: ReturnType<typeof openNodeSqliteAdapter> | null = null;
     try {
+      const dbPath = resolveProjectDbPath(entry.name, homeDir);
+      if (!existsSync(dbPath)) {
+        continue;
+      }
+      db = openNodeSqliteAdapter(dbPath, { readOnly: true });
       const store = new AgentCarryStore(db);
       const project = store.getProject(entry.name);
       if (!project) {
@@ -201,9 +248,9 @@ function listAllRegisteredProjects(homeDir?: string): UiProjectSummary[] {
         latestCapsuleState: latestCapsule?.state ?? null,
       });
     } catch {
-      // Skip unreadable or non-project directories safely.
+      // Isolate unreadable, symlinked, or corrupted project directories cleanly.
     } finally {
-      db.close();
+      db?.close();
     }
   }
   return summaries;
@@ -213,11 +260,16 @@ function loadProjectDetail(projectId: string, homeDir?: string): UiProjectDetail
   if (!SAFE_PROJECT_ID_RE.test(projectId)) {
     return null;
   }
-  const dbPath = resolveProjectDbPath(projectId, homeDir);
+  let dbPath: string;
+  try {
+    dbPath = resolveProjectDbPath(projectId, homeDir);
+  } catch {
+    return null;
+  }
   if (!existsSync(dbPath)) {
     return null;
   }
-  const db = openNodeSqliteAdapter(dbPath);
+  const db = openNodeSqliteAdapter(dbPath, { readOnly: true });
   try {
     const store = new AgentCarryStore(db);
     const project = store.getProject(projectId);
@@ -240,163 +292,261 @@ function loadProjectDetail(projectId: string, homeDir?: string): UiProjectDetail
 
 /**
  * Starts the local-only AgentCarry governance Web UI on 127.0.0.1 (AC-010).
- * Enforces Host header check, per-session CSRF token, snapshot-locked approvals,
- * and channel-agnostic human confirmation ("APPROVE").
+ * Defaults to strict read-only mode. When `enableApprovals: true`, POST endpoints
+ * require BOTH the per-session CSRF token AND an out-of-band `approvalSecret`
+ * (never served in HTML), plus exact `confirmPhrase === "APPROVE"` and snapshot locks.
  */
 export async function startLocalUiServer(
   options: StartLocalUiServerOptions = {},
 ): Promise<LocalUiServerHandle> {
   const requestedPort = options.port ?? DEFAULT_UI_PORT;
+  const approvalsEnabled = options.enableApprovals === true;
   const sessionToken = randomBytes(32).toString("hex");
-  const html = renderLocalUiHtml(sessionToken);
+  const approvalSecret = approvalsEnabled
+    ? (options.approvalSecret?.trim() || randomBytes(24).toString("hex"))
+    : null;
+  const html = renderLocalUiHtml(sessionToken, approvalsEnabled);
   const humanUiActor: ActorContext = {
     actorType: "human",
     actorId: "human:web-ui",
-    sourceOrigin: "web_ui:local_approved",
+    sourceOrigin: "web_ui:local_out_of_band_approved",
   };
 
   let boundPort = requestedPort;
 
   const server = createServer((req, res) => {
     void (async () => {
-      if (!isAllowedHostHeader(req.headers.host, boundPort)) {
-        sendJson(res, 403, { error: "Forbidden Host header (DNS rebinding protection)" });
-        return;
-      }
-
-      const method = req.method ?? "GET";
-      const parsedUrl = new URL(req.url ?? "/", `http://${LOOPBACK_HOST}:${boundPort}`);
-      const pathname = parsedUrl.pathname;
-
-      if (method === "GET" && pathname === "/") {
-        sendHtml(res, html);
-        return;
-      }
-
-      if (method === "GET" && pathname === "/api/projects") {
-        sendJson(res, 200, { projects: listAllRegisteredProjects(options.homeDir) });
-        return;
-      }
-
-      if (method === "GET" && pathname === "/api/doctor") {
-        const report = runDoctor({
-          ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
-          ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-          skipDefaultGlobalConfigs: true,
-        });
-        sendJson(res, 200, report);
-        return;
-      }
-
-      const detailMatch = /^\/api\/projects\/([^/]+)$/.exec(pathname);
-      if (method === "GET" && detailMatch) {
-        const projectId = decodeURIComponent(detailMatch[1]!);
-        const detail = loadProjectDetail(projectId, options.homeDir);
-        if (!detail) {
-          sendJson(res, 404, { error: `Project not found: ${projectId}` });
-          return;
-        }
-        sendJson(res, 200, detail);
-        return;
-      }
-
-      const actionMatch = /^\/api\/projects\/([^/]+)\/memory\/(promote|quarantine)$/.exec(pathname);
-      if (method === "POST" && actionMatch) {
-        if (!isAllowedOriginHeader(req.headers.origin, boundPort)) {
-          sendJson(res, 403, { error: "Forbidden Origin header" });
-          return;
-        }
-        const providedToken = Array.isArray(req.headers["x-agentcarry-token"])
-          ? req.headers["x-agentcarry-token"][0]
-          : req.headers["x-agentcarry-token"];
-        if (!tokensEqualConstantTime(providedToken, sessionToken)) {
-          sendJson(res, 403, { error: "Missing or invalid X-AgentCarry-Token" });
+      try {
+        if (!isAllowedHostHeader(getSingleHeaderValue(req.headers.host), boundPort)) {
+          sendJson(res, 403, { error: "Forbidden Host header (DNS rebinding protection)" });
           return;
         }
 
-        const projectId = decodeURIComponent(actionMatch[1]!);
-        const action = actionMatch[2]!;
-        if (!SAFE_PROJECT_ID_RE.test(projectId)) {
-          sendJson(res, 400, { error: "Invalid projectId format" });
-          return;
-        }
-        const dbPath = resolveProjectDbPath(projectId, options.homeDir);
-        if (!existsSync(dbPath)) {
-          sendJson(res, 404, { error: `Project not found: ${projectId}` });
+        const method = req.method ?? "GET";
+        const parsedUrl = new URL(req.url ?? "/", `http://${LOOPBACK_HOST}:${boundPort}`);
+        const pathname = parsedUrl.pathname;
+
+        if (method === "GET" && pathname === "/") {
+          sendHtml(res, html);
           return;
         }
 
-        let body: Record<string, unknown>;
-        try {
-          body = await readJsonBody(req);
-        } catch (error) {
-          sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+        if (method === "GET" && pathname === "/api/projects") {
+          sendJson(res, 200, { projects: listAllRegisteredProjects(options.homeDir) });
           return;
         }
 
-        if (body.confirmPhrase !== "APPROVE") {
-          sendJson(res, 403, {
-            error: 'Human confirmation required: confirmPhrase must equal exact word "APPROVE".',
+        if (method === "GET" && pathname === "/api/doctor") {
+          const report = runDoctor({
+            ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+            ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+            skipDefaultGlobalConfigs: true,
           });
-          return;
-        }
-        const entryId = typeof body.entryId === "string" ? body.entryId.trim() : "";
-        const expectedRevision =
-          typeof body.expectedRevision === "number" && Number.isInteger(body.expectedRevision)
-            ? body.expectedRevision
-            : NaN;
-        const expectedContentHash =
-          typeof body.expectedContentHash === "string" ? body.expectedContentHash.trim() : "";
-
-        if (!entryId || !Number.isFinite(expectedRevision) || !expectedContentHash) {
-          sendJson(res, 400, {
-            error: "entryId, integer expectedRevision, and expectedContentHash are required",
-          });
+          sendJson(res, 200, report);
           return;
         }
 
-        const db = openNodeSqliteAdapter(dbPath);
-        try {
-          const store = new AgentCarryStore(db);
-          if (action === "promote") {
-            const replaceEntryIds = Array.isArray(body.replaceEntryIds)
-              ? body.replaceEntryIds.filter((x): x is string => typeof x === "string")
-              : undefined;
-            const result = store.promoteMemoryEntry({
-              projectId,
-              entryId,
-              expectedRevision,
-              expectedContentHash,
-              ...(replaceEntryIds && replaceEntryIds.length > 0 ? { replaceEntryIds } : {}),
-              actor: humanUiActor,
-            });
-            sendJson(res, 200, result);
-          } else {
-            const reason =
-              typeof body.reason === "string" && body.reason.trim().length > 0
-                ? body.reason.trim()
-                : "Quarantined via local Web UI";
-            const result = store.quarantineMemoryEntry({
-              projectId,
-              entryId,
-              expectedRevision,
-              expectedContentHash,
-              reason,
-              actor: humanUiActor,
-            });
-            sendJson(res, 200, result);
+        const detailMatch = /^\/api\/projects\/([^/]+)$/.exec(pathname);
+        if (method === "GET" && detailMatch) {
+          const projectId = safeDecodePathSegment(detailMatch[1]!);
+          if (!projectId) {
+            sendJson(res, 400, { error: "Malformed URL encoding in projectId" });
+            return;
           }
-        } catch (error) {
-          sendJson(res, 409, { error: error instanceof Error ? error.message : String(error) });
-        } finally {
-          db.close();
+          const detail = loadProjectDetail(projectId, options.homeDir);
+          if (!detail) {
+            sendJson(res, 404, { error: `Project not found: ${projectId}` });
+            return;
+          }
+          sendJson(res, 200, detail);
+          return;
         }
-        return;
-      }
 
-      sendJson(res, 404, { error: "Not found" });
+        const actionMatch = /^\/api\/projects\/([^/]+)\/memory\/(promote|quarantine)$/.exec(pathname);
+        if (method === "POST" && actionMatch) {
+          if (!approvalsEnabled || !approvalSecret) {
+            sendJson(res, 403, {
+              error:
+                'Web UI is running in read-only mode. Restart with "ac ui --enable-approvals" or use interactive CLI "ac memory promote/quarantine --human-approved-policy".',
+            });
+            return;
+          }
+          const contentType = getSingleHeaderValue(req.headers["content-type"]) ?? "";
+          if (!contentType.toLowerCase().startsWith("application/json")) {
+            sendJson(res, 415, { error: "Content-Type must be application/json" });
+            return;
+          }
+          if (!isAllowedOriginHeader(getSingleHeaderValue(req.headers.origin), boundPort)) {
+            sendJson(res, 403, { error: "Forbidden Origin header" });
+            return;
+          }
+          const providedToken = getSingleHeaderValue(req.headers["x-agentcarry-token"]);
+          if (!tokensEqualConstantTime(providedToken, sessionToken)) {
+            sendJson(res, 403, { error: "Missing or invalid X-AgentCarry-Token" });
+            return;
+          }
+          const providedSecret = getSingleHeaderValue(req.headers["x-agentcarry-approval-secret"]);
+          if (!tokensEqualConstantTime(providedSecret, approvalSecret)) {
+            sendJson(res, 403, {
+              error: "Missing or invalid X-AgentCarry-Approval-Secret (out-of-band human secret required)",
+            });
+            return;
+          }
+
+          const projectId = safeDecodePathSegment(actionMatch[1]!);
+          if (!projectId || !SAFE_PROJECT_ID_RE.test(projectId)) {
+            sendJson(res, 400, { error: "Invalid or malformed projectId" });
+            return;
+          }
+          const action = actionMatch[2]!;
+          let dbPath: string;
+          try {
+            dbPath = resolveProjectDbPath(projectId, options.homeDir);
+          } catch {
+            sendJson(res, 400, { error: "Unsafe project DB path" });
+            return;
+          }
+          if (!existsSync(dbPath)) {
+            sendJson(res, 404, { error: `Project not found: ${projectId}` });
+            return;
+          }
+
+          let body: Record<string, unknown>;
+          try {
+            body = await readJsonBody(req);
+          } catch (error) {
+            if (error instanceof PayloadTooLargeError) {
+              sendJson(res, 413, { error: error.message });
+              return;
+            }
+            sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+            return;
+          }
+
+          if (body.confirmPhrase !== "APPROVE") {
+            sendJson(res, 403, {
+              error: 'Human confirmation required: confirmPhrase must equal exact word "APPROVE".',
+            });
+            return;
+          }
+          const entryId = typeof body.entryId === "string" ? body.entryId.trim() : "";
+          const expectedRevision =
+            typeof body.expectedRevision === "number" && Number.isInteger(body.expectedRevision)
+              ? body.expectedRevision
+              : NaN;
+          const expectedContentHash =
+            typeof body.expectedContentHash === "string" ? body.expectedContentHash.trim() : "";
+
+          if (!entryId || !Number.isFinite(expectedRevision) || !expectedContentHash) {
+            sendJson(res, 400, {
+              error: "entryId, integer expectedRevision, and expectedContentHash are required",
+            });
+            return;
+          }
+
+          const db = openNodeSqliteAdapter(dbPath);
+          try {
+            runMigrations(db);
+            const store = new AgentCarryStore(db);
+            const project = store.getProject(projectId);
+            const scopes = store.listScopes(projectId);
+            if (action === "promote") {
+              const replaceEntryIds = Array.isArray(body.replaceEntryIds)
+                ? body.replaceEntryIds.filter((x): x is string => typeof x === "string")
+                : undefined;
+              let reservedPrimeBaseTokens: number | undefined;
+              if (project && scopes.length > 0) {
+                const maxOverhead = Math.max(
+                  ...scopes.map((s) =>
+                    estimatePrimeBaseOverheadTokens({
+                      project,
+                      scope: s,
+                    }),
+                  ),
+                );
+                reservedPrimeBaseTokens = maxOverhead;
+              }
+              const result = store.promoteMemoryEntry({
+                projectId,
+                entryId,
+                expectedRevision,
+                expectedContentHash,
+                ...(replaceEntryIds && replaceEntryIds.length > 0 ? { replaceEntryIds } : {}),
+                ...(reservedPrimeBaseTokens !== undefined ? { reservedPrimeBaseTokens } : {}),
+                actor: humanUiActor,
+              });
+              sendJson(res, 200, result);
+            } else {
+              const reason =
+                typeof body.reason === "string" && body.reason.trim().length > 0
+                  ? body.reason.trim()
+                  : "Quarantined via local Web UI";
+              const result = store.quarantineMemoryEntry({
+                projectId,
+                entryId,
+                expectedRevision,
+                expectedContentHash,
+                reason,
+                actor: humanUiActor,
+              });
+              // Re-export existing managed PROJECT_INDEX.md files safely so quarantined L1 rules
+              // are purged from disk snapshots without ever overwriting manual edits.
+              const reexportedWorktrees: string[] = [];
+              const skippedReexports: Array<{ worktreePath: string; reason: string }> = [];
+              const seenPaths = new Set<string>();
+              for (const s of scopes) {
+                if (seenPaths.has(s.worktreePath) || !existsSync(s.worktreePath)) {
+                  continue;
+                }
+                seenPaths.add(s.worktreePath);
+                const indexPath = join(s.worktreePath, ".agentcarry", "PROJECT_INDEX.md");
+                if (!existsSync(indexPath)) {
+                  continue;
+                }
+                try {
+                  exportProjectIndex({
+                    cwd: s.worktreePath,
+                    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+                  });
+                  reexportedWorktrees.push(s.worktreePath);
+                } catch (reErr) {
+                  skippedReexports.push({
+                    worktreePath: s.worktreePath,
+                    reason: reErr instanceof Error ? reErr.message : String(reErr),
+                  });
+                }
+              }
+              sendJson(res, 200, { ...result, reexportedWorktrees, skippedReexports });
+            }
+          } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            if (error instanceof EntityNotFoundError) {
+              sendJson(res, 404, { error: msg });
+            } else if (error instanceof SecurityGateError) {
+              sendJson(res, 403, { error: msg });
+            } else if (error instanceof RevisionConflictError || error instanceof StoreError) {
+              sendJson(res, 409, { error: msg });
+            } else {
+              sendJson(res, 500, { error: msg });
+            }
+          } finally {
+            db.close();
+          }
+          return;
+        }
+
+        sendJson(res, 404, { error: "Not found" });
+      } catch (error) {
+        sendJson(res, 500, {
+          error: error instanceof Error ? error.message : "Internal server error",
+        });
+      }
     })();
   });
+
+  server.requestTimeout = 15_000;
+  server.headersTimeout = 10_000;
+  server.keepAliveTimeout = 5_000;
 
   await new Promise<void>((resolvePromise, rejectPromise) => {
     server.once("error", rejectPromise);
@@ -414,12 +564,16 @@ export async function startLocalUiServer(
     port: boundPort,
     url: `http://${LOOPBACK_HOST}:${boundPort}/`,
     sessionToken,
+    approvalsEnabled,
+    approvalSecret,
     close: () =>
       new Promise<void>((resolveClose, rejectClose) => {
+        server.closeIdleConnections?.();
         server.close((err) => {
           if (err) rejectClose(err);
           else resolveClose();
         });
+        server.closeAllConnections?.();
       }),
   };
 }

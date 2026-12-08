@@ -366,7 +366,7 @@ function assembleDynamicSuffix(
     sections.push(["### Suspended Watchlist", ...suspended.map((c) => c.line)].join("\n"));
   }
 
-  if (selected.length === 0 && prunedCount === 0) {
+  if (selected.length === 0 && prunedCount === 0 && noticeStyle !== "none") {
     sections.push("### Active Work\n- (no active handoff or open tasks in this scope)");
   }
 

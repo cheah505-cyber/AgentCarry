@@ -1,4 +1,5 @@
-import { SecurityGateError } from "../../security/index.js";
+import { SecurityGateError, scanTextForSecrets } from "../../security/index.js";
+import { runMigrations } from "../db/migrations.js";
 import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
 import {
   AgentCarryStore,
@@ -82,14 +83,53 @@ function normalizeTitleKey(title: string): string {
 
 function clampTextToTokenBudget(text: string, maxTokens: number): string {
   const normalized = text.replace(/\s+/g, " ").trim();
-  if (estimateBilingualTokens(normalized) <= maxTokens) {
+  const safeMax = Math.max(8, maxTokens);
+  if (estimateBilingualTokens(normalized) <= safeMax) {
     return normalized;
   }
-  let end = normalized.length;
-  while (end > 24 && estimateBilingualTokens(`${normalized.slice(0, end)}...`) > maxTokens) {
-    end = Math.floor(end * 0.8);
+  let low = 1;
+  let high = normalized.length;
+  let best = normalized.slice(0, 1);
+  while (low <= high) {
+    const mid = Math.floor((low + high) / 2);
+    const candidate = `${normalized.slice(0, mid).trim()}...`;
+    if (estimateBilingualTokens(candidate) <= safeMax) {
+      best = candidate;
+      low = mid + 1;
+    } else {
+      high = mid - 1;
+    }
   }
-  return `${normalized.slice(0, Math.max(24, end)).trim()}...`;
+  return best;
+}
+
+function fitCandidateBodyToSingleL1Budget(
+  title: string,
+  rawBody: string,
+  originWhy: string,
+  triggerCond: string,
+): string {
+  const overhead =
+    estimateBilingualTokens(title) +
+    estimateBilingualTokens(originWhy) +
+    estimateBilingualTokens(triggerCond) +
+    6;
+  const availableBodyTokens = Math.max(12, MAX_SINGLE_L1_MEMORY_TOKENS - overhead);
+  return clampTextToTokenBudget(rawBody, availableBodyTokens);
+}
+
+function findSecretRuleInCandidate(candidate: CandidateMemoryProposal): string | null {
+  for (const field of [candidate.title, candidate.body, candidate.originWhy, candidate.triggerCond]) {
+    const hits = scanTextForSecrets(field);
+    if (hits.length > 0) {
+      return hits[0]!.ruleId;
+    }
+  }
+  return null;
+}
+
+function sanitizeTitleForRejection(title: string): string {
+  return scanTextForSecrets(title).length > 0 ? "[REDACTED_SECRET_TITLE]" : title;
 }
 
 /**
@@ -106,7 +146,10 @@ export function distillScopedMemory(options: DistillMemoryOptions): DistillMemor
 
   const maxProposals = Math.max(1, Math.min(50, options.maxProposals ?? DEFAULT_MAX_CANDIDATES));
   const dryRun = options.dryRun === true;
-  const db = openNodeSqliteAdapter(bound.dbPath);
+  const db = openNodeSqliteAdapter(bound.dbPath, dryRun ? { readOnly: true } : undefined);
+  if (!dryRun) {
+    runMigrations(db);
+  }
   const store = new AgentCarryStore(db);
 
   try {
@@ -116,7 +159,11 @@ export function distillScopedMemory(options: DistillMemoryOptions): DistillMemor
     }
 
     const existingEntries = store.listMemoryEntries(bound.projectId);
-    const existingTitleKeys = new Set(existingEntries.map((e) => normalizeTitleKey(e.title)));
+    const existingTitleKeys = new Set(
+      existingEntries
+        .filter((e) => e.state === "active" || e.state === "proposed" || e.state === "quarantined")
+        .map((e) => normalizeTitleKey(e.title)),
+    );
 
     const tasks = store.listTasks(bound.projectId, bound.scopeId);
     const verifiedDoneTasks = tasks.filter(
@@ -134,7 +181,7 @@ export function distillScopedMemory(options: DistillMemoryOptions): DistillMemor
           gitHeadSha?: unknown;
           headSha?: unknown;
         };
-        if (ev.passed === false) {
+        if (ev.passed !== true) {
           continue;
         }
         const sha = typeof ev.gitHeadSha === "string" ? ev.gitHeadSha : typeof ev.headSha === "string" ? ev.headSha : null;
@@ -145,11 +192,15 @@ export function distillScopedMemory(options: DistillMemoryOptions): DistillMemor
         continue;
       }
       const title = clampTextToTokenBudget(`Verified pattern from ${task.taskId}: ${task.title}`, 40);
-      const body = clampTextToTokenBudget(
+      const originWhy = `Distilled from verified completed task ${task.taskId} in scope ${bound.scopeId} (task:${task.taskId})`;
+      const triggerCond = `When modifying code or tests related to ${task.taskId}`;
+      const body = fitCandidateBodyToSingleL1Budget(
+        title,
         `Completed and verified task ${task.taskId} ("${task.title}")${
           task.acceptanceCommand ? ` via acceptance command "${task.acceptanceCommand}"` : ""
         }. Preserve this verified behavior when modifying related modules.`,
-        MAX_SINGLE_L1_MEMORY_TOKENS - 30,
+        originWhy,
+        triggerCond,
       );
       const anchors = [`task:${task.taskId}`];
       if (verifiedCommit) {
@@ -159,8 +210,8 @@ export function distillScopedMemory(options: DistillMemoryOptions): DistillMemor
         category: "convention",
         title,
         body,
-        originWhy: `Distilled from verified completed task ${task.taskId} in scope ${bound.scopeId} (task:${task.taskId})`,
-        triggerCond: `When modifying code or tests related to ${task.taskId}`,
+        originWhy,
+        triggerCond,
         extraAnchors: anchors,
       });
     }
@@ -173,9 +224,13 @@ export function distillScopedMemory(options: DistillMemoryOptions): DistillMemor
         `Hibernation lesson (${cap.capsuleId.slice(0, 12)}): ${cap.reason || cap.resumeCondition}`,
         40,
       );
-      const body = clampTextToTokenBudget(
+      const originWhy = `Distilled from hibernation capsule ${cap.capsuleId} (file:.agentcarry/project.toml:1)`;
+      const triggerCond = "When resuming work after a hibernation or context switch";
+      const body = fitCandidateBodyToSingleL1Budget(
+        title,
         `Hibernation snapshot on ${cap.gitRef}: ${cap.summaryText}`,
-        MAX_SINGLE_L1_MEMORY_TOKENS - 30,
+        originWhy,
+        triggerCond,
       );
       const anchors = [
         `file:.agentcarry/project.toml:1`,
@@ -187,15 +242,27 @@ export function distillScopedMemory(options: DistillMemoryOptions): DistillMemor
         category: "overview",
         title,
         body,
-        originWhy: `Distilled from hibernation capsule ${cap.capsuleId} (file:.agentcarry/project.toml:1)`,
-        triggerCond: "When resuming work after a hibernation or context switch",
+        originWhy,
+        triggerCond,
         extraAnchors: anchors,
       });
     }
 
     let duplicateCount = 0;
     const deduped: CandidateMemoryProposal[] = [];
+    const proposed: MemoryEntryRecord[] = [];
+    const quarantined: MemoryEntryRecord[] = [];
+    const rejected: RejectedProposalItem[] = [];
+
     for (const candidate of rawCandidates) {
+      const secretRule = findSecretRuleInCandidate(candidate);
+      if (secretRule) {
+        rejected.push({
+          title: sanitizeTitleForRejection(candidate.title),
+          reason: `SECRET_DETECTED (${secretRule}): redacted from preview and persistence`,
+        });
+        continue;
+      }
       const key = normalizeTitleKey(candidate.title);
       if (existingTitleKeys.has(key)) {
         duplicateCount += 1;
@@ -207,10 +274,6 @@ export function distillScopedMemory(options: DistillMemoryOptions): DistillMemor
         break;
       }
     }
-
-    const proposed: MemoryEntryRecord[] = [];
-    const quarantined: MemoryEntryRecord[] = [];
-    const rejected: RejectedProposalItem[] = [];
 
     if (!dryRun) {
       for (const candidate of deduped) {
@@ -236,7 +299,7 @@ export function distillScopedMemory(options: DistillMemoryOptions): DistillMemor
           }
         } catch (error) {
           rejected.push({
-            title: candidate.title,
+            title: sanitizeTitleForRejection(candidate.title),
             reason:
               error instanceof SecurityGateError || error instanceof Error
                 ? error.message
@@ -276,6 +339,8 @@ function parseRuleSectionsFromMarkdown(markdown: string): ParsedMarkdownSection[
   let currentTitle: string | null = null;
   let currentStartLine = 1;
   let currentLines: string[] = [];
+  let inFence = false;
+  let fenceChar = "";
 
   const flush = (): void => {
     if (!currentTitle) {
@@ -286,7 +351,7 @@ function parseRuleSectionsFromMarkdown(markdown: string): ParsedMarkdownSection[
       .filter((l) => l.length > 0 && !l.startsWith("<!--"))
       .join(" ")
       .trim();
-    if (body.length >= 16) {
+    if (body.length >= 8) {
       sections.push({
         title: currentTitle,
         body,
@@ -297,6 +362,21 @@ function parseRuleSectionsFromMarkdown(markdown: string): ParsedMarkdownSection[
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i]!;
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]![0]!;
+      if (!inFence) {
+        inFence = true;
+        fenceChar = marker;
+      } else if (marker === fenceChar) {
+        inFence = false;
+        fenceChar = "";
+      }
+      continue;
+    }
+    if (inFence) {
+      continue;
+    }
     const headingMatch = /^#{2,3}\s+(.+?)\s*$/.exec(line);
     if (headingMatch) {
       flush();
@@ -308,6 +388,18 @@ function parseRuleSectionsFromMarkdown(markdown: string): ParsedMarkdownSection[
     }
   }
   flush();
+
+  // Fallback for single-H1 rule docs with bullet lists and no ##/### headings.
+  if (sections.length === 0) {
+    const topLines = lines
+      .map((l) => l.trim())
+      .filter((l) => l.length > 0 && !l.startsWith("<!--") && !l.startsWith("#"));
+    const body = topLines.join(" ").trim();
+    if (body.length >= 16) {
+      const h1 = lines.find((l) => /^#\s+/.test(l))?.replace(/^#\s+/, "").trim() || "Root Rules";
+      sections.push({ title: h1, body, startLine: 1 });
+    }
+  }
   return sections;
 }
 
@@ -332,6 +424,7 @@ export function importRulesToMemory(options: ImportRulesOptions): ImportRulesRes
 
   const sourceFiles: string[] = [];
   const rawCandidates: CandidateMemoryProposal[] = [];
+  const rejected: RejectedProposalItem[] = [];
 
   for (const relPath of candidateRelPaths) {
     let fileRead: ReturnType<typeof readSmallRegularBytesUnderRoot> | null = null;
@@ -345,8 +438,14 @@ export function importRulesToMemory(options: ImportRulesOptions): ImportRulesRes
       const code = (error as NodeJS.ErrnoException | undefined)?.code;
       if (code === "ENOENT") {
         fileRead = null;
-      } else {
+      } else if (options.filePath) {
         throw error;
+      } else {
+        rejected.push({
+          title: `[${relPath}]`,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+        continue;
       }
     }
     if (!fileRead) {
@@ -361,19 +460,24 @@ export function importRulesToMemory(options: ImportRulesOptions): ImportRulesRes
     for (const section of sections) {
       const anchor = `file:${relPath}:${section.startLine}`;
       const title = clampTextToTokenBudget(`[${relPath}] ${section.title}`, 40);
-      const body = clampTextToTokenBudget(section.body, MAX_SINGLE_L1_MEMORY_TOKENS - 30);
+      const originWhy = `Imported from ${relPath} section "${section.title}" (${anchor})`;
+      const triggerCond = `When working in this repository (${relPath})`;
+      const body = fitCandidateBodyToSingleL1Budget(title, section.body, originWhy, triggerCond);
       rawCandidates.push({
         category: "convention",
         title,
         body,
-        originWhy: `Imported from ${relPath} section "${section.title}" (${anchor})`,
-        triggerCond: `When working in this repository (${relPath})`,
+        originWhy,
+        triggerCond,
         extraAnchors: [anchor],
       });
     }
   }
 
-  const db = openNodeSqliteAdapter(bound.dbPath);
+  const db = openNodeSqliteAdapter(bound.dbPath, dryRun ? { readOnly: true } : undefined);
+  if (!dryRun) {
+    runMigrations(db);
+  }
   const store = new AgentCarryStore(db);
 
   try {
@@ -383,11 +487,23 @@ export function importRulesToMemory(options: ImportRulesOptions): ImportRulesRes
     }
 
     const existingEntries = store.listMemoryEntries(bound.projectId);
-    const existingTitleKeys = new Set(existingEntries.map((e) => normalizeTitleKey(e.title)));
+    const existingTitleKeys = new Set(
+      existingEntries
+        .filter((e) => e.state === "active" || e.state === "proposed" || e.state === "quarantined")
+        .map((e) => normalizeTitleKey(e.title)),
+    );
 
     let duplicateCount = 0;
     const deduped: CandidateMemoryProposal[] = [];
     for (const candidate of rawCandidates) {
+      const secretRule = findSecretRuleInCandidate(candidate);
+      if (secretRule) {
+        rejected.push({
+          title: sanitizeTitleForRejection(candidate.title),
+          reason: `SECRET_DETECTED (${secretRule}) at ${candidate.extraAnchors[0] ?? "unknown"}: redacted from preview and persistence`,
+        });
+        continue;
+      }
       const key = normalizeTitleKey(candidate.title);
       if (existingTitleKeys.has(key)) {
         duplicateCount += 1;
@@ -402,7 +518,6 @@ export function importRulesToMemory(options: ImportRulesOptions): ImportRulesRes
 
     const proposed: MemoryEntryRecord[] = [];
     const quarantined: MemoryEntryRecord[] = [];
-    const rejected: RejectedProposalItem[] = [];
 
     if (!dryRun) {
       for (const candidate of deduped) {
@@ -428,7 +543,7 @@ export function importRulesToMemory(options: ImportRulesOptions): ImportRulesRes
           }
         } catch (error) {
           rejected.push({
-            title: candidate.title,
+            title: sanitizeTitleForRejection(candidate.title),
             reason:
               error instanceof SecurityGateError || error instanceof Error
                 ? error.message

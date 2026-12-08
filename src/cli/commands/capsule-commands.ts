@@ -4,6 +4,7 @@ import { hibernateScopedProject, wakeScopedProject } from "../../core/index.js";
 import {
   buildCliActor,
   parsePositiveIntFlag,
+  rejectEmptyStringFlags,
   type CliIo,
 } from "../shared.js";
 
@@ -71,6 +72,9 @@ export function handleHibernateCommand(args: readonly string[], io: CliIo): numb
   if (parsed.values.help) {
     io.stdout(HIBERNATE_HELP_TEXT);
     return 0;
+  }
+  if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "actor-id", "idempotency-key"], io)) {
+    return 2;
   }
 
   try {
@@ -166,6 +170,9 @@ export function handleWakeCommand(args: readonly string[], io: CliIo): number {
   if (parsed.values.help) {
     io.stdout(WAKE_HELP_TEXT);
     return 0;
+  }
+  if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "actor-id", "idempotency-key"], io)) {
+    return 2;
   }
 
   try {

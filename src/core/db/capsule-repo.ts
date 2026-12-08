@@ -8,6 +8,8 @@ import {
   actorFingerprint,
   estimateBilingualTokens,
   normalizeIdempotencyKey,
+  sanitizeActorForBlockedAudit,
+  sanitizeBlockedEntityId,
   sha256Hex,
 } from "./store-helpers.js";
 import {
@@ -69,20 +71,25 @@ function normalizeIdList(values: readonly string[] | undefined): string[] {
   );
 }
 
-function assertNoSecretsInCapsuleFields(fields: Record<string, string | undefined | null>): void {
+function findFirstSecretInCapsuleFields(
+  fields: Record<string, string | readonly string[] | undefined | null>,
+): { readonly field: string; readonly rules: readonly string[] } | null {
   for (const [field, value] of Object.entries(fields)) {
     if (!value) {
       continue;
     }
-    const matches = scanTextForSecrets(value);
-    if (matches.length > 0) {
-      throw new SecurityGateError(
-        "SECRET_DETECTED",
-        `Refusing to persist capsule field "${field}": detected high-confidence secret (${matches[0]!.ruleId})`,
-        { field, rules: matches.map((m) => m.ruleId) },
-      );
+    const values = typeof value === "string" ? [value] : value;
+    for (const item of values) {
+      if (!item) {
+        continue;
+      }
+      const matches = scanTextForSecrets(item);
+      if (matches.length > 0) {
+        return { field, rules: matches.map((m) => m.ruleId) };
+      }
     }
   }
+  return null;
 }
 
 export class CapsuleRepository {
@@ -92,11 +99,27 @@ export class CapsuleRepository {
     this.#core = core;
   }
 
+  #hasCapsulesTable(): boolean {
+    const row = this.#core.db.get<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'capsules'",
+    );
+    return Boolean(row);
+  }
+
   hibernateProject(input: HibernateProjectInput): MutationResult<CapsuleRecord> {
     const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
     const reason = (input.reason ?? "").trim();
     const resumeCondition = (input.resumeCondition ?? "").trim();
     const summaryText = input.summaryText.trim();
+    if (input.capsuleId !== undefined) {
+      const trimmedId = input.capsuleId.trim();
+      if (!/^[a-zA-Z0-9._:-]{1,128}$/.test(trimmedId)) {
+        throw new StoreError(
+          "INVALID_CAPSULE",
+          `Invalid capsuleId "${input.capsuleId}": must match /^[a-zA-Z0-9._:-]{1,128}$/`,
+        );
+      }
+    }
     if (!summaryText) {
       throw new StoreError("INVALID_CAPSULE", "Capsule summaryText must be non-empty");
     }
@@ -104,18 +127,63 @@ export class CapsuleRepository {
       throw new StoreError("INVALID_CAPSULE", "Capsule gitDirtyCount must be a non-negative integer");
     }
 
-    assertNoSecretsInCapsuleFields({
+    const inProgressTaskIds = normalizeIdList(input.inProgressTaskIds);
+    const readyTaskIds = normalizeIdList(input.readyTaskIds);
+    const suspendedTaskIds = normalizeIdList(input.suspendedTaskIds);
+    const l1MemoryIds = normalizeIdList(input.l1MemoryIds);
+    const activeHandoffId = input.activeHandoffId?.trim() || null;
+
+    const secretHit = findFirstSecretInCapsuleFields({
       capsuleId: input.capsuleId,
       reason,
       resumeCondition,
       summaryText,
       gitRef: input.gitRef,
       gitHeadSha: input.gitHeadSha,
-      activeHandoffId: input.activeHandoffId,
+      activeHandoffId,
+      inProgressTaskIds,
+      readyTaskIds,
+      suspendedTaskIds,
+      l1MemoryIds,
       actorId: input.actor.actorId,
       sourceOrigin: input.actor.sourceOrigin,
       idempotencyKey,
     });
+    if (secretHit) {
+      try {
+        const project = this.#core.db.get<{ workspace_id: string }>(
+          "SELECT workspace_id FROM projects WHERE project_id = ?",
+          [input.projectId],
+        );
+        if (project) {
+          this.#core.db.transaction(() => {
+            this.#core.appendEvent({
+              workspaceId: String(project.workspace_id),
+              projectId: input.projectId,
+              scopeId: input.scopeId,
+              entityType: "capsule",
+              entityId: sanitizeBlockedEntityId(input.capsuleId, "capsule"),
+              entityRevision: 1,
+              eventType: "capsule.write_blocked_secret",
+              actor: sanitizeActorForBlockedAudit(input.actor),
+              idempotencyKey: null,
+              requestFingerprint: null,
+              before: null,
+              after: null,
+              payload: { field: secretHit.field, rules: secretHit.rules },
+              now: new Date().toISOString(),
+            });
+          });
+        }
+      } catch {
+        // Never allow audit logging failure to mask the security rejection.
+      }
+      throw new SecurityGateError(
+        "SECRET_DETECTED",
+        `Refusing to persist capsule field "${secretHit.field}": detected high-confidence secret (${secretHit.rules[0]})`,
+        { field: secretHit.field, rules: [...secretHit.rules] },
+      );
+    }
 
     const summaryBytes = Buffer.byteLength(summaryText, "utf8");
     if (summaryBytes > MAX_CAPSULE_SUMMARY_BYTES) {
@@ -132,27 +200,15 @@ export class CapsuleRepository {
       );
     }
 
-    const inProgressTaskIds = normalizeIdList(input.inProgressTaskIds);
-    const readyTaskIds = normalizeIdList(input.readyTaskIds);
-    const suspendedTaskIds = normalizeIdList(input.suspendedTaskIds);
-    const l1MemoryIds = normalizeIdList(input.l1MemoryIds);
-    const activeHandoffId = input.activeHandoffId?.trim() || null;
-
+    // Idempotency fingerprint binds strictly to explicit caller parameters so post-commit
+    // retries with the same key replay cleanly even if live tasks/git state later move.
     const fingerprint = sha256Hex({
       op: "hibernateProject",
       projectId: input.projectId,
       scopeId: input.scopeId,
+      capsuleId: input.capsuleId?.trim() || null,
       reason,
       resumeCondition,
-      gitRef: input.gitRef,
-      gitHeadSha: input.gitHeadSha,
-      gitDirtyCount: input.gitDirtyCount,
-      inProgressTaskIds,
-      readyTaskIds,
-      suspendedTaskIds,
-      activeHandoffId,
-      l1MemoryIds,
-      summaryText,
       expectedProjectRevision: input.expectedProjectRevision ?? null,
       actor: actorFingerprint(input.actor),
     });
@@ -217,12 +273,15 @@ export class CapsuleRepository {
           tokenCount: prior.tokenCount,
           revision: nextPriorRev,
         });
-        this.#core.db.run(
+        const supRes = this.#core.db.run(
           `UPDATE capsules
            SET state = 'superseded', revision = ?, content_hash = ?, updated_at = ?
            WHERE capsule_id = ? AND revision = ?`,
           [nextPriorRev, priorHash, now, prior.capsuleId, prior.revision],
         );
+        if (supRes.changes !== 1) {
+          throw new RevisionConflictError(prior.capsuleId, prior.revision, nextPriorRev);
+        }
         const superseded = this.#requireCapsule(project.projectId, prior.capsuleId);
         this.#core.appendEvent({
           workspaceId: project.workspaceId,
@@ -306,12 +365,15 @@ export class CapsuleRepository {
         tokenBudget: project.tokenBudget,
         revision: nextProjectRev,
       });
-      this.#core.db.run(
+      const projHibRes = this.#core.db.run(
         `UPDATE projects
          SET state = 'HIBERNATED', revision = ?, content_hash = ?, updated_at = ?
          WHERE project_id = ? AND revision = ?`,
         [nextProjectRev, nextProjectHash, now, project.projectId, project.revision],
       );
+      if (projHibRes.changes !== 1) {
+        throw new RevisionConflictError(project.projectId, project.revision, nextProjectRev);
+      }
       const updatedProject = this.#core.requireProject(project.projectId);
       this.#core.appendEvent({
         workspaceId: project.workspaceId,
@@ -361,12 +423,19 @@ export class CapsuleRepository {
     const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
     const note = (input.note ?? "").trim();
 
-    assertNoSecretsInCapsuleFields({
+    const secretHit = findFirstSecretInCapsuleFields({
       note,
       actorId: input.actor.actorId,
       sourceOrigin: input.actor.sourceOrigin,
       idempotencyKey,
     });
+    if (secretHit) {
+      throw new SecurityGateError(
+        "SECRET_DETECTED",
+        `Refusing to persist wake field "${secretHit.field}": detected high-confidence secret (${secretHit.rules[0]})`,
+        { field: secretHit.field, rules: [...secretHit.rules] },
+      );
+    }
 
     const fingerprint = sha256Hex({
       op: "wakeProject",
@@ -470,12 +539,15 @@ export class CapsuleRepository {
           revision: nextCapRev,
           wokenAt: now,
         });
-        this.#core.db.run(
+        const wakeCapRes = this.#core.db.run(
           `UPDATE capsules
            SET state = 'woken', revision = ?, content_hash = ?, updated_at = ?, woken_at = ?
            WHERE capsule_id = ? AND revision = ?`,
           [nextCapRev, capHash, now, now, activeCapsule.capsuleId, activeCapsule.revision],
         );
+        if (wakeCapRes.changes !== 1) {
+          throw new RevisionConflictError(activeCapsule.capsuleId, activeCapsule.revision, nextCapRev);
+        }
         wokenCapsule = this.#requireCapsule(project.projectId, activeCapsule.capsuleId);
         this.#core.appendEvent({
           workspaceId: project.workspaceId,
@@ -505,12 +577,15 @@ export class CapsuleRepository {
         tokenBudget: project.tokenBudget,
         revision: nextProjectRev,
       });
-      this.#core.db.run(
+      const wakeProjRes = this.#core.db.run(
         `UPDATE projects
          SET state = 'ACTIVE', revision = ?, content_hash = ?, updated_at = ?
          WHERE project_id = ? AND revision = ?`,
         [nextProjectRev, nextProjectHash, now, project.projectId, project.revision],
       );
+      if (wakeProjRes.changes !== 1) {
+        throw new RevisionConflictError(project.projectId, project.revision, nextProjectRev);
+      }
       const updatedProject = this.#core.requireProject(project.projectId);
       const resultRecord: WakeProjectRecord = {
         project: updatedProject,
@@ -539,6 +614,9 @@ export class CapsuleRepository {
   }
 
   getActiveCapsule(projectId: string): CapsuleRecord | undefined {
+    if (!this.#hasCapsulesTable()) {
+      return undefined;
+    }
     const row = this.#core.db.get(
       "SELECT * FROM capsules WHERE project_id = ? AND state = 'active' LIMIT 1",
       [projectId],
@@ -547,6 +625,9 @@ export class CapsuleRepository {
   }
 
   getLatestCapsule(projectId: string): CapsuleRecord | undefined {
+    if (!this.#hasCapsulesTable()) {
+      return undefined;
+    }
     const row = this.#core.db.get(
       "SELECT * FROM capsules WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
       [projectId],
@@ -555,6 +636,9 @@ export class CapsuleRepository {
   }
 
   listCapsules(projectId: string): CapsuleRecord[] {
+    if (!this.#hasCapsulesTable()) {
+      return [];
+    }
     const rows = this.#core.db.all(
       "SELECT * FROM capsules WHERE project_id = ? ORDER BY created_at DESC, rowid DESC",
       [projectId],

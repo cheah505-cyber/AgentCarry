@@ -21,8 +21,26 @@ function validateServerName(serverName: string | undefined): string {
   return name;
 }
 
+function validateCommand(command: string | undefined): string {
+  if (command === undefined) {
+    return "ac";
+  }
+  const trimmed = command.trim();
+  if (!trimmed || /[\r\n\0]/.test(trimmed)) {
+    throw new Error("Invalid command: must be non-empty and contain no control characters");
+  }
+  return trimmed;
+}
+
 function buildMcpArgs(cwd?: string): string[] {
-  return cwd ? ["mcp", "--cwd", cwd] : ["mcp"];
+  if (cwd !== undefined) {
+    const trimmed = cwd.trim();
+    if (!trimmed || /[\r\n\0]/.test(trimmed)) {
+      throw new Error("Invalid cwd: must be non-empty and contain no control characters");
+    }
+    return ["mcp", "--cwd", trimmed];
+  }
+  return ["mcp"];
 }
 
 /**
@@ -30,7 +48,7 @@ function buildMcpArgs(cwd?: string): string[] {
  */
 export function renderCursorMcpConfig(options: EcosystemMcpConfigOptions = {}): string {
   const serverName = validateServerName(options.serverName);
-  const command = options.command ?? "ac";
+  const command = validateCommand(options.command);
   const payload = {
     mcpServers: {
       [serverName]: {
@@ -68,7 +86,7 @@ export function renderCursorRulesMdc(): string {
  */
 export function renderAntigravityMcpConfig(options: EcosystemMcpConfigOptions = {}): string {
   const serverName = validateServerName(options.serverName);
-  const command = options.command ?? "ac";
+  const command = validateCommand(options.command);
   const payload = {
     mcpServers: {
       [serverName]: {
@@ -86,7 +104,7 @@ export function renderAntigravityMcpConfig(options: EcosystemMcpConfigOptions = 
  */
 export function renderGeminiCliConfig(options: EcosystemMcpConfigOptions = {}): string {
   const serverName = validateServerName(options.serverName);
-  const command = options.command ?? "ac";
+  const command = validateCommand(options.command);
   const payload = {
     mcpServers: {
       [serverName]: {

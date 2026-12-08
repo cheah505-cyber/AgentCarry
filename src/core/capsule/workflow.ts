@@ -1,9 +1,12 @@
 import { execFileSync } from "node:child_process";
 
+import { runMigrations } from "../db/migrations.js";
 import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
 import {
   AgentCarryStore,
   EntityNotFoundError,
+  MAX_CAPSULE_SUMMARY_TOKENS,
+  estimateBilingualTokens,
   type ActorContext,
   type CapsuleRecord,
   type ProjectRecord,
@@ -55,7 +58,20 @@ function probeGitWorktreeSnapshot(worktreePath: string): GitWorktreeSnapshot {
       },
     );
     if (rawStatus.length > 0) {
-      dirtyCount = rawStatus.split("\0").filter((entry) => entry.length > 0).length;
+      // git status --porcelain=v1 -z emits two NUL-terminated entries for renames/copies (R/C):
+      // "<XY> <new_path>\0<orig_path>\0". Skip the paired original path so a single `git mv` counts as 1.
+      const entries = rawStatus.split("\0");
+      for (let i = 0; i < entries.length; i += 1) {
+        const entry = entries[i];
+        if (!entry) {
+          continue;
+        }
+        dirtyCount += 1;
+        const xy = entry.slice(0, 2);
+        if (xy.includes("R") || xy.includes("C")) {
+          i += 1;
+        }
+      }
     }
   } catch {
     dirtyCount = 0;
@@ -86,13 +102,21 @@ function buildDefaultCapsuleSummary(args: {
     parts.push(`Resume condition: ${args.resumeCondition}.`);
   }
   parts.push(
-    `Tasks: in_progress=[${args.inProgressIds.join(",") || "none"}], ready=[${args.readyIds.slice(0, 8).join(",") || "none"}], suspended=[${args.suspendedIds.join(",") || "none"}].`,
+    `Tasks: in_progress=[${args.inProgressIds.slice(0, 6).join(",") || "none"}], ready=[${args.readyIds.slice(0, 6).join(",") || "none"}], suspended=[${args.suspendedIds.slice(0, 6).join(",") || "none"}].`,
   );
   if (args.activeHandoffNext) {
-    const compactNext = args.activeHandoffNext.replace(/\s+/g, " ").trim().slice(0, 220);
+    const compactNext = args.activeHandoffNext.replace(/\s+/g, " ").trim().slice(0, 200);
     parts.push(`Next: ${compactNext}`);
   }
-  return parts.join(" ");
+  const combined = parts.join(" ");
+  if (estimateBilingualTokens(combined) <= MAX_CAPSULE_SUMMARY_TOKENS) {
+    return combined;
+  }
+  let end = combined.length;
+  while (end > 16 && estimateBilingualTokens(`${combined.slice(0, end)}...`) > MAX_CAPSULE_SUMMARY_TOKENS) {
+    end = Math.floor(end * 0.8);
+  }
+  return `${combined.slice(0, Math.max(16, end)).trim()}...`;
 }
 
 export interface HibernateScopedProjectOptions {
@@ -127,6 +151,7 @@ export function hibernateScopedProject(
 
   const gitSnapshot = probeGitWorktreeSnapshot(bound.worktreePath);
   const db = openNodeSqliteAdapter(bound.dbPath);
+  runMigrations(db);
   const store = new AgentCarryStore(db);
 
   let capsuleResult;
@@ -191,7 +216,19 @@ export function hibernateScopedProject(
     db.close();
   }
 
-  const exportStaleness = inspectStaleProjectIndexExports({ boundScope: bound });
+  let exportStaleness: ProjectIndexStalenessReport;
+  try {
+    exportStaleness = inspectStaleProjectIndexExports({ boundScope: bound });
+  } catch {
+    exportStaleness = {
+      projectId: bound.projectId,
+      currentScopeId: bound.scopeId,
+      totalScopes: 0,
+      staleCount: 0,
+      conflictCount: 0,
+      items: [],
+    };
+  }
 
   return {
     project: updatedProject,
@@ -245,6 +282,7 @@ export function wakeScopedProject(options: WakeScopedProjectOptions): WakeScoped
 
   const gitSnapshot = probeGitWorktreeSnapshot(bound.worktreePath);
   const db = openNodeSqliteAdapter(bound.dbPath);
+  runMigrations(db);
   const store = new AgentCarryStore(db);
 
   let wakeResult;
@@ -289,7 +327,22 @@ export function wakeScopedProject(options: WakeScopedProjectOptions): WakeScoped
     );
   }
 
-  const exportStaleness = inspectStaleProjectIndexExports({ boundScope: bound });
+  let exportStaleness: ProjectIndexStalenessReport;
+  try {
+    exportStaleness = inspectStaleProjectIndexExports({ boundScope: bound });
+  } catch (error) {
+    warnings.push(
+      `Post-wake export staleness check failed: ${error instanceof Error ? error.message : String(error)}`,
+    );
+    exportStaleness = {
+      projectId: bound.projectId,
+      currentScopeId: bound.scopeId,
+      totalScopes: 0,
+      staleCount: 0,
+      conflictCount: 0,
+      items: [],
+    };
+  }
   if (exportStaleness.staleCount > 0) {
     warnings.push(
       `${exportStaleness.staleCount} worktree PROJECT_INDEX.md export(s) are stale; run "ac export-index" inside affected worktrees.`,
@@ -301,8 +354,16 @@ export function wakeScopedProject(options: WakeScopedProjectOptions): WakeScoped
     );
   }
 
-  const prime =
-    options.includePrime === false ? undefined : primeScope({ boundScope: bound });
+  let prime: PrimeCompileResult | undefined;
+  if (options.includePrime !== false) {
+    try {
+      prime = primeScope({ boundScope: bound });
+    } catch (error) {
+      warnings.push(
+        `Post-wake prime compilation failed: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
 
   return {
     project: wakeResult.record.project,

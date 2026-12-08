@@ -1,9 +1,12 @@
 /**
  * Self-contained zero-dependency local dashboard HTML for `ac ui` (AC-010).
  * Escapes all dynamic text via DOM textContent (never innerHTML for untrusted data).
+ * Security invariant: approvalSecret is NEVER embedded in HTML; it is printed only
+ * to the human operator's terminal when `--enable-approvals` is explicitly passed.
  */
-export function renderLocalUiHtml(sessionToken: string): string {
+export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolean): string {
   const safeToken = JSON.stringify(sessionToken);
+  const safeApprovalsEnabled = approvalsEnabled ? "true" : "false";
   return `<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
@@ -17,9 +20,10 @@ export function renderLocalUiHtml(sessionToken: string): string {
     }
     * { box-sizing: border-box; }
     body { margin: 0; font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); }
-    header { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; border-bottom: 1px solid var(--border); background: var(--panel); }
+    header { display: flex; justify-content: space-between; align-items: center; padding: 14px 20px; border-bottom: 1px solid var(--border); background: var(--panel); gap: 10px; flex-wrap: wrap; }
     header h1 { margin: 0; font-size: 16px; letter-spacing: 0.3px; }
     header .badge { font-size: 12px; color: var(--ok); border: 1px solid var(--ok); padding: 2px 8px; border-radius: 999px; }
+    header .badge.ro { color: var(--accent); border-color: var(--accent); }
     main { display: grid; grid-template-columns: 300px 1fr; min-height: calc(100vh - 53px); }
     aside { border-right: 1px solid var(--border); padding: 16px; overflow-y: auto; }
     section { padding: 20px; overflow-y: auto; }
@@ -47,6 +51,7 @@ export function renderLocalUiHtml(sessionToken: string): string {
     <h1>AgentCarry（智续）Local Governance Console</h1>
     <div class="row">
       <span class="badge">127.0.0.1 Loopback Only</span>
+      <span id="modeBadge" class="badge ro"></span>
       <button id="refreshBtn">Refresh</button>
     </div>
   </header>
@@ -63,7 +68,11 @@ export function renderLocalUiHtml(sessionToken: string): string {
   </main>
   <script>
     const SESSION_TOKEN = ${safeToken};
+    const APPROVALS_ENABLED = ${safeApprovalsEnabled};
     let selectedProjectId = null;
+    let cachedApprovalSecret = "";
+
+    document.getElementById("modeBadge").textContent = APPROVALS_ENABLED ? "Approvals Enabled (Out-of-Band Secret)" : "Read-Only Mode";
 
     function el(tag, props = {}, ...children) {
       const node = document.createElement(tag);
@@ -85,18 +94,32 @@ export function renderLocalUiHtml(sessionToken: string): string {
       return res.json();
     }
 
+    function ensureApprovalSecret() {
+      if (cachedApprovalSecret) return cachedApprovalSecret;
+      const entered = prompt("Paste the out-of-band Approval Secret printed in your ac ui terminal:");
+      if (!entered || !entered.trim()) return "";
+      cachedApprovalSecret = entered.trim();
+      return cachedApprovalSecret;
+    }
+
     async function apiPost(path, body) {
+      const secret = ensureApprovalSecret();
+      if (!secret) throw new Error("Approval secret required");
       const res = await fetch(path, {
         method: "POST",
         credentials: "same-origin",
         headers: {
           "Content-Type": "application/json",
-          "X-AgentCarry-Token": SESSION_TOKEN
+          "X-AgentCarry-Token": SESSION_TOKEN,
+          "X-AgentCarry-Approval-Secret": secret
         },
         body: JSON.stringify(body)
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || ("HTTP " + res.status));
+      if (!res.ok) {
+        if (res.status === 403) cachedApprovalSecret = "";
+        throw new Error(data.error || ("HTTP " + res.status));
+      }
       return data;
     }
 
@@ -145,7 +168,15 @@ export function renderLocalUiHtml(sessionToken: string): string {
     }
 
     async function handlePromote(projectId, entry) {
-      const phrase = prompt("Approve promoting L1 proposal\\n\\nTitle: " + entry.title + "\\nRevision: " + entry.revision + "\\nHash: " + entry.contentHash.slice(0, 16) + "...\\n\\nType exact word APPROVE to confirm:");
+      const previewBody = String(entry.body || "").slice(0, 200);
+      const phrase = prompt(
+        "Approve promoting L1 proposal\\n\\nTitle: " + entry.title +
+        "\\nOrigin: " + entry.originWhy +
+        "\\nBody: " + previewBody +
+        "\\nRevision: " + entry.revision +
+        "\\nHash: " + entry.contentHash.slice(0, 16) + "..." +
+        "\\n\\nType exact word APPROVE to confirm:"
+      );
       if (phrase !== "APPROVE") return;
       try {
         await apiPost("/api/projects/" + encodeURIComponent(projectId) + "/memory/promote", {
@@ -164,7 +195,7 @@ export function renderLocalUiHtml(sessionToken: string): string {
     async function handleQuarantine(projectId, entry) {
       const reason = prompt("Reason for quarantining " + entry.entryId + ":", "Manual rollback via Web UI");
       if (!reason) return;
-      const phrase = prompt("Type exact word APPROVE to quarantine " + entry.entryId + ":");
+      const phrase = prompt("Type exact word APPROVE to quarantine " + entry.entryId + " (" + entry.title + "):");
       if (phrase !== "APPROVE") return;
       try {
         await apiPost("/api/projects/" + encodeURIComponent(projectId) + "/memory/quarantine", {
@@ -201,10 +232,10 @@ export function renderLocalUiHtml(sessionToken: string): string {
       } else {
         for (const m of d.memories) {
           const actions = el("div", { className: "row" });
-          if (m.state === "proposed") {
+          if (APPROVALS_ENABLED && m.state === "proposed") {
             actions.append(el("button", { className: "approve", text: "Approve & Promote", onClick: () => handlePromote(projectId, m) }));
           }
-          if (m.state === "active" || m.state === "proposed") {
+          if (APPROVALS_ENABLED && (m.state === "active" || m.state === "proposed")) {
             actions.append(el("button", { className: "danger", text: "Quarantine / Rollback", onClick: () => handleQuarantine(projectId, m) }));
           }
           pane.append(el("div", { className: "card" },

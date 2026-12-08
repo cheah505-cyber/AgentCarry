@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
@@ -9,7 +9,11 @@ import { AgentCarryStore, estimateBilingualTokens } from "../db/state-store.js";
 import { inspectStaleProjectIndexExports } from "../prime/export-index.js";
 import { buildSanitizedGitEnv, resolveGitContext } from "../scope/git-scope.js";
 import { resolveBoundScope } from "../scope/init.js";
-import { isPathInsideRoot, readSmallRegularBytesUnderRoot } from "../scope/path-safety.js";
+import {
+  isPathInsideRoot,
+  readSmallRegularBytesUnderRoot,
+  readSmallRegularFileNoFollow,
+} from "../scope/path-safety.js";
 
 const MAX_DOCTOR_READ_BYTES = 512 * 1024;
 const GIT_DOCTOR_TIMEOUT_MS = 5000;
@@ -69,14 +73,35 @@ export interface RunDoctorOptions {
 
 function readSmallExternalFileSafe(filePath: string): string | null {
   try {
-    const stat = lstatSync(filePath);
-    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > MAX_DOCTOR_READ_BYTES) {
-      return null;
-    }
-    return readFileSync(filePath, "utf8");
+    return readSmallRegularFileNoFollow(filePath, MAX_DOCTOR_READ_BYTES);
   } catch {
     return null;
   }
+}
+
+function stripMarkdownCodeBlocks(markdown: string): string {
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  let inFence = false;
+  let fenceChar = "";
+  for (const line of lines) {
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]![0]!;
+      if (!inFence) {
+        inFence = true;
+        fenceChar = marker;
+      } else if (marker === fenceChar) {
+        inFence = false;
+        fenceChar = "";
+      }
+      continue;
+    }
+    if (!inFence) {
+      out.push(line.replace(/`[^`]*`/g, ""));
+    }
+  }
+  return out.join("\n");
 }
 
 function readRepoFileSafe(repoRoot: string, relPath: string): string | null {
@@ -102,9 +127,42 @@ function runReadOnlyGit(cwd: string, args: readonly string[]): string | null {
   }
 }
 
-function probeWorkspaceRepos(workspaceDir: string): WorkspaceRepoStatus[] {
+function probeWorkspaceRepos(
+  workspaceDir: string,
+  findings: DoctorFinding[],
+): WorkspaceRepoStatus[] {
   const absWorkspace = resolve(workspaceDir);
   if (!existsSync(absWorkspace)) {
+    findings.push({
+      ruleId: "WS-01",
+      severity: "error",
+      title: "Workspace directory does not exist",
+      detail: `Path "${absWorkspace}" was not found.`,
+      path: absWorkspace,
+    });
+    return [];
+  }
+  let stat;
+  try {
+    stat = lstatSync(absWorkspace);
+  } catch (error) {
+    findings.push({
+      ruleId: "WS-01",
+      severity: "error",
+      title: "Cannot stat workspace directory",
+      detail: error instanceof Error ? error.message : String(error),
+      path: absWorkspace,
+    });
+    return [];
+  }
+  if (!stat.isDirectory()) {
+    findings.push({
+      ruleId: "WS-01",
+      severity: "error",
+      title: "Workspace path is not a directory",
+      detail: `Expected directory at "${absWorkspace}".`,
+      path: absWorkspace,
+    });
     return [];
   }
   const entries = readdirSync(absWorkspace, { withFileTypes: true }).sort((a, b) =>
@@ -122,8 +180,20 @@ function probeWorkspaceRepos(workspaceDir: string): WorkspaceRepoStatus[] {
     }
     const branch =
       runReadOnlyGit(candidate, ["rev-parse", "--abbrev-ref", "HEAD"]) ?? "DETACHED";
-    const statusRaw = runReadOnlyGit(candidate, ["status", "--porcelain=v1"]) ?? "";
-    const dirtyCount = statusRaw ? statusRaw.split(/\r?\n/).filter((l) => l.length > 0).length : 0;
+    const statusRaw = runReadOnlyGit(candidate, ["status", "--porcelain=v1"]);
+    if (statusRaw === null) {
+      findings.push({
+        ruleId: "WS-01",
+        severity: "warn",
+        title: `Workspace repo "${entry.name}" git status probe failed`,
+        detail: `Could not read git status for "${candidate}" (dirty state unknown).`,
+        path: candidate,
+      });
+    }
+    const dirtyCount =
+      statusRaw && statusRaw.length > 0
+        ? statusRaw.split(/\r?\n/).filter((l) => l.length > 0).length
+        : 0;
     const revCounts = runReadOnlyGit(candidate, [
       "rev-list",
       "--left-right",
@@ -189,7 +259,7 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
 
   // Workspace-level guardrails (WS-01 dirty tree, WS-02 remote 0/0 sync, WS-03 sibling name collection)
   const workspaceDir = options.workspaceDir ? resolve(options.workspaceDir) : null;
-  const workspaceRepos = workspaceDir ? probeWorkspaceRepos(workspaceDir) : [];
+  const workspaceRepos = workspaceDir ? probeWorkspaceRepos(workspaceDir, findings) : [];
   if (workspaceDir) {
     for (const repo of workspaceRepos) {
       if (repo.dirtyCount > 0) {
@@ -259,7 +329,7 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
         });
       }
 
-      const db = openNodeSqliteAdapter(bound.dbPath);
+      const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
       const store = new AgentCarryStore(db);
       try {
         const project = store.getProject(bound.projectId);
@@ -393,18 +463,35 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
         });
       }
     }
+    const VALID_PMS = new Set(["npm", "pnpm", "yarn", "bun"]);
+    const validDeclaredPm = declaredPm && VALID_PMS.has(declaredPm) ? declaredPm : null;
     const presentLocks = LOCKFILES.filter((lf) => existsSync(join(repoRoot!, lf.file)));
     const distinctManagers = [...new Set(presentLocks.map((lf) => lf.manager))];
     if (distinctManagers.length > 1) {
+      const declaredMatchesLock =
+        validDeclaredPm !== null && distinctManagers.includes(validDeclaredPm);
       findings.push({
         ruleId: "DOC-03",
-        severity: declaredPm ? "info" : "warn",
+        severity: declaredMatchesLock ? "info" : "warn",
         title: `Multiple package lockfiles detected (${presentLocks.map((l) => l.file).join(", ")})`,
-        detail: declaredPm
-          ? `Repository declares packageManager="${declaredPm}", but extra lockfiles remain.`
-          : "No packageManager field declared in package.json; agents may pick conflicting package managers.",
+        detail: declaredMatchesLock
+          ? `Repository declares packageManager="${validDeclaredPm}", but extra lockfiles remain.`
+          : "No matching packageManager field declared in package.json; agents may pick conflicting package managers.",
         path: repoRoot,
-        remediation: "Keep a single canonical lockfile or declare packageManager in package.json.",
+        remediation: "Keep a single canonical lockfile or declare matching packageManager in package.json.",
+      });
+    } else if (
+      validDeclaredPm !== null &&
+      distinctManagers.length === 1 &&
+      distinctManagers[0] !== validDeclaredPm
+    ) {
+      findings.push({
+        ruleId: "DOC-03",
+        severity: "warn",
+        title: `Declared packageManager "${validDeclaredPm}" conflicts with lockfile (${presentLocks[0]!.file})`,
+        detail: `package.json declares "${validDeclaredPm}", but only "${distinctManagers[0]}" lockfile is present.`,
+        path: repoRoot,
+        remediation: "Align lockfile with packageManager in package.json.",
       });
     }
 
@@ -452,10 +539,18 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
         });
       }
 
-      // DOC-04: Dead relative Markdown links
+      // DOC-04: Dead relative Markdown links (strip code fences/inline code; verify symlink realpath)
+      const linkScanText = stripMarkdownCodeBlocks(text);
+      const canonicalRepoRoot = (() => {
+        try {
+          return realpathSync.native(repoRoot);
+        } catch {
+          return repoRoot;
+        }
+      })();
       MD_LINK_RE.lastIndex = 0;
       let match: RegExpExecArray | null;
-      while ((match = MD_LINK_RE.exec(text)) !== null) {
+      while ((match = MD_LINK_RE.exec(linkScanText)) !== null) {
         const rawTarget = match[1]?.trim() ?? "";
         if (
           !rawTarget ||
@@ -485,6 +580,27 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
             severity: "warn",
             title: `Dead relative link in ${relDoc}`,
             detail: `Target "${rawTarget}" does not exist on disk.`,
+            path: absDoc,
+          });
+          continue;
+        }
+        try {
+          const realTarget = realpathSync.native(resolvedTarget);
+          if (!isPathInsideRoot(realTarget, canonicalRepoRoot)) {
+            findings.push({
+              ruleId: "DOC-04",
+              severity: "warn",
+              title: `Out-of-repo symlink target in ${relDoc}`,
+              detail: `Link "${rawTarget}" points via symlink outside repository root.`,
+              path: absDoc,
+            });
+          }
+        } catch {
+          findings.push({
+            ruleId: "DOC-04",
+            severity: "warn",
+            title: `Broken symlink link in ${relDoc}`,
+            detail: `Target "${rawTarget}" could not be resolved on disk.`,
             path: absDoc,
           });
         }

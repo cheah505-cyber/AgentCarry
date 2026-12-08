@@ -10,11 +10,15 @@ import {
   AgentCarryStore,
   CORE_MIGRATIONS,
   SCHEMA_VERSION,
+  addScopedTask,
+  distillScopedMemory,
   exportProjectIndex,
   hibernateScopedProject,
   initProject,
   inspectStaleProjectIndexExports,
   openNodeSqliteAdapter,
+  resolveBoundScope,
+  runDoctor,
   runMigrations,
   saveScopedHandoff,
   wakeScopedProject,
@@ -373,6 +377,90 @@ describe("AC-009: project hibernate/wake cold-start capsules, stale cross-worktr
       assert.equal(wakeJson.capsule.reason, "ALPHA_PAUSE_REASON");
       assert.ok(wakeJson.prime.fullText.includes("ALPHA_MARKER_NEXT"));
       assert.equal(wakeJson.prime.fullText.includes("BETA_MARKER"), false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("handles v4 legacy DB read-only preservation (DELETE journal), auto-migration on hibernate, branch-switch staleness, git mv dirty count, and post-commit retry", () => {
+    const root = createTempDir("agentcarry-ac009-audit-");
+    const homeDir = join(root, "home");
+    const repoDir = join(root, "repo");
+    try {
+      initGitRepo(repoDir);
+      const initRes = initProject({ cwd: repoDir, homeDir, slug: "v4-compat" });
+      runGit(repoDir, ["add", ".agentcarry/project.toml"]);
+      runGit(repoDir, ["commit", "-q", "-m", "chore: manifest"]);
+
+      // Downgrade DB back to genuine v4 schema + DELETE journal mode to simulate Phase 1 upgrade.
+      const bound = resolveBoundScope({ cwd: repoDir, homeDir });
+      const setupDb = openNodeSqliteAdapter(bound.dbPath);
+      try {
+        setupDb.exec("DROP TABLE IF EXISTS capsules;");
+        setupDb.exec("DELETE FROM schema_migrations WHERE version >= 5;");
+        setupDb.exec("PRAGMA journal_mode = DELETE;");
+      } finally {
+        setupDb.close();
+      }
+
+      // Read-only operations must succeed on v4 DB without flipping journal_mode to WAL.
+      const docReport = runDoctor({ cwd: repoDir, homeDir, skipDefaultGlobalConfigs: true });
+      assert.equal(docReport.initialized, true);
+      const stalePre = inspectStaleProjectIndexExports({ cwd: repoDir, homeDir });
+      assert.equal(stalePre.totalScopes, 1);
+      const dryDistill = distillScopedMemory({ cwd: repoDir, homeDir, dryRun: true, actor: CLI_ACTOR });
+      assert.equal(dryDistill.dryRun, true);
+
+      const verifyDb = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
+      try {
+        const mode = verifyDb.get<{ journal_mode: string }>("PRAGMA journal_mode;");
+        assert.equal(mode?.journal_mode.toLowerCase(), "delete");
+      } finally {
+        verifyDb.close();
+      }
+
+      // Write path auto-runs Migration v5 cleanly and replays idempotently even after new tasks are added.
+      const hib1 = hibernateScopedProject({
+        cwd: repoDir,
+        homeDir,
+        reason: "Retry test",
+        idempotencyKey: "hib-retry-key-1",
+        actor: CLI_ACTOR,
+      });
+      assert.equal(hib1.replayed, false);
+      assert.equal(hib1.project.state, "HIBERNATED");
+      addScopedTask({
+        cwd: repoDir,
+        homeDir,
+        taskId: "T-AFTER-HIB",
+        title: "Added after hibernate",
+        actor: CLI_ACTOR,
+      });
+      const hibReplay = hibernateScopedProject({
+        cwd: repoDir,
+        homeDir,
+        reason: "Retry test",
+        idempotencyKey: "hib-retry-key-1",
+        actor: CLI_ACTOR,
+      });
+      assert.equal(hibReplay.replayed, true);
+      assert.equal(hibReplay.capsule.capsuleId, hib1.capsule.capsuleId);
+
+      // Single `git mv` must count as 1 dirty file (not 2).
+      runGit(repoDir, ["mv", "README.md", "README_MOVED.md"]);
+      const wokeMv = wakeScopedProject({ cwd: repoDir, homeDir, actor: CLI_ACTOR });
+      assert.equal(wokeMv.drift.currentGitDirtyCount, 1);
+      runGit(repoDir, ["mv", "README_MOVED.md", "README.md"]);
+
+      // Switching branches in the same worktree must NOT cause permanent false-positive SCOPE_MISMATCH.
+      runGit(repoDir, ["checkout", "-q", "-b", "feat/second"]);
+      initProject({ cwd: repoDir, homeDir });
+      exportProjectIndex({ cwd: repoDir, homeDir });
+      const branchReport = inspectStaleProjectIndexExports({ cwd: repoDir, homeDir });
+      assert.equal(branchReport.staleCount, 0);
+      assert.equal(branchReport.items.length, 1);
+      assert.equal(branchReport.items[0]?.status, "fresh");
+      assert.equal(initRes.projectId, branchReport.projectId);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

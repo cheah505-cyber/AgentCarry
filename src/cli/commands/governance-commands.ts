@@ -5,7 +5,7 @@ import {
   importRulesToMemory,
   runDoctor,
 } from "../../core/index.js";
-import { buildCliActor, parsePositiveIntFlag, type CliIo } from "../shared.js";
+import { buildCliActor, parsePositiveIntFlag, rejectEmptyStringFlags, type CliIo } from "../shared.js";
 
 const DOCTOR_HELP_TEXT = `Usage: ac doctor [options]
 
@@ -81,6 +81,9 @@ export function handleDoctorCommand(args: readonly string[], io: CliIo): number 
   if (parsed.values.help) {
     io.stdout(DOCTOR_HELP_TEXT);
     return 0;
+  }
+  if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "workspace"], io)) {
+    return 2;
   }
 
   try {
@@ -158,6 +161,9 @@ export function handleDistillCommand(args: readonly string[], io: CliIo): number
   if (parsed.values.help) {
     io.stdout(DISTILL_HELP_TEXT);
     return 0;
+  }
+  if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "actor-id"], io)) {
+    return 2;
   }
 
   try {
@@ -237,6 +243,9 @@ export function handleImportCommand(args: readonly string[], io: CliIo): number 
   if (parsed.values.help) {
     io.stdout(IMPORT_HELP_TEXT);
     return 0;
+  }
+  if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "file", "actor-id"], io)) {
+    return 2;
   }
 
   try {

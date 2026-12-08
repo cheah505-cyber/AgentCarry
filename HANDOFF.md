@@ -1,26 +1,26 @@
 # HANDOFF — AgentCarry（智续）
 
-- **Updated**: 2026-12-09 01:12 (+08:00)
-- **Stage**: **Phase 2（`AC-009`~`AC-012`）全部工程交付完成**（**57/57 全绿** + `npm run evals` 6/6 PASS）
-- **Branch / Commit**: `main`（`39f8fb1` 已推送至 `origin/main` `0/0` 同步；当前工作树含 `AC-012` 改动，待确认提交）
+- **Updated**: 2026-12-09 01:30 (+08:00)
+- **Stage**: **Phase 2（`AC-009`~`AC-012`）双盲复核全部闭环完成**（Codex + GLM 全部 Blocker/High/Medium/Low 项已修复并补齐回归单测，**59/59 全绿 + `evals` 6/6 PASS**）
+- **Branch / Commit**: `main`（基于已推送的 `7cc98ac`，当前工作树含 Phase 2 双盲复核全量修复与两份规划/审计归档文档，待确认提交与推送）
 - **Workspace**: `<repo-root>`
 
 ## 本次交接快照（最近完成）
 > 历史阶段里程碑已沉淀至 `项目摘要.md §2` 及 `docs/reviews/`。
 
-1. 已提交 `AC-010`（`39f8fb1`）并推送至 `origin/main`（`0f544a4..39f8fb1`）。
-2. 完成 **`AC-012` 生态宿主适配与 `evals/` 公开防漂移及 Token 节省基准测试**：
-   - **生态宿主只读适配（`src/adapters/ecosystem-hosts.ts` + `src/adapters/index.ts` + `src/cli/commands/adapter-commands.ts`）**：新增 `cursor`（`.cursor/mcp.json` + `.cursor/rules/agentcarry.mdc`）、`antigravity`（`mcp_config.json`）与 `gemini-cli`（`.gemini/settings.json` `trust: false`）只读渲染器与 `ac adapter` 子命令；能力矩阵诚实标注 `protocolAdapterImplemented: true`, `verified: false`。
-   - **公开可复现基准套件（`evals/run-benchmarks.mjs` + `npm run evals`）**：在隔离临时目录实测 Prompt Cache 静态前缀稳定性（**100%**）、Token 节省率（`ac prime` 相对 Naive 全量历史节省 **36.4%**，稳态轮次 `ac hook delta` 节省 **100%**）以及 6 项确定性防漂移与安全不变量探针（**6/6 PASS**）。
+1. 已推送 `AC-009`~`AC-012` 至 `origin/main`（`7cc98ac`），并完成 Codex + GLM 双盲复核交叉裁决与 100% 闭环修复（归档 [docs/reviews/2026-12-09-phase2-audit.md](docs/reviews/2026-12-09-phase2-audit.md)）：
+   - **v4 老库平滑升级 + 只读不改库**：只读入口全量 `{ readOnly: true }` + 缺表兼容（实测保留 `DELETE` journal）；写入口统一 `runMigrations(db)`。
+   - **`ac ui` 默认只读 + 带外终端口令审批**：默认只读；`--enable-approvals` 使用绝不入 HTML 的 `approvalSecret`；加顶层 `try/catch`、`400`/`413`/`415`、软链隔离、预算一致、隔离自动安全重导出 `PROJECT_INDEX.md` 及优雅连接关闭。
+   - **胶囊/导出/Prime/Doctor/Import/Evals 加固**：4 处乐观锁 `changes !== 1`、稳定幂等键、`git mv` 计数、长路径硬预算、同 worktree 切分支不误报 `stale`、围栏代码块剥离、出仓软链 `realpath` 检出、长中文预算裁剪、导入拒绝零密钥回显、`evals` 公平口径与精确错误码校验。
+2. 已起草 `~/Projects/` 工作区接管与 `_control` 退役迁移方案卡（`docs/reviews/2026-12-09-workspace-migration-plan.md`），外部目录零触碰。
 
 ## 最近验证
-- `npm run typecheck && npm test` → exit 0（**57/57 全绿**，11 suites，0 fail）
-- `npm run evals` → exit 0（Prompt Cache 100%、`ac prime` 36.4% 节省、稳态 100% 节省、6/6 防漂移/安全探针全绿）
-- `UNVERIFIED`：Cursor / Antigravity / Gemini CLI 实机二进制签收（能力矩阵诚实标 `verified: false`）；真实 TTY 键入 `APPROVE`；Windows `cmd.exe` 分支。
+- `npm run typecheck && npm test && npm run evals` → exit 0（**59/59 全绿**，11 suites，0 fail，`evals` 6/6 PASS）
+- 长 `TMPDIR` 路径 `npm test` → exit 0（**59/59 全绿**）
+- `UNVERIFIED`：Cursor / Antigravity / Gemini CLI 实机二进制、真实 TTY 键入 `APPROVE`、Windows `cmd.exe` 分支。
 
 ## 当前约束与待确认项
-- **双盲审计纪律（`PROC-01`）**：Phase 2 全部 4 项任务（`AC-009`~`AC-012`）已完成，建议先按 `docs/reviews/TEMPLATE-stage-audit-card.md` 生成 Phase 2 中性表述双盲复核任务卡，再进入 Phase 3（`AC-013` 开源 v1.0 发布）。
-- **待确认**：确认提交并推送 `AC-012` 至 `origin/main`，随后是否生成 **Phase 2 双盲复核任务卡**（及/或 `~/Projects/` 工作区接管迁移方案）。
+- **待确认**：提交并推送本次 Phase 2 双盲复核收口变更；随后启动 **方案 B 阶段 M1（本仓 `AgentCarry` 执行 `ac init` Dogfooding）** 与 **Phase 3（`AC-013` 开源 v1.0 发布准备）**。
 
 ## 下一步第一动作（Next First Action）
-用户确认提交/推送 `AC-012` 后，生成 Phase 2 中性表述双盲复核任务卡（Codex + GLM）收口 Phase 2。
+用户确认提交/推送本次 Phase 2 收口变更后，按需执行方案 B 阶段 M1 或启动 `AC-013`。
