@@ -612,6 +612,13 @@ describe("AC-006 scoped handoff, task state machine, and content-bound ac verify
     runGit(repoDir, ["checkout", "--", "src/app.js"]);
 
     // 2. Command that modifies protected test/app.test.js mid-verify is also rejected
+    writeFileSync(
+      join(repoDir, "mutate-test.cjs"),
+      'const fs = require("node:fs"); fs.appendFileSync("test/app.test.js", "// tampered\\n");\n',
+      "utf8",
+    );
+    runGit(repoDir, ["add", "mutate-test.cjs"]);
+    runGit(repoDir, ["commit", "-m", "chore: add cross-platform test mutation helper"]);
     assert.equal(
       captureCli(
         [
@@ -621,7 +628,7 @@ describe("AC-006 scoped handoff, task state machine, and content-bound ac verify
           "--id",
           "task_mut",
           "--acceptance",
-          'node -e "const fs=require(\'node:fs\'); fs.appendFileSync(\'test/app.test.js\', \'// tampered\\n\')"',
+          "node mutate-test.cjs",
           "--human-approved-policy",
           "--cwd",
           repoDir,

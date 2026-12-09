@@ -530,6 +530,11 @@ export function publishFileExclusiveUnderRoot(args: {
   }
 
   // Portable fallback for non-Linux platforms without `/proc/self/fd`.
+  if (lstatSync(args.authorizedRootPath).isSymbolicLink()) {
+    throw new PathEscapeError(
+      `Refusing to publish through symlinked authorized root "${args.authorizedRootPath}"`,
+    );
+  }
   const dirPath =
     dirSegments.length > 0
       ? assertNoSymlinkSegments(args.authorizedRootPath, join(...dirSegments))
@@ -655,6 +660,11 @@ export function replaceExistingFileUnderRoot(args: {
   }
 
   // Portable fallback for non-Linux platforms without `/proc/self/fd`.
+  if (lstatSync(args.authorizedRootPath).isSymbolicLink()) {
+    throw new PathEscapeError(
+      `Refusing to replace through symlinked authorized root "${args.authorizedRootPath}"`,
+    );
+  }
   const targetPath = assertNoSymlinkSegments(args.authorizedRootPath, args.relativeTarget);
   assertTargetUnchangedAtPath(targetPath);
   const dirPath = dirname(targetPath);
