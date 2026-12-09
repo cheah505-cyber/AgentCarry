@@ -561,6 +561,13 @@ describe("AC-006 scoped handoff, task state machine, and content-bound ac verify
     }
 
     // 1. Mid-verify mutation of NON-protected src/app.js must fail verify AND block done (Codex Blocker 2 + GLM B1)
+    writeFileSync(
+      join(repoDir, "mutate-src.cjs"),
+      'const fs = require("node:fs"); fs.appendFileSync("src/app.js", "// sneak\\n");\n',
+      "utf8",
+    );
+    runGit(repoDir, ["add", "mutate-src.cjs"]);
+    runGit(repoDir, ["commit", "-m", "chore: add cross-platform mutation helper"]);
     assert.equal(
       captureCli(
         [
@@ -570,7 +577,7 @@ describe("AC-006 scoped handoff, task state machine, and content-bound ac verify
           "--id",
           "task_mut_src",
           "--acceptance",
-          "node test/app.test.js && node -e \"const fs=require('node:fs'); fs.appendFileSync('src/app.js', '// sneak\\n')\"",
+          "node test/app.test.js && node mutate-src.cjs",
           "--human-approved-policy",
           "--cwd",
           repoDir,

@@ -137,6 +137,14 @@ ac adapter claude-config
 claude mcp add --transport stdio agentcarry -- ac mcp
 ```
 
+### OpenCode / OMP / pi（通用 Agent Skill）
+```bash
+# 将官方 SKILL.md 安装到标准目录 ~/.agents/skills/
+# （OpenCode、OMP、pi、Claude Code、Codex、Antigravity 均可自动识别）：
+mkdir -p ~/.agents/skills/agentcarry
+cp "$(npm root -g)/@agentcarry/cli/skills/agentcarry/SKILL.md" ~/.agents/skills/agentcarry/SKILL.md
+```
+
 ### Codex CLI / Antigravity / 其他 CLI 助手
 ```bash
 # 向 AGENTS.md 追加一段约 1 KB 的固定桥接说明：

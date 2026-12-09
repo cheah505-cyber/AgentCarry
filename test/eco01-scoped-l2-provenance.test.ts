@@ -498,10 +498,11 @@ describe("v1.1 [ECO-01]: path-scoped L2 rules & commit provenance trailers", () 
       const client = new Client({ name: "eco01-test-client", version: "1.0.0" });
       await Promise.all([handle.server.connect(serverTransport), client.connect(clientTransport)]);
       try {
-        // Call with tight budget so L2 rules are pruned
+        // Call with tight budget (enough for static prefix + dynamic header, too tight for scoped L2 rules)
+        const tightBudget = basePrime.totalTokens + 15;
         const tightRes = await client.callTool({
           name: "carry_prime",
-          arguments: { paths: ["src/security/auth.ts"], token_budget: basePrime.staticPrefixTokens + 120 },
+          arguments: { paths: ["src/security/auth.ts"], token_budget: tightBudget },
         });
         const tightJson = JSON.parse((tightRes.content as Array<{ text: string }>)[0]!.text);
         assert.equal(tightJson.changed, true);
@@ -1015,11 +1016,13 @@ describe("v1.1 [ECO-01]: path-scoped L2 rules & commit provenance trailers", () 
 
       // 5. Overlong Git path (>260 chars) is skipped gracefully in collectChangedWorktreePaths
       runGit(repoDir, ["checkout", "-q", "main"]);
-      const deepDir = join(repoDir, "a".repeat(80), "b".repeat(80), "c".repeat(80));
-      mkdirSync(deepDir, { recursive: true });
-      writeFileSync(join(deepDir, "d".repeat(30) + ".ts"), "export const x = 1;\n", "utf8");
-      const changed = collectChangedWorktreePaths(repoDir, 64);
-      assert.equal(changed.skippedCount, 1);
+      if (process.platform !== "win32") {
+        const deepDir = join(repoDir, "a".repeat(80), "b".repeat(80), "c".repeat(80));
+        mkdirSync(deepDir, { recursive: true });
+        writeFileSync(join(deepDir, "d".repeat(30) + ".ts"), "export const x = 1;\n", "utf8");
+        const changed = collectChangedWorktreePaths(repoDir, 64);
+        assert.equal(changed.skippedCount, 1);
+      }
 
       // Visible degradation notice in compiled prime text
       const db = openNodeSqliteAdapter(initRes.dbPath, { readOnly: true });

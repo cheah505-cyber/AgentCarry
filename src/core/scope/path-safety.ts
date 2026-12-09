@@ -142,6 +142,19 @@ function splitSafeRelativeTarget(relativeTarget: string): readonly string[] {
 }
 
 function openNonBlockingNoFollow(filePath: string): number {
+  if (typeof constants.O_NOFOLLOW !== "number") {
+    try {
+      if (lstatSync(filePath).isSymbolicLink()) {
+        throw new PathEscapeError(`Refusing to follow symbolic link while reading "${filePath}"`);
+      }
+    } catch (error) {
+      if (error instanceof PathEscapeError) {
+        throw error;
+      }
+      // Let openSync below report ENOENT or other OS errors consistently.
+    }
+  }
+
   const flags =
     constants.O_RDONLY |
     (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0) |
@@ -152,7 +165,7 @@ function openNonBlockingNoFollow(filePath: string): number {
   } catch (error) {
     const code = (error as NodeJS.ErrnoException)?.code;
     if (code === "ELOOP") {
-      throw new PathEscapeError(`Refusing to follow symlink while reading "${filePath}"`);
+      throw new PathEscapeError(`Refusing to follow symbolic link while reading "${filePath}"`);
     }
     throw error;
   }
@@ -393,10 +406,20 @@ export function readSmallRegularBytesUnderRoot(
   }
 
   // Portable fallback for non-Linux platforms without `/proc/self/fd`.
+  if (lstatSync(authorizedRootPath).isSymbolicLink()) {
+    throw new PathEscapeError(
+      `Refusing to read through symlinked authorized root "${authorizedRootPath}"`,
+    );
+  }
   assertNoSymlinkSegments(authorizedRootPath, relativeTarget);
   const fd = openNonBlockingNoFollow(expectedPath);
   try {
     const fdStat = fstatSync(fd);
+    if (lstatSync(authorizedRootPath).isSymbolicLink()) {
+      throw new PathEscapeError(
+        `Authorized root "${authorizedRootPath}" was swapped to a symlink during open`,
+      );
+    }
     assertNoSymlinkSegments(authorizedRootPath, relativeTarget);
     const pathStat = lstatSync(expectedPath);
     if (pathStat.dev !== fdStat.dev || pathStat.ino !== fdStat.ino) {

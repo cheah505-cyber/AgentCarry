@@ -137,6 +137,14 @@ ac adapter claude-config
 claude mcp add --transport stdio agentcarry -- ac mcp
 ```
 
+### OpenCode / OMP / pi (Agent Skills)
+```bash
+# Install the cross-agent SKILL.md into ~/.agents/skills/
+# (auto-discovered by OpenCode, OMP, pi, Claude Code, Codex, and Antigravity):
+mkdir -p ~/.agents/skills/agentcarry
+cp "$(npm root -g)/@agentcarry/cli/skills/agentcarry/SKILL.md" ~/.agents/skills/agentcarry/SKILL.md
+```
+
 ### Codex CLI / Antigravity / Other CLI Agents
 ```bash
 # Append a ~1 KB standing bridge block to AGENTS.md:

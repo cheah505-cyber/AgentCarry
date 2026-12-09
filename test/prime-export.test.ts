@@ -5,6 +5,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -369,7 +370,7 @@ describe("AC-005 ac prime compiler and read-only PROJECT_INDEX.md export", () =>
     initGitRepo(repoDir);
 
     const init = core.initProject({ cwd: repoDir, homeDir, slug: "export-demo" });
-    const indexPath = join(repoDir, core.getProjectIndexRelativePath());
+    const indexPath = join(realpathSync.native(repoDir), core.getProjectIndexRelativePath());
 
     // 1. Initial creation
     const created = core.exportProjectIndex({ cwd: repoDir, homeDir });

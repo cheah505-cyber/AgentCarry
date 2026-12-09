@@ -93,8 +93,8 @@ describe("AC-004 scope router, symlink safety, worktree/clone isolation, and ac 
         unbornDb.close();
       }
 
-      // 2) Normal committed repo with deep subdir + trailing-space directory name (M6).
-      const repo = createTempGitRepo(sandbox, "demo app ");
+      // 2) Normal committed repo with deep subdir + trailing-space directory name on POSIX (M6).
+      const repo = createTempGitRepo(sandbox, process.platform === "win32" ? "demo app" : "demo app ");
       const subDir = join(repo, "packages", "api", "src");
       mkdirSync(subDir, { recursive: true });
 
