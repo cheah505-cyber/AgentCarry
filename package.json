@@ -62,6 +62,7 @@
     "typecheck": "npm run build && tsc --noEmit -p tsconfig.typecheck.json",
     "test": "npm run build && node --test \"test/**/*.test.ts\"",
     "evals": "npm run build && node evals/run-benchmarks.mjs",
+    "demo": "npm run build && node evals/demo-60s.mjs",
     "prepublishOnly": "npm run typecheck && npm test && npm run evals",
     "ac": "node ./dist/cli/index.js"
   },

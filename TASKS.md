@@ -84,6 +84,10 @@
   - **目标**：实现 `ac setup` 一键环境检测与接入向导（默认只读扫描当前仓库初始化状态、本机已安装宿主 CLI/目录与通用 `SKILL.md` 状态，输出精准最小接入计划；支持 `--apply` 经显式安全约束创建缺失的仓库配置/安装随包 `SKILL.md`，严禁静默覆盖既有用户配置或宿主全局配置文件）。
   - **DoD**：`ac setup` 默认严格只读且支持 `--json`；可准确识别 Claude Code / Codex CLI / Cursor / Antigravity / OpenCode / OMP / Gemini CLI 及通用 `SKILL.md` 状态（含外部软链只读识别 `linked`）；`--apply` 复用 `publishFileExclusiveUnderRoot` 防软链逃逸与防覆写（已有文件标 `already_configured` 或 `manual_merge_required`）。（已验证：72/72 全绿，`evals` 6/6 PASS，`doctor` `0/0/0`，覆盖只读检测、幂等 `--apply`、自定义文件零覆写、仓库内软链拦截与 CLI 参数校验）
 
+- [x] **`AC-016`** | status: `done` | priority: `P0` | depends_on: `AC-015`
+  - **目标**：交付 v1.2 可复现 60 秒一镜到底隔离沙箱演示脚本（`evals/demo-60s.mjs` + `npm run demo`，支持 `--slow` 录屏节奏）与中英社区冷启动首发包（`docs/launch/v1.2-launch-kit.md`：Show HN / Reddit / 中文社区首发稿 + 录屏分镜 + Pro/Team 需求测温）。
+  - **DoD**：`npm run demo` 在完全隔离临时目录与独立 `AGENTCARRY_HOME` 下跑通全部 5 幕（初始化与路径 L2 规则、假完成与验后改代码双拦截、跨宿主零复制接班、多项目休眠唤醒零串味、MemoryTrap 隔离与密钥写前拦截）并自动清理；宣发包指标与实测基线 100% 一致且零本机路径残留。（已验证：`npm run demo` exit 0 全 5 幕实跑通过，`doctor` `0/0/0`）
+
 ---
 
 ## Suspended（已挂起任务）
