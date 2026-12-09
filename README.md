@@ -70,7 +70,7 @@ flowchart LR
 
 - **Node.js `>= 24.0.0`** (uses built-in `node:sqlite`; no native C++ build toolchain)
 - **Git**
-- **Platform status**: Tested on **Linux** (Node 24). **macOS and Windows are not yet verified in live runs.**
+- **Platform status**: Verified in GitHub Actions CI across **Linux, macOS, and Windows** (Node 24: `typecheck`, `68/68` tests, `6/6` evals).
 
 ---
 
@@ -137,12 +137,21 @@ ac adapter claude-config
 claude mcp add --transport stdio agentcarry -- ac mcp
 ```
 
-### OpenCode / OMP / pi (Agent Skills)
+### OpenCode / OMP / pi / Zcode (Agent Skills)
 ```bash
-# Install the cross-agent SKILL.md into ~/.agents/skills/
+# macOS / Linux — install the cross-agent SKILL.md into ~/.agents/skills/
 # (auto-discovered by OpenCode, OMP, pi, Claude Code, Codex, and Antigravity):
 mkdir -p ~/.agents/skills/agentcarry
 cp "$(npm root -g)/@agentcarry/cli/skills/agentcarry/SKILL.md" ~/.agents/skills/agentcarry/SKILL.md
+
+# Optional for Zcode (reads ~/.zcode/skills/):
+mkdir -p ~/.zcode/skills/agentcarry
+cp "$(npm root -g)/@agentcarry/cli/skills/agentcarry/SKILL.md" ~/.zcode/skills/agentcarry/SKILL.md
+```
+```powershell
+# Windows (PowerShell):
+New-Item -ItemType Directory -Force "$HOME\.agents\skills\agentcarry" | Out-Null
+Copy-Item "$(npm root -g)\@agentcarry\cli\skills\agentcarry\SKILL.md" "$HOME\.agents\skills\agentcarry\SKILL.md"
 ```
 
 ### Codex CLI / Antigravity / Other CLI Agents
@@ -170,6 +179,7 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 | **Codex CLI** | **Verified** (2026-12-09) | `codex-cli 0.174.0` | Explicit CLI + `AGENTS.md` bridge + stdio MCP |
 | **Google Antigravity** | **Verified** (2026-12-09) | `agy 1.5.26` | `mcp_config.json` + `AGENTS.md` bridge + stdio MCP (`7/7` tools) |
 | **Cursor** | **Verified (CLI only)** (2026-12-09) | `cursor-agent 2026.12.04-3564be9` (Desktop IDE untested) | `.cursor/mcp.json` + `.cursor/rules/agentcarry.mdc` + stdio MCP |
+| **OpenCode / OMP / pi / Zcode** | **Standards-ready** | Agent Skills + `AGENTS.md` + stdio MCP | `~/.agents/skills/agentcarry/SKILL.md` (`~/.zcode/skills/` for Zcode) + `ac` CLI / `ac mcp` |
 | **Generic CLI / IDE Agent** | **Fallback** | Vendor-neutral fallback | `AGENTS.md` bridge + `ac` CLI + stdio MCP |
 | **Gemini CLI** | **Unverified** | Config generator only; binary untested | `.gemini/settings.json` (`trust: false`) + `AGENTS.md` bridge |
 
@@ -214,7 +224,7 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 
 - **Governance guardrail, not an OS sandbox**: Enforces checks on `ac` CLI / MCP / UI entrypoints; does not sandbox arbitrary same-UID shell commands.
 - **Per-branch initialization**: New branches or worktrees require `ac init` (or `ac hibernate` → `ac wake` to transfer context).
-- **Platform & host coverage**: Verified on Linux (Node 24). macOS, Windows, Cursor Desktop IDE, and standalone Gemini CLI are currently untested.
+- **Platform & host coverage**: Verified across Linux, macOS, and Windows in CI (Node 24). Cursor Desktop IDE and standalone Gemini CLI binary are currently untested in live runs.
 - **No cloud sync yet**: Multi-machine sync is planned separately; v1.x is strictly single-machine local-first.
 
 ---

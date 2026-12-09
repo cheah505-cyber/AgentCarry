@@ -70,7 +70,7 @@ flowchart LR
 
 - **Node.js `>= 24.0.0`**（使用内置 `node:sqlite`，无需 C++ 编译工具链）
 - **Git**
-- **平台实测状态**：已在 **Linux**（Node 24）实测通过；**macOS 与 Windows 尚未实机验证**。
+- **平台实测状态**：已在 GitHub Actions CI 覆盖 **Linux / macOS / Windows** 全三平台实测通过（Node 24：`typecheck`、`68/68` 单测、`6/6` `evals`）。
 
 ---
 
@@ -137,12 +137,21 @@ ac adapter claude-config
 claude mcp add --transport stdio agentcarry -- ac mcp
 ```
 
-### OpenCode / OMP / pi（通用 Agent Skill）
+### OpenCode / OMP / pi / Zcode（通用 Agent Skill）
 ```bash
-# 将官方 SKILL.md 安装到标准目录 ~/.agents/skills/
+# macOS / Linux — 将官方 SKILL.md 安装到标准目录 ~/.agents/skills/
 # （OpenCode、OMP、pi、Claude Code、Codex、Antigravity 均可自动识别）：
 mkdir -p ~/.agents/skills/agentcarry
 cp "$(npm root -g)/@agentcarry/cli/skills/agentcarry/SKILL.md" ~/.agents/skills/agentcarry/SKILL.md
+
+# Zcode 可选（扫描 ~/.zcode/skills/）：
+mkdir -p ~/.zcode/skills/agentcarry
+cp "$(npm root -g)/@agentcarry/cli/skills/agentcarry/SKILL.md" ~/.zcode/skills/agentcarry/SKILL.md
+```
+```powershell
+# Windows（PowerShell）：
+New-Item -ItemType Directory -Force "$HOME\.agents\skills\agentcarry" | Out-Null
+Copy-Item "$(npm root -g)\@agentcarry\cli\skills\agentcarry\SKILL.md" "$HOME\.agents\skills\agentcarry\SKILL.md"
 ```
 
 ### Codex CLI / Antigravity / 其他 CLI 助手
@@ -170,6 +179,7 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 | **Codex CLI** | **实测通过**（2026-12-09） | `codex-cli 0.174.0` | 显式 CLI + `AGENTS.md` 桥接 + stdio MCP |
 | **Google Antigravity** | **实测通过**（2026-12-09） | `agy 1.5.26` | `mcp_config.json` + `AGENTS.md` 桥接 + stdio MCP（`7/7` 工具） |
 | **Cursor** | **实测通过（仅 CLI）**（2026-12-09） | `cursor-agent 2026.12.04-3564be9`（桌面版 IDE 未实测） | `.cursor/mcp.json` + `.cursor/rules/agentcarry.mdc` + stdio MCP |
+| **OpenCode / OMP / pi / Zcode** | **标准协议接入** | Agent Skills + `AGENTS.md` + stdio MCP | `~/.agents/skills/agentcarry/SKILL.md`（Zcode 用 `~/.zcode/skills/`）+ `ac` CLI / `ac mcp` |
 | **通用 CLI / IDE Agent** | **通用回退** | 跨厂商通用回退 | `AGENTS.md` 桥接 + `ac` CLI + stdio MCP |
 | **Gemini CLI** | **未实测** | 已有配置生成器；独立二进制尚未实测 | `.gemini/settings.json`（`trust: false`）+ `AGENTS.md` 桥接 |
 
@@ -214,7 +224,7 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 
 - **治理护栏 ≠ OS 沙箱**：仅在受控的 `ac` CLI / MCP / UI 入口强制执行检查，不宣称能隔离同 UID 下的任意 Shell 命令。
 - **按分支初始化**：新分支或新 worktree 需运行 `ac init`（带上下文迁移走 `ac hibernate` → `ac wake`）。
-- **平台与宿主覆盖**：已在 Linux（Node 24）实测；macOS、Windows、Cursor 桌面版 IDE、独立 Gemini CLI 尚未实机验证。
+- **平台与宿主覆盖**：已在 CI 完成 Linux / macOS / Windows 三平台实测（Node 24）；Cursor 桌面版 IDE、独立 Gemini CLI 尚未实机验证。
 - **暂不含云同步**：跨机器同步归入后续阶段，v1.x 为纯单机本地优先。
 
 ---

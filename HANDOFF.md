@@ -1,8 +1,8 @@
 # HANDOFF — AgentCarry（智续）
 
-- **Updated**: 2026-12-09 13:05 (+08:00)
-- **Stage**: **`v1.1.0` (`[ECO-01]` 路径作用域 L2 规则 + Commit 溯源 + 首页/README/SECURITY 修订) 已完成双盲复审闭环、推送并发布 GitHub Release（68/68 全绿，`evals` 6/6 PASS）**
-- **Branch / Commit**: `main`（`v1.1.0`）
+- **Updated**: 2026-12-09 13:42 (+08:00)
+- **Stage**: **`v1.1.0` 已上线 npmjs & GitHub Release；Linux / macOS / Windows 三平台 CI 全部实测通过（68/68 + evals 6/6），新增通用 `skills/agentcarry/SKILL.md`**
+- **Branch / Commit**: `main`（基于 `64254fb`，文档同步待提交）
 - **Workspace**: `<repo-root>`
 
 ## 本次交接快照（最近完成）
@@ -12,10 +12,10 @@
 2. **首页 / README / SECURITY / 元数据合入**：落地首页复审共识（`node --version` 实测门禁示例、CLI-only `ac verify` 澄清、零外网范围限定、真实 CLI 输出对齐、18 命令表、宿主桥接与 CLI help 同步、`package.json` description/keywords 更新）。
 
 ## 最近验证
-- `npm run typecheck && npm test` → exit 0（**68/68 全绿**，12 suites，0 fail）
+- `npm run typecheck && npm test` → exit 0（**68/68 全绿**，12 suites，Linux/macOS/Windows CI Run `#48236948010` 三平台全绿）
 - `npm run evals` → exit 0（**6/6 PASS**，缓存前缀 100% 稳定 across 11 compilations）
 - `node ./dist/cli/index.js doctor` → `errors=0, warnings=0, info=0`；隐私扫描 0 本机路径残留
-- `UNVERIFIED`：独立开源 `@google/gemini-cli` 二进制、macOS / Windows 平台。
+- `UNVERIFIED`：Cursor 桌面版 IDE、独立开源 `@google/gemini-cli` 二进制。
 
 ## 当前约束与待确认项
 - 公开仓库后续提交须严守零本机路径纪律（不写入 `/home/...`、`file:///...` 或本地临时目录）。
