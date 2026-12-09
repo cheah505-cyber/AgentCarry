@@ -226,6 +226,8 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
    新作用域默认为空以防止跨分支串味。切到新分支后跑一次 `ac init`；如需把旧分支上下文带过来，在旧分支跑 `ac hibernate`，再在新分支跑 `ac init && ac wake`。
 5. **如何检查更新并升级到最新版？**
    因为 AgentCarry 零后台联网，不会自动更新。随时可通过 `npm outdated -g @agentcarry/cli` 查看最新版本，并用 `npm install -g @agentcarry/cli@latest` 升级（或在 GitHub 点击 **Watch → Releases** 接收发版通知）。
+6. **会和 RTK 或已有的全局 Hooks（`SessionStart` / `PreToolUse` / `PostToolUse` / `Stop`）冲突吗？**
+   绝大多数场景兼容。`ac setup` 绝不修改全局宿主配置（`~/.claude/settings.json`、`~/.claude/CLAUDE.md`），仅注册 1 个只读且 fail-open 的项目级 `SessionStart` Hook，且 `ac verify` 由 Node 直接执行、不经过宿主 Bash Hook。RTK 这类命令输出压缩插件可与 AgentCarry 互补共存（保持 `ac` 命令透传或改走 `ac mcp`）。需注意：若 `PostToolUse` 自动格式化在 `ac verify` 之后改了文件，快照门禁会按设计要求重验；同时建议勿在同一仓库混用另一套竞争型记忆/交接插件。
 
 ---
 

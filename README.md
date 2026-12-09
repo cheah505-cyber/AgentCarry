@@ -226,6 +226,8 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
    New scopes start empty by design to prevent cross-branch bleed. Run `ac init` on the new branch; to carry context over, run `ac hibernate` on the old branch and `ac init && ac wake` on the new one.
 5. **How do I check for updates and upgrade?**
    Because AgentCarry makes zero background network calls, it never auto-updates. Check or upgrade anytime with `npm outdated -g @agentcarry/cli` and `npm install -g @agentcarry/cli@latest` (or watch **Releases** on GitHub).
+6. **Does AgentCarry conflict with RTK or existing hooks (`SessionStart` / `PreToolUse` / `PostToolUse` / `Stop`)?**
+   No for most setups. `ac setup` never edits global host configs (`~/.claude/settings.json`, `~/.claude/CLAUDE.md`), only registers one read-only fail-open project-local `SessionStart` hook, and runs `ac verify` directly in Node outside host Bash hooks. Output compressors like RTK coexist well (keep `ac` commands pass-through or use `ac mcp`). Just note that `PostToolUse` auto-formatters editing files after `ac verify` will expire the snapshot proof until you re-verify (by design), and avoid running a second competing memory/handoff plugin on the same repo.
 
 ---
 
