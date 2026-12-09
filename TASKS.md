@@ -72,12 +72,22 @@
 - [x] **`AC-013`** | status: `done` | priority: `P0` | depends_on: `AC-009, AC-010, AC-011, AC-012`
   - **目标**：开源 v1.0 发布（`LICENSE`、`README.md` / `README.zh-CN.md`、`npm pack` 打包验证 + GitHub Release + `npm publish` + 宣发资产）。
   - **验收证据**：`@agentcarry/cli@1.0.0` 已上线 npmjs（`bin: ac, agentcarry` 正常）；完成两轮 Codex + GLM 双盲文档与实跑复核并 100% 收口（含根治 `src/cli/shared.ts` 真实内核 PTY `APPROVE` `EAGAIN` 缺陷、统一单一版本源 `src/version.ts`、中英独立 README 与脱敏签收报告），以 **`v1.0.1`** 推送并发布 GitHub Release + 同步 GitHub About/Topics/Homepage（61/61 全绿，`evals` 6/6 PASS）。
-- [ ] **`AC-014`** [Phase 3] 上线 `AgentCarry Pro` 端到端加密云同步（Event Log E2EE Sync）与订阅支付闭环。
+- [ ] **`AC-014`** | status: `suspended` | priority: `P1` | depends_on: `AC-013`
+  - **目标**：[Phase 3] 上线 `AgentCarry Pro` 端到端加密云同步（Event Log E2EE Sync：方案 A 加密增量 Relay + Cloudflare Workers/D1/R2）与订阅支付闭环（LemonSqueezy / Stripe）。
+  - **唤醒门槛（满足任一即启动）**：① GitHub Stars 突破 300–500 或 npm 周下载稳定起量；② 社区 Issue/Discussion 出现 ≥5 个真实用户主动询问跨设备同步或团队共享；③ 收到种子用户明确付费意愿或本人进入重度多机切换刚需。
+
+---
+
+## v1.2 开源体验与冷启动迭代（社区验证优先）
+
+- [x] **`AC-015`** | status: `done` | priority: `P0` | depends_on: `AC-013`
+  - **目标**：实现 `ac setup` 一键环境检测与接入向导（默认只读扫描当前仓库初始化状态、本机已安装宿主 CLI/目录与通用 `SKILL.md` 状态，输出精准最小接入计划；支持 `--apply` 经显式安全约束创建缺失的仓库配置/安装随包 `SKILL.md`，严禁静默覆盖既有用户配置或宿主全局配置文件）。
+  - **DoD**：`ac setup` 默认严格只读且支持 `--json`；可准确识别 Claude Code / Codex CLI / Cursor / Antigravity / OpenCode / OMP / Gemini CLI 及通用 `SKILL.md` 状态（含外部软链只读识别 `linked`）；`--apply` 复用 `publishFileExclusiveUnderRoot` 防软链逃逸与防覆写（已有文件标 `already_configured` 或 `manual_merge_required`）。（已验证：72/72 全绿，`evals` 6/6 PASS，`doctor` `0/0/0`，覆盖只读检测、幂等 `--apply`、自定义文件零覆写、仓库内软链拦截与 CLI 参数校验）
 
 ---
 
 ## Suspended（已挂起任务）
-- *暂无*
+- `AC-014` [唤醒条件：GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需] -> 见本文件 Phase 3 `AC-014`
 
 ## Backlog / Tangents（探索中发现的新枝节）
 - [x] `[SG-01]` 只读 `git` 调用统一追加 `-c core.fsmonitor=false` 与 `GIT_OPTIONAL_LOCKS=0`（已随 `AC-005` 加固 `src/core/scope/git-scope.ts`） | discovered_from: ShiftGate-Audit

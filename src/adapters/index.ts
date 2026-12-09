@@ -166,3 +166,20 @@ export {
   type ColdreadPromptContext,
   type ColdreadScoreResult,
 } from "./coldread.js";
+export {
+  SUPPORTED_SETUP_HOSTS,
+  applySetup,
+  inspectSetup,
+  sanitizeSetupInspectForJson,
+  type DetectedHostStatus,
+  type SetupActionKind,
+  type SetupActionStatus,
+  type SetupApplyActionOutcome,
+  type SetupApplyResult,
+  type SetupHostId,
+  type SetupInspectResult,
+  type SetupOptions,
+  type SetupPlanAction,
+  type SetupRepositoryStatus,
+  type SetupSharedSkillStatus,
+} from "./setup.js";

@@ -25,6 +25,7 @@ import {
 } from "./commands/governance-commands.js";
 import { handleMemoryCommand } from "./commands/memory-command.js";
 import { handleProvenanceCommand } from "./commands/provenance-command.js";
+import { handleSetupCommand } from "./commands/setup-command.js";
 import { parseUiCliArgs, runUiCliAsync } from "./commands/ui-command.js";
 import { handleHandoffCommand, handleTaskCommand, handleTaskVerifySubcommand } from "./commands/workflow-commands.js";
 import { CLI_VERSION, DEFAULT_IO, type CliIo, type HumanApprovalRequest } from "./shared.js";
@@ -52,6 +53,7 @@ Global Options:
 
 Commands:
   init             Initialize .agentcarry/project.toml and bind current Git worktree/ref scope
+  setup            Detect installed hosts, repo & skill state, and safely apply onboarding plan (read-only by default)
   prime            Compile cache-friendly L1 static prefix + dynamic scope tail
   export-index     One-way read-only export of .agentcarry/PROJECT_INDEX.md from SQLite state
   hibernate        Hibernate bound project into a <=500-token cold-start capsule
@@ -86,6 +88,10 @@ export function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): number 
 
   if (first === "init") {
     return handleInitCommand(rest, io);
+  }
+
+  if (first === "setup") {
+    return handleSetupCommand(rest, io);
   }
 
   if (first === "prime") {

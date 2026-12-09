@@ -99,6 +99,8 @@ ac prime
 
 在正式仓库中提交 `.agentcarry/project.toml`，即可让协作者与其他 worktree 共享同一个项目 ID。
 
+> **一键检测与接入本机 AI 工具**：在任意 Git 仓库内运行 `ac setup`（默认只读）即可自动识别本机已安装的宿主（Claude Code / Codex / Cursor / Antigravity / OpenCode / OMP / Gemini CLI）及通用 `SKILL.md` 状态；确认计划后执行 `ac setup --apply` 安全创建缺失的仓库级配置（绝不覆盖既有文件或修改宿主全局配置）。
+
 ### 启用任务强验收门禁
 
 ```bash
@@ -244,11 +246,12 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 ## CLI 命令速查与基准验证
 
 <details>
-<summary><strong>点击展开全部 18 个 CLI 命令</strong></summary>
+<summary><strong>点击展开全部 19 个 CLI 命令</strong></summary>
 
 | 分组 | 命令 | 用途 |
 | :--- | :--- | :--- |
 | **连续性** | `ac init` | 生成 `.agentcarry/project.toml` 并绑定当前 Git clone/worktree/branch 作用域 |
+| | `ac setup [--apply]` | 默认只读检测宿主/仓库/Skill 状态；`--apply` 安全创建缺失仓库配置与通用 `SKILL.md`（永不静默覆写） |
 | | `ac prime [--path\|--changed]` | 在预算内输出缓存友好的固定规则前缀 + 当前分支 / 任务 / 交接及命中的路径作用域 L2 规则 |
 | | `ac export-index` | 单向导出只读快照至 `.agentcarry/PROJECT_INDEX.md`（不反向写回 SQLite） |
 | | `ac handoff <save\|show>` | 保存或查看作用域隔离的 ≤500 tokens 交接记录 |

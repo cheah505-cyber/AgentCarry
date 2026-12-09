@@ -99,6 +99,8 @@ You should see your handoff in the dynamic tail of `ac prime`:
 
 Commit `.agentcarry/project.toml` in a real repository so collaborators and worktrees share the same project ID.
 
+> **One-command onboarding for your installed AI hosts**: run `ac setup` (read-only) inside any Git repo to detect installed hosts (Claude Code, Codex, Cursor, Antigravity, OpenCode, OMP, Gemini CLI) and universal `SKILL.md` status, then `ac setup --apply` to safely create missing repo configs without overwriting existing user files or editing global host configs.
+
 ### Add a Verified Task Gate
 
 ```bash
@@ -244,11 +246,12 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 ## CLI Reference & Benchmarks
 
 <details>
-<summary><strong>Click to expand all 18 CLI commands</strong></summary>
+<summary><strong>Click to expand all 19 CLI commands</strong></summary>
 
 | Group | Command | Purpose |
 | :--- | :--- | :--- |
 | **Continuity** | `ac init` | Create `.agentcarry/project.toml` and bind current Git clone/worktree/branch scope |
+| | `ac setup [--apply]` | Read-only host/repo/skill inspection; `--apply` safely creates missing repo configs & universal `SKILL.md` (never overwrites) |
 | | `ac prime [--path\|--changed]` | Compile cache-friendly static prefix + dynamic scope tail & matched path-scoped L2 rules within token budget |
 | | `ac export-index` | Write a one-way snapshot to `.agentcarry/PROJECT_INDEX.md` (never reverse-synced) |
 | | `ac handoff <save\|show>` | Save or inspect scoped ≤500-token handoffs |
