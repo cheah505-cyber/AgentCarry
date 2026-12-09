@@ -1,8 +1,8 @@
 # HANDOFF — AgentCarry（智续）
 
-- **Updated**: 2026-12-09 13:42 (+08:00)
-- **Stage**: **`v1.1.0` 已上线 npmjs & GitHub Release；Linux / macOS / Windows 三平台 CI 全部实测通过（68/68 + evals 6/6），新增通用 `skills/agentcarry/SKILL.md`**
-- **Branch / Commit**: `main`（基于 `64254fb`，文档同步待提交）
+- **Updated**: 2026-12-09 13:45 (+08:00)
+- **Stage**: **`v1.1.1` 补丁版已推送并发布 GitHub Release（Linux / macOS / Windows 三平台 CI 全绿 + 跨平台符号链接安全加固 + 打包通用 `skills/agentcarry/SKILL.md`）**
+- **Branch / Commit**: `main`（`v1.1.1`）
 - **Workspace**: `<repo-root>`
 
 ## 本次交接快照（最近完成）
@@ -22,4 +22,4 @@
 - GitHub Private Vulnerability Reporting 已开启（`enabled: true`）。
 
 ## 下一步第一动作（Next First Action）
-在本地终端执行 `npm publish` 发布 `@agentcarry/cli@1.1.0` 至 npmjs；随后按需推进 `AC-014` 或约 1 周观察期后确认 `~/Projects/_control` 只读归档。
+在本地终端执行 `npm publish` 发布 `@agentcarry/cli@1.1.1` 并 `npm install -g @agentcarry/cli@latest`；随后按需推进 `AC-014` 或约 1 周观察期后确认 `~/Projects/_control` 只读归档。

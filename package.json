@@ -1,6 +1,6 @@
 {
   "name": "@agentcarry/cli",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Hand off work between Claude Code, Codex, Cursor & Antigravity locally — with verified task completion, path-scoped memory rules, and commit provenance.",
   "license": "MIT",
   "type": "module",
