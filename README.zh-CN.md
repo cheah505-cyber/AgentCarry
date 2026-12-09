@@ -197,6 +197,8 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
    刻意的安全边界：AgentCarry 绝不静默修改 `~/.claude`、`~/.codex` 或 IDE 配置，所有配置变更保持显式可见、可审计。
 4. **切到新分支或新 worktree 后为什么 `ac prime` 里是空的？**
    新作用域默认为空以防止跨分支串味。切到新分支后跑一次 `ac init`；如需把旧分支上下文带过来，在旧分支跑 `ac hibernate`，再在新分支跑 `ac init && ac wake`。
+5. **如何检查更新并升级到最新版？**
+   因为 AgentCarry 零后台联网，不会自动更新。随时可通过 `npm outdated -g @agentcarry/cli` 查看最新版本，并用 `npm install -g @agentcarry/cli@latest` 升级（或在 GitHub 点击 **Watch → Releases** 接收发版通知）。
 
 ---
 

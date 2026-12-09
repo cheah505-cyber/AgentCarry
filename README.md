@@ -197,6 +197,8 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
    By design, AgentCarry never silently mutates `~/.claude`, `~/.codex`, or IDE configs. Printing snippets keeps every host change explicit and auditable.
 4. **What happens when I switch to a new Git branch or worktree?**
    New scopes start empty by design to prevent cross-branch bleed. Run `ac init` on the new branch; to carry context over, run `ac hibernate` on the old branch and `ac init && ac wake` on the new one.
+5. **How do I check for updates and upgrade?**
+   Because AgentCarry makes zero background network calls, it never auto-updates. Check or upgrade anytime with `npm outdated -g @agentcarry/cli` and `npm install -g @agentcarry/cli@latest` (or watch **Releases** on GitHub).
 
 ---
 
