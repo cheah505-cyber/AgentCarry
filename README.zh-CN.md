@@ -70,7 +70,7 @@ flowchart LR
 
 - **Node.js `>= 24.0.0`**（使用内置 `node:sqlite`，无需 C++ 编译工具链）
 - **Git**
-- **平台实测状态**：已在 GitHub Actions CI 覆盖 **Linux / macOS / Windows** 全三平台实测通过（Node 24：`typecheck`、68 项测试 0 失败——Windows 跳过 1 项 POSIX 专用 PTY 用例——以及 `6/6` `evals`）。
+- **平台实测状态**：已在 GitHub Actions CI 覆盖 **Linux / macOS / Windows** 全三平台实测通过（Node 24：`typecheck`、72 项测试 0 失败——Windows 跳过 1 项 POSIX 专用 PTY 用例——以及 `6/6` `evals`）。
 
 ---
 
@@ -280,13 +280,14 @@ npm install
 npm run typecheck
 npm test
 npm run evals
+npm run demo
 ```
 
 三平台 CI 与本地记录基线（Node 24）：
 - 在合成基准样例中，`ac prime` 估算消耗 **835 tokens**，较原样文本渲染基线（**1,033 tokens**）**减少 19.2%**（路径长度会影响估算值）。
 - **11/11** 次编译（含路径作用域 L2 规则注入前后）产生完全相同的静态前缀 SHA-256 哈希（指前缀字节稳定，不代表各厂商的实际缓存命中率）。
 - 传入匹配 `--last-fingerprint` 时 `ac hook delta` 注入 **0 tokens**（`--json` 仍输出状态元数据）。
-- 全量 **68 项单元/集成测试 0 失败**（Ubuntu / macOS 为 `68/68` 含真实内核 PTY `APPROVE` 回归；Windows 为 `67 通过 / 1 跳过` POSIX 专用 PTY 用例）及三平台 **6/6** 防漂移与安全探针全部通过。
+- 全量 **72 项单元/集成测试 0 失败**（Ubuntu / macOS 为 `72/72` 含真实内核 PTY `APPROVE` 回归；Windows 为 `71 通过 / 1 跳过` POSIX 专用 PTY 用例）及三平台 **6/6** 防漂移与安全探针全部通过。
 
 </details>
 

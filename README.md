@@ -70,7 +70,7 @@ flowchart LR
 
 - **Node.js `>= 24.0.0`** (uses built-in `node:sqlite`; no native C++ build toolchain)
 - **Git**
-- **Platform status**: Verified in GitHub Actions CI across **Linux, macOS, and Windows** (Node 24: `typecheck`, `68` tests with `0` failures — Windows skips 1 POSIX-only PTY test — and `6/6` evals).
+- **Platform status**: Verified in GitHub Actions CI across **Linux, macOS, and Windows** (Node 24: `typecheck`, `72` tests with `0` failures — Windows skips 1 POSIX-only PTY test — and `6/6` evals).
 
 ---
 
@@ -280,13 +280,14 @@ npm install
 npm run typecheck
 npm test
 npm run evals
+npm run demo
 ```
 
 Recorded 3-platform CI & local baseline (Node 24):
 - `ac prime` used **835 estimated tokens** vs. **1,033** for a full-history text dump (**19.2% fewer** on the synthetic fixture; path lengths affect estimates).
 - **11/11** compilations (including path-scoped L2 rule injection) produced the exact same static-prefix SHA-256 hash (`100%` prefix stability, not a provider cache-hit SLA).
 - `ac hook delta` emitted **0 prompt tokens** when passed back a matching `--last-fingerprint` (`--json` still returns metadata).
-- **68** unit/integration tests with **0 failures** (Ubuntu & macOS `68/68` incl. live kernel PTY `APPROVE` regression; Windows `67 pass / 1 skip` for the POSIX-only PTY test) and **6/6** local anti-drift & security probes passed on all three OSes.
+- **72** unit/integration tests with **0 failures** (Ubuntu & macOS `72/72` incl. live kernel PTY `APPROVE` regression; Windows `71 pass / 1 skip` for the POSIX-only PTY test) and **6/6** local anti-drift & security probes passed on all three OSes.
 
 </details>
 

@@ -1,21 +1,22 @@
 # HANDOFF — AgentCarry（智续）
 
-- **Updated**: 2026-12-09 15:08 (+08:00)
-- **Stage**: **`v1.1.1` 已完成双端发布（npmjs `@agentcarry/cli@1.1.1` + GitHub Release）及 OpenCode ↔ OMP 实机跨宿主签收，进入 v1.2 开源演进与 Phase 3（`AC-014` Pro E2EE 云同步）规划期**
-- **Branch / Commit**: `main`（`79bc819`）
+- **Updated**: 2026-12-09 15:30 (+08:00)
+- **Stage**: **`v1.2.0` 已完成开源体验与冷启动交付（`AC-015` `ac setup` 一键检测/安全接入 + `AC-016` 60 秒隔离沙箱 Demo 与中英宣发包），三平台 CI 全绿（Run `#48251893298`）**
+- **Branch / Commit**: `main`（`v1.2.0`）
 - **Workspace**: `<repo-root>`
 
 ## 本次交接快照（最近完成）
 > 历史阶段里程碑已沉淀至 `项目摘要.md §2` 及 `docs/reviews/`。
 
-1. **v1.1.1 双端发布与生态实机签收**：`@agentcarry/cli@1.1.1` 已上线 npmjs 且本机全局 `ac` 已升至 `1.1.1`；完成 **OpenCode `v2.4.6` ↔ OMP `v19.4.9`** 隔离沙箱实机跨宿主签收（2/2 任务 `done`、首步正确率 100%、0 纠错、通用 `SKILL.md` 自动加载、路径作用域 L2 命中与 Commit Provenance 均 PASS，归档 `docs/reviews/2026-12-09-opencode-omp-live-signoff.md`），并同步对齐双语 README 基准与 3-OS CI 指标（`79bc819`）。
-2. **v1.1 `[ECO-01]` 全量实现与双盲复审闭环**：落地路径作用域 L2 规则（Migration v6 `path_globs_json` + `human_seal` 触发器 + 未来版本闸门 + UTF-8 线性 DP glob + 64/200/600 硬上限零和配额 + `ac prime --path/--changed` 可见降级 + WAL 显式只读事务单快照指纹 + `.claude/rules/*.md` 严格导入）与 Commit Provenance（`ac provenance trailer/log` + SG-03 增强脱敏），100% 关闭 Codex/GLM 全部缺陷。
+1. **v1.2.0 开源上手与冷启动闭环（`AC-015` + `AC-016`）**：
+   - 新增 `ac setup`（默认严格只读检测仓库初始化、7 大宿主与通用 `SKILL.md` 状态，含外部软链只读识别 `linked`；`--apply` 复用 `publishFileExclusiveUnderRoot` 防软链逃逸与防覆写，全局宿主配置 `manual_only` 绝不触碰），并同步双语 README（19 命令）。
+   - 新增可复现 60 秒 5 幕隔离沙箱演示 `evals/demo-60s.mjs`（`npm run demo`，支持 `--slow` 录屏）与中英社区宣发包 `docs/launch/v1.2-launch-kit.md`；将 `AC-014`（Pro E2EE 云同步）挂起至 `TASKS.md` 并设定量化唤醒门槛。
+2. **v1.1.1 双端发布与生态实机签收**：`@agentcarry/cli@1.1.1` 上线 npmjs，完成 OpenCode `v2.4.6` ↔ OMP `v19.4.9` 隔离沙箱实机签收（归档 `docs/reviews/2026-12-09-opencode-omp-live-signoff.md`）。
 
 ## 最近验证
-- `npm view @agentcarry/cli version` → `1.1.1`；全局 `ac --version` → `1.1.1`
-- `npm run typecheck && npm test` → exit 0（**68/68 全绿**，12 suites，Linux/macOS/Windows CI Run `#48236948010` 三平台全绿）
+- `npm run typecheck && npm test` → exit 0（**72/72 全绿**，13 suites，Linux/macOS/Windows CI Run `#48251893298` 三平台全绿）
 - `npm run evals` → exit 0（**6/6 PASS**，11/11 静态前缀 100% 稳定，`ac prime` 835 vs 1033 tokens 省 19.2%，稳态增量省 100%）
-- `node ./dist/cli/index.js doctor` → `errors=0, warnings=0, info=0`；隐私扫描 0 本机路径残留
+- `npm run demo` → exit 0（5 幕隔离沙箱演示全绿并自动清理）；`node ./dist/cli/index.js doctor` → `errors=0, warnings=0, info=0`
 - `UNVERIFIED`：Cursor 桌面版 IDE、独立开源 `@google/gemini-cli` 二进制。
 
 ## 当前约束与待确认项
@@ -23,4 +24,4 @@
 - GitHub Private Vulnerability Reporting 已开启（`enabled: true`）。
 
 ## 下一步第一动作（Next First Action）
-评审并拍板 **v1.2 开源迭代候选范围** 与 **`AC-014`（Phase 3：AgentCarry Pro E2EE 云同步）架构方案与排期**，确认开工优先级后再切分支执行；约 1 周观察期后确认 `~/Projects/_control` 只读归档。
+在本地终端执行 `npm publish` 发布 `@agentcarry/cli@1.2.0` 并 `npm install -g @agentcarry/cli@latest`；按 `docs/launch/v1.2-launch-kit.md` 开启首波社区冷启动并收集真实用户反馈，达门槛后再唤醒 `AC-014`。
