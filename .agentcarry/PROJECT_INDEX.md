@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=3fbd673a3156958055d03e4708ea3382f0e87c70b103170197ed5f0ffb8df0c6 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=600d380c5a9a4dc396216a64ae992474b13ea3cb793298fda1dee9d705664777 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -21,7 +21,8 @@
 - (none)
 
 ## 4. Latest Scoped Handoff
-- (no active handoff in this scope)
+- handoff_id: `hoff_700fd6d7-2c74-4a3b-88c8-346c871df90e` (from: `antigravity`)
+- next_first_action: Await user instruction on which of the 5 platforms to post first using docs/launch/v1.2-launch-kit.md (confirm login/CAPTCHA/final submit with user), record posted URLs into docs/launch/monitor-targets.json, and run manual community check when asked.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
