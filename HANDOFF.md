@@ -1,7 +1,7 @@
 # HANDOFF — AgentCarry（智续）
 
-- **Updated**: 2026-12-09 15:30 (+08:00)
-- **Stage**: **`v1.2.0` 已完成开源体验与冷启动交付（`AC-015` `ac setup` 一键检测/安全接入 + `AC-016` 60 秒隔离沙箱 Demo 与中英宣发包），三平台 CI 全绿（Run `#48251893298`）**
+- **Updated**: 2026-12-09 15:42 (+08:00)
+- **Stage**: **`v1.2.0` 已完成双端正式发布（npmjs `@agentcarry/cli@1.2.0` + GitHub Release + 3-OS CI Run `#48252506068` 全绿 + 本机全局 `ac 1.2.0`），进入社区冷启动期**
 - **Branch / Commit**: `main`（`v1.2.0`）
 - **Workspace**: `<repo-root>`
 
@@ -24,4 +24,4 @@
 - GitHub Private Vulnerability Reporting 已开启（`enabled: true`）。
 
 ## 下一步第一动作（Next First Action）
-在本地终端执行 `npm publish` 发布 `@agentcarry/cli@1.2.0` 并 `npm install -g @agentcarry/cli@latest`；按 `docs/launch/v1.2-launch-kit.md` 开启首波社区冷启动并收集真实用户反馈，达门槛后再唤醒 `AC-014`。
+开启 GitHub Discussions 并置顶 Pro/Team 需求投票贴，随后按 `docs/launch/v1.2-launch-kit.md` 在 Show HN / Reddit / 掘金开启首波社区冷启动；达 `TASKS.md` 唤醒门槛后再启动 `AC-014`。
