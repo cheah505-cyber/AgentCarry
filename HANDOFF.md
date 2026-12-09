@@ -1,7 +1,7 @@
 # HANDOFF — AgentCarry（智续）
 
-- **Updated**: 2026-12-10 06:58 (+08:00)
-- **Stage**: **`v1.2.0` 五大社区平台（Dev.to / 掘金 / CSDN / Reddit `r/ClaudeAI` / X）全部发布上线并登记 `monitor-targets.json`，进入手动巡检与社区反馈观察期**
+- **Updated**: 2026-12-10 07:36 (+08:00)
+- **Stage**: **`v1.2.0` 五大社区平台（含 X 中英双推）上线并登记，Pi `1.8.0` ↔ OpenClaw `2026.12.6` 实机跨宿主签收 PASS（9/10 宿主实机签收），进入手动巡检与反馈观察期**
 - **Branch / Commit**: `main`（`211d88f`）
 - **Workspace**: `<repo-root>`
 
@@ -20,7 +20,7 @@
 - `npm run typecheck && npm test` → exit 0（**72/72 全绿**，13 suites，Linux/macOS/Windows CI Run `#48252506068` 三平台全绿）
 - `npm run evals` → exit 0（**6/6 PASS**，11/11 静态前缀 100% 稳定，`ac prime` 835 vs 1033 tokens 省 19.2%，稳态增量省 100%）
 - `npm run demo` → exit 0；`node ./dist/cli/index.js doctor` → `errors=0, warnings=0, info=0`；首次 5 平台基线巡检完成（Stars=1，Discussions #1=0 评论）
-- `UNVERIFIED`：Cursor 桌面版 IDE、独立开源 `@google/gemini-cli` 二进制、OpenClaw 二进制。
+- `UNVERIFIED`：Cursor 桌面版 IDE、独立开源 `@google/gemini-cli` 二进制（个人免费 OAuth 已停用并迁移至已签收的 Antigravity）。
 
 ## 当前约束与待确认项
 - 公开仓库后续提交须严守零本机路径纪律（不写入用户主目录绝对路径或本地临时目录）。

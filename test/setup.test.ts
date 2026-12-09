@@ -46,6 +46,7 @@ describe("AC-015: ac setup read-only detection and safe onboarding apply", () =>
     try {
       createFakeBin(fakeBin, "claude");
       createFakeBin(fakeBin, "opencode");
+      createFakeBin(fakeBin, "pi");
       createFakeBin(fakeBin, "hermes");
       mkdirSync(join(fakeHome, ".cursor"), { recursive: true });
       mkdirSync(join(fakeHome, ".codex"), { recursive: true });
@@ -65,7 +66,7 @@ describe("AC-015: ac setup read-only detection and safe onboarding apply", () =>
       const detectedIds = result.detectedHosts.filter((h) => h.detected).map((h) => h.hostId);
       assert.deepEqual(
         detectedIds.sort(),
-        ["claude-code", "codex-cli", "cursor", "hermes", "openclaw", "opencode"].sort(),
+        ["claude-code", "codex-cli", "cursor", "hermes", "openclaw", "opencode", "pi"].sort(),
       );
 
       // Must be strictly read-only

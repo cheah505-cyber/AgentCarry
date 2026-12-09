@@ -28,6 +28,7 @@ export type SetupHostId =
   | "antigravity"
   | "opencode"
   | "omp"
+  | "pi"
   | "hermes"
   | "openclaw"
   | "gemini-cli";
@@ -39,6 +40,7 @@ export const SUPPORTED_SETUP_HOSTS: readonly SetupHostId[] = [
   "antigravity",
   "opencode",
   "omp",
+  "pi",
   "hermes",
   "openclaw",
   "gemini-cli",
@@ -205,6 +207,14 @@ const HOST_PROBES: readonly HostProbeSpec[] = [
     repoMarkers: [],
   },
   {
+    hostId: "pi",
+    displayName: "Pi Coding Agent",
+    verified: true,
+    binaries: ["pi"],
+    homeMarkers: [".pi"],
+    repoMarkers: [],
+  },
+  {
     hostId: "hermes",
     displayName: "Hermes Agent",
     verified: true,
@@ -215,7 +225,7 @@ const HOST_PROBES: readonly HostProbeSpec[] = [
   {
     hostId: "openclaw",
     displayName: "OpenClaw",
-    verified: false,
+    verified: true,
     binaries: ["openclaw"],
     homeMarkers: [".openclaw"],
     repoMarkers: [],
@@ -871,6 +881,21 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
 
     if (hostId === "opencode" || hostId === "omp") {
       maybeAddAgentsBridge(hostId);
+    }
+
+    if (hostId === "pi") {
+      maybeAddAgentsBridge(hostId);
+      actions.push({
+        id: "host-pi-global-mcp",
+        kind: "manual_host_config",
+        hostId,
+        scope: "manual",
+        targetPath: join(homeDir, ".pi", "agent", "settings.json"),
+        status: "manual_only",
+        summary:
+          "Global Pi config is never auto-edited; register stdio `ac mcp` via `pi mcp` and keep AGENTS.md + universal SKILL.md active.",
+        manualCommand: "ac adapter agents-bridge",
+      });
     }
 
     if (hostId === "hermes") {
