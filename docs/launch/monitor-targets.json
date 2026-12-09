@@ -5,11 +5,21 @@
     "discussion_numbers": [1]
   },
   "platforms": {
-    "dev_to": [],
-    "juejin": [],
-    "csdn": [],
-    "reddit_r_claudeai": [],
-    "x_twitter": []
+    "dev_to": [
+      "https://dev.to/willcheah/local-first-handoffs-and-a-snapshot-bound-verification-gate-for-coding-agents-claude-code-codex-1921"
+    ],
+    "juejin": [
+      "https://juejin.cn/post/7717189911606870052"
+    ],
+    "csdn": [
+      "https://blog.csdn.net/WillCheah/article/details/172149913"
+    ],
+    "reddit_r_claudeai": [
+      "https://www.reddit.com/r/ClaudeAI/comments/1yh3fbt/built_a_localfirst_cli_for_claude_code/"
+    ],
+    "x_twitter": [
+      "https://x.com/cheah505/status/2130798752286097869"
+    ]
   },
   "notes": {
     "public_checks": "Dev.to / 掘金 / CSDN / Reddit / X 公开评论与帖子互动 + GitHub Discussions/Issues/Stars 可自动巡检",

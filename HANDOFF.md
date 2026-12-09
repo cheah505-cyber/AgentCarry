@@ -1,7 +1,7 @@
 # HANDOFF — AgentCarry（智续）
 
-- **Updated**: 2026-12-09 16:33 (+08:00)
-- **Stage**: **`v1.2.0` 双端正式发布与冷启动弹药全部就绪（npmjs `@agentcarry/cli@1.2.0` + GitHub Release 含 60s GIF/MP4 + Discussions #1 + 5 平台双盲定稿 + Hermes `v0.21.1` 实机签收），待用户指令分批代发帖**
+- **Updated**: 2026-12-10 06:58 (+08:00)
+- **Stage**: **`v1.2.0` 五大社区平台（Dev.to / 掘金 / CSDN / Reddit `r/ClaudeAI` / X）全部发布上线并登记 `monitor-targets.json`，进入手动巡检与社区反馈观察期**
 - **Branch / Commit**: `main`（`211d88f`）
 - **Workspace**: `<repo-root>`
 
@@ -29,4 +29,4 @@
 - `AC-014`（Pro E2EE 云同步）处于 `suspended`，达 `TASKS.md` 唤醒门槛后再启动。
 
 ## 下一步第一动作（Next First Action）
-等待用户指定首个要代发的平台（从 `docs/launch/v1.2-launch-kit.md` 选取 Dev.to / 掘金 / CSDN / Reddit `r/ClaudeAI` / X 之一），确认登录与页面后代发并把帖子 URL 写入 `docs/launch/monitor-targets.json`；后续按用户指令手动执行社区巡检与回复起草。
+按用户指令手动执行 5 平台 + GitHub/npm 巡检（目标清单见 `docs/launch/monitor-targets.json`），及时起草评论区回复并跟踪 `AC-014` 唤醒门槛信号；合适时机顺手在双语 README 补齐 `[DOC-FAQ-01]`（RTK 与现有 Hooks 共存说明）。
