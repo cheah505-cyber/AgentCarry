@@ -179,7 +179,9 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 | **Codex CLI** | **实测通过**（2026-12-09） | `codex-cli 0.174.0` | 显式 CLI + `AGENTS.md` 桥接 + stdio MCP |
 | **Google Antigravity** | **实测通过**（2026-12-09） | `agy 1.5.26` | `mcp_config.json` + `AGENTS.md` 桥接 + stdio MCP（`7/7` 工具） |
 | **Cursor** | **实测通过（仅 CLI）**（2026-12-09） | `cursor-agent 2026.12.04-3564be9`（桌面版 IDE 未实测） | `.cursor/mcp.json` + `.cursor/rules/agentcarry.mdc` + stdio MCP |
-| **OpenCode / OMP / pi / Zcode** | **标准协议接入** | Agent Skills + `AGENTS.md` + stdio MCP | `~/.agents/skills/agentcarry/SKILL.md`（Zcode 用 `~/.zcode/skills/`）+ `ac` CLI / `ac mcp` |
+| **OpenCode** | **实测通过**（2026-12-09） | `opencode v2.4.6` | `~/.agents/skills/agentcarry/SKILL.md` + `ac` CLI + stdio MCP |
+| **OMP (oh-my-pi)** | **实测通过**（2026-12-09） | `omp v19.4.9` | `~/.agents/skills/agentcarry/SKILL.md` + `ac` CLI + stdio MCP |
+| **pi / Zcode** | **标准协议接入** | Agent Skills + `AGENTS.md` + stdio MCP | `~/.agents/skills/agentcarry/SKILL.md`（Zcode 用 `~/.zcode/skills/`）+ `ac` CLI / `ac mcp` |
 | **通用 CLI / IDE Agent** | **通用回退** | 跨厂商通用回退 | `AGENTS.md` 桥接 + `ac` CLI + stdio MCP |
 | **Gemini CLI** | **未实测** | 已有配置生成器；独立二进制尚未实测 | `.gemini/settings.json`（`trust: false`）+ `AGENTS.md` 桥接 |
 
@@ -188,6 +190,7 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 
 - **Claude Code `2.1.339` ↔ Codex CLI `0.174.0`**（[完整报告](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-09-ac008-live-signoff.md)）：**3 次真实切换**、**5/5 任务 `done`**、示例仓库 `26/26` 单测通过、**首步命中率 4/4（100%）**、**0 次人工纠错**、**0 次手工复制粘贴**。
 - **Google Antigravity `agy 1.5.26` ↔ Cursor `cursor-agent 2026.12.04-3564be9`**（[完整报告](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-09-ecosystem-live-signoff.md)）：**1 次切换**、**2/2 任务 `done`**、示例仓库 `5/5` 单测通过、Antigravity 实测调用全部 `7/7` stdio MCP 工具、Cursor 自动加载 `.cursor/mcp.json` 与 `.mdc`、**首步命中率 2/2（100%）**、**0 次手工复制粘贴**、L1 提案保持 `proposed`（注：初始合成样例种子曾人工修正一次 `acceptanceCommand`）。
+- **OpenCode `v2.4.6` ↔ OMP `v19.4.9`**（[完整报告](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-09-opencode-omp-live-signoff.md)）：**1 次切换**、**2/2 任务 `done`**、示例仓库 `5/5` 单测通过、自动加载通用 `agentcarry` Skill + 命中 v1.1 路径作用域 L2 规则与提交溯源 trailer、**首步命中率 2/2（100%）**、**0 次人工纠错**、**0 次手工复制粘贴**、L2 提案保持 `proposed`。
 
 </details>
 

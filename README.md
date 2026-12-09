@@ -179,7 +179,9 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 | **Codex CLI** | **Verified** (2026-12-09) | `codex-cli 0.174.0` | Explicit CLI + `AGENTS.md` bridge + stdio MCP |
 | **Google Antigravity** | **Verified** (2026-12-09) | `agy 1.5.26` | `mcp_config.json` + `AGENTS.md` bridge + stdio MCP (`7/7` tools) |
 | **Cursor** | **Verified (CLI only)** (2026-12-09) | `cursor-agent 2026.12.04-3564be9` (Desktop IDE untested) | `.cursor/mcp.json` + `.cursor/rules/agentcarry.mdc` + stdio MCP |
-| **OpenCode / OMP / pi / Zcode** | **Standards-ready** | Agent Skills + `AGENTS.md` + stdio MCP | `~/.agents/skills/agentcarry/SKILL.md` (`~/.zcode/skills/` for Zcode) + `ac` CLI / `ac mcp` |
+| **OpenCode** | **Verified** (2026-12-09) | `opencode v2.4.6` | `~/.agents/skills/agentcarry/SKILL.md` + `ac` CLI + stdio MCP |
+| **OMP (oh-my-pi)** | **Verified** (2026-12-09) | `omp v19.4.9` | `~/.agents/skills/agentcarry/SKILL.md` + `ac` CLI + stdio MCP |
+| **pi / Zcode** | **Standards-ready** | Agent Skills + `AGENTS.md` + stdio MCP | `~/.agents/skills/agentcarry/SKILL.md` (`~/.zcode/skills/` for Zcode) + `ac` CLI / `ac mcp` |
 | **Generic CLI / IDE Agent** | **Fallback** | Vendor-neutral fallback | `AGENTS.md` bridge + `ac` CLI + stdio MCP |
 | **Gemini CLI** | **Unverified** | Config generator only; binary untested | `.gemini/settings.json` (`trust: false`) + `AGENTS.md` bridge |
 
@@ -188,6 +190,7 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 
 - **Claude Code `2.1.339` ↔ Codex CLI `0.174.0`** ([report (Chinese)](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-09-ac008-live-signoff.md)): **3 switches**, **5/5 tasks `done`**, `26/26` sample-repo tests, **4/4 (100%) first-step accuracy**, **0 human corrections**, **0 manual copy-paste**.
 - **Google Antigravity `agy 1.5.26` ↔ Cursor `cursor-agent 2026.12.04-3564be9`** ([report (Chinese)](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-09-ecosystem-live-signoff.md)): **1 switch**, **2/2 tasks `done`**, `5/5` sample-repo tests, `7/7` stdio MCP tools on Antigravity + `.cursor/mcp.json`/`.mdc` on Cursor, **2/2 (100%) first-step accuracy**, **0 manual copy-paste**, L1 proposal kept `proposed` (initial fixture seed required one manual `acceptanceCommand` fix).
+- **OpenCode `v2.4.6` ↔ OMP `v19.4.9`** ([report (Chinese)](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-09-opencode-omp-live-signoff.md)): **1 switch**, **2/2 tasks `done`**, `5/5` sample-repo tests, auto-loaded `agentcarry` Skill + v1.1 path-scoped L2 rule + provenance trailers, **2/2 (100%) first-step accuracy**, **0 human corrections**, **0 manual copy-paste**, L2 proposal kept `proposed`.
 
 </details>
 
