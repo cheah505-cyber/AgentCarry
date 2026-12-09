@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { normalizeTargetRelPath } from "../memory/path-glob.js";
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -274,4 +275,109 @@ export function deriveScopeId(args: {
     )
     .digest("hex");
   return `scope_${digest.slice(0, 16)}`;
+}
+
+export interface PorcelainZEntry {
+  readonly status: string;
+  readonly path: string;
+  readonly isOrig?: boolean;
+}
+
+/**
+ * Shared NUL-delimited parser for `git status --porcelain=v1 -z`.
+ * Preserves literal POSIX filenames without rewriting backslashes.
+ */
+export function parsePorcelainZ(raw: Buffer): PorcelainZEntry[] {
+  if (raw.length === 0) {
+    return [];
+  }
+  const tokens = raw.toString("utf8").split("\0");
+  const results: PorcelainZEntry[] = [];
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const entry = tokens[i];
+    if (!entry || entry.length < 4) {
+      continue;
+    }
+    const status = entry.slice(0, 2);
+    const primary = entry.slice(3);
+    if (primary.length > 0) {
+      results.push({ status, path: primary });
+    }
+    if (status[0] === "R" || status[0] === "C" || status[1] === "R" || status[1] === "C") {
+      const orig = tokens[i + 1];
+      i += 1;
+      if (orig && orig.length > 0 && orig !== primary) {
+        results.push({ status: `${status}:orig`, path: orig, isOrig: true });
+      }
+    }
+  }
+  return results;
+}
+
+export interface ChangedWorktreePathsResult {
+  readonly paths: readonly string[];
+  readonly truncatedCount: number;
+  readonly skippedCount?: number;
+  readonly degradedReason?: string;
+}
+
+/**
+ * Read-only collection of modified/untracked/renamed paths via
+ * `git status --porcelain=v1 -z --untracked-files=all` (SG-01 compliant).
+ * Validates each path individually (skipping overlong/unsupported paths instead of failing
+ * the whole prime call) and gracefully degrades on timeout/git failure.
+ */
+export function collectChangedWorktreePaths(
+  worktreePath: string,
+  maxPaths = 64,
+): ChangedWorktreePathsResult {
+  try {
+    const raw = execFileSync(
+      "git",
+      ["-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+      {
+        cwd: worktreePath,
+        env: buildSanitizedGitEnv(),
+        timeout: GIT_TIMEOUT_MS,
+        maxBuffer: 4 * 1024 * 1024,
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    if (raw.length === 0) {
+      return { paths: [], truncatedCount: 0 };
+    }
+    const parsed = parsePorcelainZ(raw);
+    const unique = new Set<string>();
+    let skippedCount = 0;
+    for (let i = 0; i < parsed.length; i += 1) {
+      const item = parsed[i]!;
+      try {
+        const normalized = normalizeTargetRelPath(item.path, i);
+        unique.add(normalized);
+      } catch {
+        skippedCount += 1;
+      }
+    }
+    const sorted = [...unique].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    if (sorted.length > maxPaths) {
+      return {
+        paths: sorted.slice(0, maxPaths),
+        truncatedCount: sorted.length - maxPaths,
+        ...(skippedCount > 0 ? { skippedCount } : {}),
+      };
+    }
+    return {
+      paths: sorted,
+      truncatedCount: 0,
+      ...(skippedCount > 0 ? { skippedCount } : {}),
+    };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return {
+      paths: [],
+      truncatedCount: 0,
+      degradedReason: `git status --porcelain failed/timed out: ${reason.slice(0, 120)}`,
+    };
+  }
 }

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
 import {
   AgentCarryStore,
+  DEFAULT_SCOPED_L2_PRIME_BUDGET,
   EntityNotFoundError,
   ScopeMismatchError,
   estimateBilingualTokens,
@@ -16,6 +17,12 @@ import {
   type TaskPriority,
   type TaskRecord,
 } from "../db/state-store.js";
+import {
+  MAX_TARGET_PATHS_CLI,
+  computeBestGlobMatchSpecificity,
+  normalizeTargetRelPath,
+} from "../memory/path-glob.js";
+import { collectChangedWorktreePaths } from "../scope/git-scope.js";
 import { resolveBoundScope, type BoundScopeResolution } from "../scope/init.js";
 import { validateTokenBudget } from "../scope/manifest.js";
 import { assertNoSymlinkSegments } from "../scope/path-safety.js";
@@ -87,6 +94,7 @@ export type DynamicSectionKind =
   | "active_handoff"
   | "in_progress_task"
   | "ready_task"
+  | "scoped_l2_rule"
   | "suspended_task";
 
 export interface SelectedPrimeItem {
@@ -108,6 +116,12 @@ export interface CompilePrimeInput {
   readonly tasks: readonly TaskRecord[];
   readonly activeHandoff?: HandoffRecord | null;
   readonly l1Memories?: readonly MemoryEntryRecord[];
+  readonly scopedL2Memories?: readonly MemoryEntryRecord[];
+  readonly targetPaths?: readonly string[];
+  readonly scopedL2TokenBudget?: number;
+  readonly truncatedPathCount?: number;
+  readonly skippedPathCount?: number;
+  readonly changedPathsDegradedReason?: string;
   readonly staticRoutes?: readonly string[];
   readonly extraRedlines?: readonly string[];
   readonly tokenBudget?: number;
@@ -129,6 +143,11 @@ export interface PrimeCompileResult {
   readonly activeHandoffDropped: boolean;
   readonly includedItems: readonly SelectedPrimeItem[];
   readonly prunedItems: readonly PrunedPrimeItem[];
+  readonly pruningNoticeStyle: "full" | "compact" | "none";
+  readonly deliveredScopedL2: readonly { readonly entryId: string; readonly revision: number }[];
+  readonly truncatedPathCount?: number;
+  readonly skippedPathCount?: number;
+  readonly changedPathsDegradedReason?: string;
 }
 
 export interface PrimeScopeOptions {
@@ -137,6 +156,10 @@ export interface PrimeScopeOptions {
   readonly boundScope?: BoundScopeResolution;
   readonly tokenBudget?: number;
   readonly extraRedlines?: readonly string[];
+  readonly paths?: readonly string[];
+  readonly changedPaths?: boolean;
+  readonly maxPaths?: number;
+  readonly scopedL2TokenBudget?: number;
 }
 
 function sha256Utf8(text: string): string {
@@ -225,16 +248,62 @@ function filterVerifiedActiveL1Memories(
         `Memory entry ${entry.entryId} belongs to project ${entry.projectId}, not ${projectId}`,
       );
     }
-    // Defense in depth: quarantined, proposed, superseded, archived, or non-L4 entries never enter L1 prime.
+    // Defense in depth: quarantined, proposed, superseded, archived, non-L4, or path-scoped entries never enter L1 prime.
     if (
       entry.tier === "L1_HOT" &&
       entry.state === "active" &&
-      entry.trustLevel === "L4_HUMAN_VERIFIED"
+      entry.trustLevel === "L4_HUMAN_VERIFIED" &&
+      entry.pathGlobs.length === 0
     ) {
       verified.push(entry);
     }
   }
   return sortL1MemoriesDeterministically(verified);
+}
+
+function filterVerifiedActiveScopedL2Memories(
+  projectId: string,
+  memories: readonly MemoryEntryRecord[] | undefined,
+  normalizedTargetPaths: readonly string[],
+): MemoryEntryRecord[] {
+  if (!memories || memories.length === 0 || normalizedTargetPaths.length === 0) {
+    return [];
+  }
+  const scored: Array<{ readonly entry: MemoryEntryRecord; readonly specificity: number }> = [];
+  for (const entry of memories) {
+    if (entry.projectId !== projectId) {
+      throw new ScopeMismatchError(
+        `Memory entry ${entry.entryId} belongs to project ${entry.projectId}, not ${projectId}`,
+      );
+    }
+    if (
+      entry.tier === "L2_WARM" &&
+      entry.state === "active" &&
+      entry.trustLevel === "L4_HUMAN_VERIFIED" &&
+      entry.pathGlobs.length > 0
+    ) {
+      const specificity = computeBestGlobMatchSpecificity(entry.pathGlobs, normalizedTargetPaths);
+      if (specificity > 0) {
+        scored.push({ entry, specificity });
+      }
+    }
+  }
+  scored.sort((a, b) => {
+    if (a.specificity !== b.specificity) {
+      return b.specificity - a.specificity;
+    }
+    const catDiff = MEMORY_CATEGORY_RANK[a.entry.category] - MEMORY_CATEGORY_RANK[b.entry.category];
+    if (catDiff !== 0) {
+      return catDiff;
+    }
+    return compareCodePoint(a.entry.entryId, b.entry.entryId);
+  });
+  return scored.map((s) => s.entry);
+}
+
+function renderScopedL2Line(entry: MemoryEntryRecord): string {
+  const globsText = entry.pathGlobs.map((g) => sanitizeInline(g)).join(", ");
+  return `- [${entry.category}] \`${sanitizeInline(entry.entryId)}\` **${sanitizeInline(entry.title)}** (paths: \`${globsText}\`): ${sanitizeInline(entry.body)} (trigger: ${sanitizeInline(entry.triggerCond)} | why: ${sanitizeInline(entry.originWhy)})`;
 }
 
 function buildStaticPrefix(args: {
@@ -341,10 +410,46 @@ function assembleDynamicSuffix(
   dynamicHeader: string,
   selected: readonly DynamicCandidate[],
   prunedCount: number,
+  prunedScopedL2Count: number,
   activeHandoffDropped: boolean,
   noticeStyle: "full" | "compact" | "none",
+  pathDiagnostics?: {
+    readonly truncatedPathCount?: number;
+    readonly skippedPathCount?: number;
+    readonly changedPathsDegradedReason?: string;
+  },
 ): string {
-  const sections: string[] = [dynamicHeader];
+  const sections: string[] = [];
+
+  // Verified L4 path-scoped L2 rules sit after DYNAMIC_BOUNDARY_MARKER (preserving staticPrefixSha256)
+  // and BEFORE TRUST_BOUNDARY_NOTICE so agents know these are human-approved rules, not untrusted notes.
+  const scopedL2 = selected.filter((c) => c.section === "scoped_l2_rule");
+  const diagNotes: string[] = [];
+  if (pathDiagnostics?.changedPathsDegradedReason) {
+    diagNotes.push(
+      `- (path-scoped rules skipped: ${sanitizeInline(pathDiagnostics.changedPathsDegradedReason)})`,
+    );
+  } else {
+    const parts: string[] = [];
+    if (pathDiagnostics?.truncatedPathCount && pathDiagnostics.truncatedPathCount > 0) {
+      parts.push(`${pathDiagnostics.truncatedPathCount} path(s) truncated`);
+    }
+    if (pathDiagnostics?.skippedPathCount && pathDiagnostics.skippedPathCount > 0) {
+      parts.push(`${pathDiagnostics.skippedPathCount} unsupported path(s) skipped`);
+    }
+    if (parts.length > 0) {
+      diagNotes.push(`- (path-scoped rules diagnostic: ${parts.join(", ")})`);
+    }
+  }
+  if (scopedL2.length > 0 || diagNotes.length > 0) {
+    sections.push(
+      ["### Verified Path-Scoped L2 Rules", ...scopedL2.map((c) => c.line), ...diagNotes].join(
+        "\n",
+      ),
+    );
+  }
+
+  sections.push(dynamicHeader);
 
   const handoff = selected.find((c) => c.section === "active_handoff");
   if (handoff) {
@@ -374,14 +479,19 @@ function assembleDynamicSuffix(
     const handoffWarn = activeHandoffDropped
       ? " WARNING: ACTIVE HANDOFF DROPPED (increase --budget or run `ac handoff show`)."
       : "";
+    const l2Note =
+      prunedScopedL2Count > 0
+        ? ` Includes ${prunedScopedL2Count} pruned path-scoped L2 rule(s).`
+        : "";
     sections.push(
-      `### Budget Pruning Notice\n- Pruned ${prunedCount} dynamic item(s) to stay within token budget.${handoffWarn}`,
+      `### Budget Pruning Notice\n- Pruned ${prunedCount} dynamic item(s) to stay within token budget.${l2Note}${handoffWarn}`,
     );
   } else if (prunedCount > 0 && noticeStyle === "compact") {
+    const l2Compact = prunedScopedL2Count > 0 ? `, scoped_l2=${prunedScopedL2Count}` : "";
     sections.push(
       activeHandoffDropped
-        ? `- (ACTIVE HANDOFF DROPPED; pruned: ${prunedCount})`
-        : `- (pruned: ${prunedCount})`,
+        ? `- (ACTIVE HANDOFF DROPPED; pruned: ${prunedCount}${l2Compact})`
+        : `- (pruned: ${prunedCount}${l2Compact})`,
     );
   }
 
@@ -520,6 +630,35 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
     });
   }
 
+  const normalizedTargetPaths = (input.targetPaths ?? []).map((p, idx) =>
+    normalizeTargetRelPath(p, idx),
+  );
+  const matchedScopedL2 = filterVerifiedActiveScopedL2Memories(
+    project.projectId,
+    input.scopedL2Memories,
+    normalizedTargetPaths,
+  );
+  const scopedL2ById = new Map(matchedScopedL2.map((m) => [m.entryId, m]));
+  const requestedSubBudget = input.scopedL2TokenBudget ?? DEFAULT_SCOPED_L2_PRIME_BUDGET;
+  const scopedL2SubBudget = Math.max(
+    1,
+    Math.min(
+      Number.isFinite(requestedSubBudget)
+        ? Math.floor(requestedSubBudget)
+        : DEFAULT_SCOPED_L2_PRIME_BUDGET,
+      DEFAULT_SCOPED_L2_PRIME_BUDGET,
+    ),
+  );
+  for (const entry of matchedScopedL2) {
+    const line = renderScopedL2Line(entry);
+    candidates.push({
+      section: "scoped_l2_rule",
+      itemId: entry.entryId,
+      line,
+      estimatedTokens: estimateBilingualTokens(line),
+    });
+  }
+
   const suspended = sortTasksDeterministically(
     input.tasks.filter((t) => t.status === "suspended"),
   );
@@ -536,12 +675,53 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
   let selected: DynamicCandidate[] = [];
   const pruned: PrunedPrimeItem[] = [];
 
-  // Fast path: if every candidate fits cleanly without pruning, emit zero pruning notice.
-  const fullAttemptSuffix = assembleDynamicSuffix(dynamicHeader, candidates, 0, false, "none");
+  const pathDiagnostics =
+    input.changedPathsDegradedReason !== undefined ||
+    (input.truncatedPathCount !== undefined && input.truncatedPathCount > 0) ||
+    (input.skippedPathCount !== undefined && input.skippedPathCount > 0)
+      ? {
+          ...(input.truncatedPathCount !== undefined
+            ? { truncatedPathCount: input.truncatedPathCount }
+            : {}),
+          ...(input.skippedPathCount !== undefined
+            ? { skippedPathCount: input.skippedPathCount }
+            : {}),
+          ...(input.changedPathsDegradedReason !== undefined
+            ? { changedPathsDegradedReason: input.changedPathsDegradedReason }
+            : {}),
+        }
+      : undefined;
+
+  // Fast path: if every candidate fits within both total tokenBudget and scoped L2 sub-budget.
+  const totalScopedL2CandidateTokens = candidates
+    .filter((c) => c.section === "scoped_l2_rule")
+    .reduce((sum, c) => sum + c.estimatedTokens, 0);
+  const fullAttemptSuffix = assembleDynamicSuffix(
+    dynamicHeader,
+    candidates,
+    0,
+    0,
+    false,
+    "none",
+    pathDiagnostics,
+  );
   const fullAttemptDoc = joinPrimeDocument(staticPrefix, fullAttemptSuffix);
-  if (estimateBilingualTokens(fullAttemptDoc) <= tokenBudget) {
+  if (
+    totalScopedL2CandidateTokens <= scopedL2SubBudget &&
+    estimateBilingualTokens(fullAttemptDoc) <= tokenBudget
+  ) {
     selected = candidates;
     const totalTokens = estimateBilingualTokens(fullAttemptDoc);
+    const deliveredScopedL2: Array<{ readonly entryId: string; readonly revision: number }> = [];
+    for (const item of selected) {
+      if (item.section !== "scoped_l2_rule") {
+        continue;
+      }
+      const entry = scopedL2ById.get(item.itemId);
+      if (entry) {
+        deliveredScopedL2.push({ entryId: entry.entryId, revision: entry.revision });
+      }
+    }
     return {
       projectId: project.projectId,
       slug: project.slug,
@@ -562,14 +742,41 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
         estimatedTokens: item.estimatedTokens,
       })),
       prunedItems: [],
+      pruningNoticeStyle: "none",
+      deliveredScopedL2,
+      ...(input.truncatedPathCount !== undefined && input.truncatedPathCount > 0
+        ? { truncatedPathCount: input.truncatedPathCount }
+        : {}),
+      ...(input.skippedPathCount !== undefined && input.skippedPathCount > 0
+        ? { skippedPathCount: input.skippedPathCount }
+        : {}),
+      ...(input.changedPathsDegradedReason !== undefined
+        ? { changedPathsDegradedReason: input.changedPathsDegradedReason }
+        : {}),
     };
   }
 
   // Greedy deterministic pruning in strict priority order while reserving room for notice.
   const totalCandidates = candidates.length;
   let activeHandoffDropped = false;
+  let selectedScopedL2Tokens = 0;
+  let prunedScopedL2Count = 0;
   for (let i = 0; i < candidates.length; i += 1) {
     const candidate = candidates[i]!;
+    if (
+      candidate.section === "scoped_l2_rule" &&
+      selectedScopedL2Tokens + candidate.estimatedTokens > scopedL2SubBudget
+    ) {
+      prunedScopedL2Count += 1;
+      pruned.push({
+        section: candidate.section,
+        itemId: candidate.itemId,
+        estimatedTokens: candidate.estimatedTokens,
+        reason: "TOKEN_BUDGET_EXCEEDED",
+      });
+      continue;
+    }
+
     const tentativeSelected = [...selected, candidate];
     const remainingPruned = totalCandidates - tentativeSelected.length;
     const noticeStyle = remainingPruned > 0 ? "full" : "none";
@@ -577,12 +784,16 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
       dynamicHeader,
       tentativeSelected,
       remainingPruned,
+      prunedScopedL2Count,
       activeHandoffDropped,
       noticeStyle,
     );
     const tentativeDoc = joinPrimeDocument(staticPrefix, tentativeSuffix);
     if (estimateBilingualTokens(tentativeDoc) <= tokenBudget) {
       selected.push(candidate);
+      if (candidate.section === "scoped_l2_rule") {
+        selectedScopedL2Tokens += candidate.estimatedTokens;
+      }
       continue;
     }
 
@@ -592,18 +803,25 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
         dynamicHeader,
         tentativeSelected,
         remainingPruned,
+        prunedScopedL2Count,
         activeHandoffDropped,
         "compact",
       );
       const compactDoc = joinPrimeDocument(staticPrefix, compactSuffix);
       if (estimateBilingualTokens(compactDoc) <= tokenBudget) {
         selected.push(candidate);
+        if (candidate.section === "scoped_l2_rule") {
+          selectedScopedL2Tokens += candidate.estimatedTokens;
+        }
         continue;
       }
     }
 
     if (candidate.section === "active_handoff") {
       activeHandoffDropped = true;
+    }
+    if (candidate.section === "scoped_l2_rule") {
+      prunedScopedL2Count += 1;
     }
     pruned.push({
       section: candidate.section,
@@ -614,36 +832,55 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
   }
 
   // Pick the richest pruning notice style that fits within exact tokenBudget.
+  let pruningNoticeStyle: "full" | "compact" | "none" = "full";
   let finalSuffix = assembleDynamicSuffix(
     dynamicHeader,
     selected,
     pruned.length,
+    prunedScopedL2Count,
     activeHandoffDropped,
     "full",
+    pathDiagnostics,
   );
   let finalDoc = joinPrimeDocument(staticPrefix, finalSuffix);
   if (estimateBilingualTokens(finalDoc) > tokenBudget) {
+    pruningNoticeStyle = "compact";
     finalSuffix = assembleDynamicSuffix(
       dynamicHeader,
       selected,
       pruned.length,
+      prunedScopedL2Count,
       activeHandoffDropped,
       "compact",
+      pathDiagnostics,
     );
     finalDoc = joinPrimeDocument(staticPrefix, finalSuffix);
   }
   if (estimateBilingualTokens(finalDoc) > tokenBudget) {
+    pruningNoticeStyle = "none";
     finalSuffix = assembleDynamicSuffix(
       dynamicHeader,
       selected,
       pruned.length,
+      prunedScopedL2Count,
       activeHandoffDropped,
       "none",
+      pathDiagnostics,
     );
     finalDoc = joinPrimeDocument(staticPrefix, finalSuffix);
   }
 
   const totalTokens = estimateBilingualTokens(finalDoc);
+  const deliveredScopedL2: Array<{ readonly entryId: string; readonly revision: number }> = [];
+  for (const item of selected) {
+    if (item.section !== "scoped_l2_rule") {
+      continue;
+    }
+    const entry = scopedL2ById.get(item.itemId);
+    if (entry) {
+      deliveredScopedL2.push({ entryId: entry.entryId, revision: entry.revision });
+    }
+  }
   return {
     projectId: project.projectId,
     slug: project.slug,
@@ -664,6 +901,17 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
       estimatedTokens: item.estimatedTokens,
     })),
     prunedItems: pruned,
+    pruningNoticeStyle,
+    deliveredScopedL2,
+    ...(input.truncatedPathCount !== undefined && input.truncatedPathCount > 0
+      ? { truncatedPathCount: input.truncatedPathCount }
+      : {}),
+    ...(input.skippedPathCount !== undefined && input.skippedPathCount > 0
+      ? { skippedPathCount: input.skippedPathCount }
+      : {}),
+    ...(input.changedPathsDegradedReason !== undefined
+      ? { changedPathsDegradedReason: input.changedPathsDegradedReason }
+      : {}),
   };
 }
 
@@ -680,32 +928,75 @@ export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult 
       ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
     });
 
+  const maxPaths = options.maxPaths ?? MAX_TARGET_PATHS_CLI;
+  let targetPaths: readonly string[] = [];
+  let truncatedPathCount = 0;
+  let skippedPathCount = 0;
+  let changedPathsDegradedReason: string | undefined;
+
+  if (options.paths && options.paths.length > 0) {
+    const deduped = [
+      ...new Set(options.paths.map((p, idx) => normalizeTargetRelPath(p, idx))),
+    ].sort(compareCodePoint);
+    if (deduped.length > maxPaths) {
+      targetPaths = deduped.slice(0, maxPaths);
+      truncatedPathCount = deduped.length - maxPaths;
+    } else {
+      targetPaths = deduped;
+    }
+  } else if (options.changedPaths) {
+    const changed = collectChangedWorktreePaths(bound.worktreePath, maxPaths);
+    targetPaths = changed.paths;
+    truncatedPathCount = changed.truncatedCount;
+    skippedPathCount = changed.skippedCount ?? 0;
+    changedPathsDegradedReason = changed.degradedReason;
+  }
+
   const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
   try {
-    const store = new AgentCarryStore(db);
-    const project = store.getProject(bound.projectId);
-    if (!project) {
-      throw new EntityNotFoundError("project", bound.projectId);
-    }
-    const scope = store.getScope(bound.projectId, bound.scopeId);
-    if (!scope) {
-      throw new EntityNotFoundError("scope", bound.scopeId);
-    }
-    const tasks = store.listTasks(bound.projectId, bound.scopeId);
-    const activeHandoff = store.getActiveHandoff(bound.projectId, bound.scopeId) ?? null;
-    const l1Memories = store.listActiveL1Memories(bound.projectId);
-    const staticRoutes = discoverStaticRoutePointers(bound.worktreePath);
+    db.exec("BEGIN DEFERRED;");
+    try {
+      const store = new AgentCarryStore(db);
+      const project = store.getProject(bound.projectId);
+      if (!project) {
+        throw new EntityNotFoundError("project", bound.projectId);
+      }
+      const scope = store.getScope(bound.projectId, bound.scopeId);
+      if (!scope) {
+        throw new EntityNotFoundError("scope", bound.scopeId);
+      }
+      const tasks = store.listTasks(bound.projectId, bound.scopeId);
+      const activeHandoff = store.getActiveHandoff(bound.projectId, bound.scopeId) ?? null;
+      const l1Memories = store.listActiveL1Memories(bound.projectId);
+      const scopedL2Memories =
+        targetPaths.length > 0 ? store.listActiveScopedL2Memories(bound.projectId) : [];
+      const staticRoutes = discoverStaticRoutePointers(bound.worktreePath);
 
-    return compilePrimeContext({
-      project,
-      scope,
-      tasks,
-      activeHandoff,
-      l1Memories,
-      staticRoutes,
-      ...(options.extraRedlines !== undefined ? { extraRedlines: options.extraRedlines } : {}),
-      tokenBudget: options.tokenBudget ?? bound.tokenBudget,
-    });
+      return compilePrimeContext({
+        project,
+        scope,
+        tasks,
+        activeHandoff,
+        l1Memories,
+        scopedL2Memories,
+        targetPaths,
+        ...(options.scopedL2TokenBudget !== undefined
+          ? { scopedL2TokenBudget: options.scopedL2TokenBudget }
+          : {}),
+        ...(truncatedPathCount > 0 ? { truncatedPathCount } : {}),
+        ...(skippedPathCount > 0 ? { skippedPathCount } : {}),
+        ...(changedPathsDegradedReason !== undefined ? { changedPathsDegradedReason } : {}),
+        staticRoutes,
+        ...(options.extraRedlines !== undefined ? { extraRedlines: options.extraRedlines } : {}),
+        tokenBudget: options.tokenBudget ?? bound.tokenBudget,
+      });
+    } finally {
+      try {
+        db.exec("ROLLBACK;");
+      } catch {
+        // Ignore rollback errors on read-only snapshot cleanup.
+      }
+    }
   } finally {
     db.close();
   }

@@ -33,6 +33,12 @@ import type {
 } from "./types.js";
 
 export {
+  DEFAULT_MAX_SCOPED_L2_MEMORY_SLOTS,
+  DEFAULT_SCOPED_L2_PRIME_BUDGET,
+  MAX_SINGLE_SCOPED_L2_MEMORY_TOKENS,
+} from "./types.js";
+
+export {
   EntityNotFoundError,
   IdempotencyConflictError,
   RevisionConflictError,
@@ -191,6 +197,10 @@ export class AgentCarryStore {
 
   listActiveL1Memories(projectId: string): MemoryEntryRecord[] {
     return this.#memories.listActiveL1Memories(projectId);
+  }
+
+  listActiveScopedL2Memories(projectId: string): MemoryEntryRecord[] {
+    return this.#memories.listActiveScopedL2Memories(projectId);
   }
 
   hibernateProject(input: HibernateProjectInput): MutationResult<CapsuleRecord> {

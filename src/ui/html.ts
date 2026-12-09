@@ -169,8 +169,12 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
 
     async function handlePromote(projectId, entry) {
       const previewBody = String(entry.body || "").slice(0, 200);
+      const globs = Array.isArray(entry.pathGlobs) ? entry.pathGlobs : [];
+      const targetTier = globs.length > 0 ? "L2_WARM" : "L1_HOT";
+      const globLine = globs.length > 0 ? "\\nPaths: " + globs.join(", ") : "\\nPaths: (global L1_HOT)";
       const phrase = prompt(
-        "Approve promoting L1 proposal\\n\\nTitle: " + entry.title +
+        "Approve promoting proposal (" + entry.tier + " -> " + targetTier + ")\\n\\nTitle: " + entry.title +
+        globLine +
         "\\nOrigin: " + entry.originWhy +
         "\\nBody: " + previewBody +
         "\\nRevision: " + entry.revision +
@@ -243,7 +247,7 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
               el("strong", { text: "[" + m.tier + "][" + m.state + "] " + m.title }),
               actions
             ),
-            el("div", { className: "mono", text: m.entryId + " | rev=" + m.revision + " | trust=" + m.trustLevel + " | tokens=" + m.tokenCount + " | hash=" + m.contentHash.slice(0, 12) }),
+            el("div", { className: "mono", text: m.entryId + " | rev=" + m.revision + " | trust=" + m.trustLevel + " | tokens=" + m.tokenCount + " | hash=" + m.contentHash.slice(0, 12) + (Array.isArray(m.pathGlobs) && m.pathGlobs.length > 0 ? " | paths=" + m.pathGlobs.join(", ") : "") }),
             el("pre", { text: m.body }),
             el("div", { className: "mono", text: "origin_why: " + m.originWhy + " | trigger: " + m.triggerCond })
           ));

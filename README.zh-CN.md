@@ -17,23 +17,26 @@ AgentCarry 给 **Claude Code**、**Codex CLI**、**Cursor** 和 **Google Antigra
 
 ```text
 # 会话 1 — Claude Code（完成 T1、验收、留交接）
-$ ac verify T1          → PASS（绑定当前工作树快照）
-$ ac task done T1       → closed
+$ ac verify T1          # Verification PASSED for task T1（绑定当前工作树快照）
+$ ac task done T1       # Task T1 -> done
 $ ac handoff save --done "完成 parseMoney + 8 条单测" --next "实现 formatMoney (T2)"
 
 # 切换工具 —— 零手工复制粘贴
 
 # 会话 2 — Codex CLI（读取同一本地作用域）
-$ ac prime              → 自动加载交接记录与待办任务 (T2, T3)
-$ ac task claim T2      → 实现 formatMoney → $ ac verify T2 → PASS → $ ac task done T2
-
-# 如果 AI 测完后又偷偷改了代码？
-$ ac verify T3          → PASS
-  （AI 修改了 src/sum.ts）
-$ ac task done T3       → BLOCKED（VERIFICATION_EVIDENCE_STALE — 必须重跑 ac verify T3）
+$ ac prime --changed    # 自动加载交接记录、待办任务 (T2, T3) 及命中的路径作用域 L2 规则
+$ ac task claim T2      # 实现 formatMoney -> ac verify T2 -> ac task done T2
 ```
 
 *（时间线改写自 [Claude Code ↔ Codex CLI 实机签收报告](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-09-ac008-live-signoff.md)：3 次真实切换、5/5 任务结单、0 次手工复制粘贴。）*
+
+回归示例——如果 AI 测完后又偷偷改了代码？
+
+```text
+$ ac verify T3          # Verification PASSED for task T3
+  （AI 修改了 src/sum.ts）
+$ ac task done T3       # failed: Verification evidence for task T3 is stale（必须重跑 ac verify T3）
+```
 
 ---
 
@@ -58,7 +61,7 @@ flowchart LR
 | 角色 | 职责 |
 | :--- | :--- |
 | **你** | 在需要接力的分支跑一次 `ac init`；为要验收的任务在终端敲一次 `APPROVE` 批准测试命令，偶尔审核 AI 提案的长期规则。 |
-| **AI 助手** | 通过 CLI 或 7 工具 MCP 执行 `ac prime`、认领任务、跑 `ac verify`、结单、保存 ≤500 tokens 交接、提出规则提案。 |
+| **AI 助手** | 通过 CLI 或 7 工具 MCP 执行 `ac prime --changed`、认领任务、结单、保存 ≤500 tokens 交接、提出规则提案；通过 CLI 执行 `ac verify`（MCP 刻意不提供命令执行工具）。 |
 | **AgentCarry** | 按 `(clone, worktree, branch)` 隔离状态；验后改代码即让旧证明失效；严控启动简报预算；写前拦截密钥与提示词注入。 |
 
 ---
@@ -99,16 +102,23 @@ ac prime
 ### 启用任务强验收门禁
 
 ```bash
-# 【由你本人在真实终端执行】批准受信任的测试命令（会展示命令并要求键入 APPROVE 回车）：
-ac task add "实现解析器" --id T1 --acceptance "npm test" --human-approved-policy
+# 先提交 .agentcarry/project.toml（受保护配置文件需保持干净才能通过验收）：
+git add .agentcarry && git commit -m "chore: init agentcarry"
 
-# 【由 AI 或你执行】认领 → 改代码 → 验收 → 结单：
+# 【由你本人在真实终端执行】批准受信任的校验命令（会展示命令并要求键入 APPROVE 回车）：
+ac task add "验证示例环境" --id T1 --acceptance "node --version" --human-approved-policy
+
+# 【由 AI 或你执行】认领并验收：
 ac task claim T1
 ac verify T1
-ac task done T1
+
+# 验后修改文件 → 结单会自动因证明过期被拦截，重跑验收后才放行：
+echo "after verify" > notes.txt
+ac task done T1          # 被拦截：verification evidence is stale
+ac verify T1 && ac task done T1
 ```
 
-*（业务代码未提交即可直接 `ac verify`；若修改了受保护的测试或配置文件，请先提交再验收。）*
+*（业务代码未提交即可直接 `ac verify`；若修改了 `.agentcarry/project.toml`、`package.json` 等受保护的测试或配置文件，请先提交再验收。）*
 
 ---
 
@@ -180,7 +190,7 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 ## 常见问题（FAQ）
 
 1. **会上传我的代码或发送遥测数据吗？**
-   不会。所有状态仅保存在本机 `~/.agentcarry/`，无遥测、无出站网络请求；唯一端口监听是可选的 `ac ui`，严格仅绑 `127.0.0.1`。
+   不会。所有状态仅保存在本机 `~/.agentcarry/`，AgentCarry 自身无遥测、无出站网络请求（通过 `ac verify` 执行的、由你批准的验收命令仍保持其自身网络行为）；唯一端口监听是可选的 `ac ui`，严格仅绑 `127.0.0.1`。
 2. **和 `CLAUDE.md` / `AGENTS.md` 是什么关系？**
    `CLAUDE.md` / `AGENTS.md` 放长期不变的项目约定；AgentCarry 负责动态变化的工作现场（任务、交接、验收证明），两者并存，避免把说明文档越写越胖。
 3. **为什么 `ac adapter` 不直接帮我改好宿主配置文件？**
@@ -211,18 +221,19 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 ## CLI 命令速查与基准验证
 
 <details>
-<summary><strong>点击展开全部 17 个 CLI 命令</strong></summary>
+<summary><strong>点击展开全部 18 个 CLI 命令</strong></summary>
 
 | 分组 | 命令 | 用途 |
 | :--- | :--- | :--- |
 | **连续性** | `ac init` | 生成 `.agentcarry/project.toml` 并绑定当前 Git clone/worktree/branch 作用域 |
-| | `ac prime` | 在预算内输出缓存友好的固定规则前缀 + 当前分支 / 任务 / 交接 |
+| | `ac prime [--path\|--changed]` | 在预算内输出缓存友好的固定规则前缀 + 当前分支 / 任务 / 交接及命中的路径作用域 L2 规则 |
 | | `ac export-index` | 单向导出只读快照至 `.agentcarry/PROJECT_INDEX.md`（不反向写回 SQLite） |
 | | `ac handoff <save\|show>` | 保存或查看作用域隔离的 ≤500 tokens 交接记录 |
 | **验收与记忆** | `ac task <add\|list\|show\|claim\|suspend\|resume\|verify\|done>` | 作用域任务状态机与快照绑定的强验收门禁 |
 | | `ac verify <taskId>` | 执行受信任验收命令并绑定当前工作树快照与命令摘要 |
-| | `ac memory <add\|list\|show\|promote\|quarantine>` | L1/L2 记忆治理（写前安检、证据锚点、名额满了必须替换旧规则） |
-| | `ac distill` / `ac import` | 从已验收历史提炼或从 `CLAUDE.md`/`AGENTS.md` 导入候选规则至待审提案队列 |
+| | `ac provenance <trailer\|log>` | 生成标准 Git 提交 trailer（`AgentCarry-Task` / `AgentCarry-Verify`）或只读核对提交历史 |
+| | `ac memory <add\|list\|show\|promote\|quarantine>` | L1/L2 记忆治理（含 `--path-glob` 路径作用域 L2 规则、证据锚点、名额满零和置换） |
+| | `ac distill` / `ac import` | 从已验收历史提炼或从 `CLAUDE.md`/`AGENTS.md`/`.claude/rules/*.md` 导入候选规则至待审提案队列 |
 | **多仓与体检** | `ac hibernate` / `ac wake` | 项目级挂起快照、唤醒 Git 漂移检测与跨 worktree 导出陈旧检测 |
 | | `ac doctor` | 只读单仓卫生体检与可选 `--workspace` 多仓检查 |
 | **工具与面板** | `ac mcp` | 严格作用域绑定的 stdio MCP 服务（7 工具） |

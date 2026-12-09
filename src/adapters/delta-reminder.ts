@@ -4,6 +4,7 @@ import {
   AgentCarryStore,
   EntityNotFoundError,
   TRUST_BOUNDARY_NOTICE,
+  compilePrimeContext,
   discoverStaticRoutePointers,
   openNodeSqliteAdapter,
   resolveBoundScope,
@@ -12,8 +13,10 @@ import {
   type BoundScopeResolution,
   type HandoffRecord,
   type MemoryEntryRecord,
+  type PrimeCompileResult,
   type TaskRecord,
 } from "../core/index.js";
+import { MAX_TARGET_PATHS_MCP, normalizeTargetRelPath } from "../core/memory/path-glob.js";
 
 /**
  * Event-driven incremental delta reminder (DEC-06 / AC-008).
@@ -40,6 +43,7 @@ export interface ScopeDeltaResult {
   readonly openTaskCount: number;
   readonly activeHandoffId: string | null;
   readonly activeL1MemoryCount: number;
+  readonly pathScopedRulesChecked: boolean;
   readonly injectionText: string | null;
 }
 
@@ -52,6 +56,11 @@ function buildStateDigest(args: {
   readonly activeHandoff: HandoffRecord | null;
   readonly activeL1Memories: readonly MemoryEntryRecord[];
   readonly staticRoutes: readonly string[];
+  readonly pathsProvided?: boolean;
+  readonly deliveredScopedL2?: readonly { readonly entryId: string; readonly revision: number }[];
+  readonly prunedScopedL2Count?: number;
+  readonly pruningNoticeStyle?: "full" | "compact" | "none";
+  readonly effectiveTokenBudget?: number;
 }): string {
   const payload = {
     projectId: args.projectId,
@@ -71,6 +80,24 @@ function buildStateDigest(args: {
       rev: m.revision,
     })),
     staticRoutes: args.staticRoutes,
+    ...(args.pathsProvided !== undefined ? { pathsProvided: args.pathsProvided } : {}),
+    ...(args.deliveredScopedL2 !== undefined
+      ? {
+          deliveredScopedL2: args.deliveredScopedL2.map((m) => ({
+            id: m.entryId,
+            rev: m.revision,
+          })),
+        }
+      : {}),
+    ...(args.prunedScopedL2Count !== undefined
+      ? { prunedScopedL2Count: args.prunedScopedL2Count }
+      : {}),
+    ...(args.pruningNoticeStyle !== undefined
+      ? { pruningNoticeStyle: args.pruningNoticeStyle }
+      : {}),
+    ...(args.effectiveTokenBudget !== undefined
+      ? { effectiveTokenBudget: args.effectiveTokenBudget }
+      : {}),
   };
   return createHash("sha256").update(JSON.stringify(payload), "utf8").digest("hex");
 }
@@ -130,6 +157,7 @@ export function buildIncrementalDeltaReminder(options: ScopeDeltaOptions = {}): 
         openTaskCount: openTasks.length,
         activeHandoffId: activeHandoff?.handoffId ?? null,
         activeL1MemoryCount: activeL1Memories.length,
+        pathScopedRulesChecked: false,
         injectionText: null,
       };
     }
@@ -166,8 +194,111 @@ export function buildIncrementalDeltaReminder(options: ScopeDeltaOptions = {}): 
       openTaskCount: openTasks.length,
       activeHandoffId: activeHandoff?.handoffId ?? null,
       activeL1MemoryCount: activeL1Memories.length,
+      pathScopedRulesChecked: false,
       injectionText: `${lines.join("\n")}\n`,
     };
+  } finally {
+    db.close();
+  }
+}
+
+export interface PrimeWithFingerprintOptions {
+  readonly boundScope: BoundScopeResolution;
+  readonly tokenBudget?: number;
+  readonly paths?: readonly string[];
+  readonly lastKnownFingerprint?: string;
+}
+
+export interface PrimeWithFingerprintResult {
+  readonly changed: boolean;
+  readonly currentFingerprint: string;
+  readonly compiled: PrimeCompileResult;
+}
+
+/**
+ * Single read-only SQLite snapshot compilation + delivery-accurate fingerprint for MCP `carry_prime`.
+ * Eliminates the concurrency window between delta check and prime compilation and ensures
+ * budget-pruned L2 rules are never masked by a stale `changed: false` response.
+ */
+export function compilePrimeWithDeltaFingerprint(
+  options: PrimeWithFingerprintOptions,
+): PrimeWithFingerprintResult {
+  const bound = options.boundScope;
+  const normalizedPaths =
+    options.paths && options.paths.length > 0
+      ? [...new Set(options.paths.map((p, idx) => normalizeTargetRelPath(p, idx)))].sort((a, b) =>
+          a < b ? -1 : a > b ? 1 : 0,
+        )
+      : [];
+  const boundedPaths = normalizedPaths.slice(0, MAX_TARGET_PATHS_MCP);
+
+  const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
+  try {
+    db.exec("BEGIN DEFERRED;");
+    try {
+      const store = new AgentCarryStore(db);
+      const project = store.getProject(bound.projectId);
+      if (!project) {
+        throw new EntityNotFoundError("project", bound.projectId);
+      }
+      const scope = store.getScope(bound.projectId, bound.scopeId);
+      if (!scope) {
+        throw new EntityNotFoundError("scope", bound.scopeId);
+      }
+      const tasks = store.listTasks(bound.projectId, bound.scopeId);
+      const activeHandoff = store.getActiveHandoff(bound.projectId, bound.scopeId) ?? null;
+      const activeL1Memories = store.listActiveL1Memories(bound.projectId);
+      const scopedL2Memories =
+        boundedPaths.length > 0 ? store.listActiveScopedL2Memories(bound.projectId) : [];
+      const staticRoutes = discoverStaticRoutePointers(bound.worktreePath);
+
+      const compiled = compilePrimeContext({
+        project,
+        scope,
+        tasks,
+        activeHandoff,
+        l1Memories: activeL1Memories,
+        scopedL2Memories,
+        targetPaths: boundedPaths,
+        staticRoutes,
+        tokenBudget: options.tokenBudget ?? bound.tokenBudget,
+      });
+
+      const pathsProvided = options.paths !== undefined;
+      const isDefaultLegacyMode = !pathsProvided && options.tokenBudget === undefined;
+      const prunedScopedL2Count = compiled.prunedItems.filter(
+        (item) => item.section === "scoped_l2_rule",
+      ).length;
+      const currentFingerprint = buildStateDigest({
+        projectId: project.projectId,
+        projectRevision: project.revision,
+        scopeId: scope.scopeId,
+        scopeRevision: scope.revision,
+        tasks,
+        activeHandoff,
+        activeL1Memories,
+        staticRoutes,
+        ...(!isDefaultLegacyMode
+          ? {
+              pathsProvided,
+              deliveredScopedL2: compiled.deliveredScopedL2,
+              prunedScopedL2Count,
+              pruningNoticeStyle: compiled.pruningNoticeStyle,
+              effectiveTokenBudget: compiled.tokenBudget,
+            }
+          : {}),
+      });
+
+      const lastKnown = options.lastKnownFingerprint?.trim() || null;
+      const changed = lastKnown === null || lastKnown !== currentFingerprint;
+      return { changed, currentFingerprint, compiled };
+    } finally {
+      try {
+        db.exec("ROLLBACK;");
+      } catch {
+        // Ignore rollback errors on read-only snapshot cleanup.
+      }
+    }
   } finally {
     db.close();
   }

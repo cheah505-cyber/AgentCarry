@@ -40,8 +40,9 @@ Options:
 
 const IMPORT_HELP_TEXT = `Usage: ac import [options]
 
-Safely import rule sections from repository CLAUDE.md / AGENTS.md (or --file)
-into proposed L1 memory candidates with file:<path>:<line> evidence anchors.
+Safely import rule sections from repository CLAUDE.md / AGENTS.md (L1) and
+.claude/rules/*.md (path-scoped L2, fail-closed on missing/invalid paths:)
+into proposed memory candidates with file:<path>:<line> evidence anchors.
 
 Options:
   --file <rel-path>        Specific relative Markdown file inside the repository

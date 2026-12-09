@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { lstatSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 
-import { buildSanitizedGitEnv } from "../scope/git-scope.js";
+import { buildSanitizedGitEnv, parsePorcelainZ as parseSharedPorcelainZ } from "../scope/git-scope.js";
 import { getManifestRelativePath } from "../scope/manifest.js";
 import {
   UnsafeFileError,
@@ -118,36 +118,12 @@ function assertNoHiddenGitIndexFlags(worktreePath: string): void {
 }
 
 function parsePorcelainZ(raw: Buffer): Array<{ readonly status: string; readonly path: string }> {
-  if (raw.length === 0) {
-    return [];
-  }
-  const tokens = raw.toString("utf8").split("\0");
-  const results: Array<{ readonly status: string; readonly path: string }> = [];
-
-  for (let i = 0; i < tokens.length; i += 1) {
-    const entry = tokens[i];
-    if (!entry || entry.length < 4) {
-      continue;
-    }
-    const status = entry.slice(0, 2);
-    const primaryPath = normalizePosixRelPath(entry.slice(3));
-    if (primaryPath.length > 0) {
-      results.push({ status, path: primaryPath });
-    }
-    // Renames/copies in `git status --porcelain=v1 -z` emit the original path as the next token.
-    if (status[0] === "R" || status[0] === "C" || status[1] === "R" || status[1] === "C") {
-      const origToken = tokens[i + 1];
-      i += 1;
-      if (origToken) {
-        const origPath = normalizePosixRelPath(origToken);
-        if (origPath.length > 0 && origPath !== primaryPath) {
-          results.push({ status: `${status}:orig`, path: origPath });
-        }
-      }
-    }
-  }
-
-  return results;
+  return parseSharedPorcelainZ(raw)
+    .map((entry) => ({
+      status: entry.status,
+      path: normalizePosixRelPath(entry.path),
+    }))
+    .filter((entry) => entry.path.length > 0);
 }
 
 function fingerprintWorktreePath(

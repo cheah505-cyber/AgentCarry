@@ -24,6 +24,7 @@ import {
   handleImportCommand,
 } from "./commands/governance-commands.js";
 import { handleMemoryCommand } from "./commands/memory-command.js";
+import { handleProvenanceCommand } from "./commands/provenance-command.js";
 import { parseUiCliArgs, runUiCliAsync } from "./commands/ui-command.js";
 import { handleHandoffCommand, handleTaskCommand, handleTaskVerifySubcommand } from "./commands/workflow-commands.js";
 import { CLI_VERSION, DEFAULT_IO, type CliIo, type HumanApprovalRequest } from "./shared.js";
@@ -39,7 +40,7 @@ export {
 };
 
 const HELP_TEXT = `AgentCarry (智续) v${CLI_VERSION}
-Local-first, vendor-neutral AI Agent project continuity & governance CLI.
+Hand off work between Claude Code, Codex, Cursor & Antigravity locally — with verified task completion.
 
 Usage:
   ac <command> [options]
@@ -57,12 +58,13 @@ Commands:
   wake             Wake hibernated project, report drift/stale exports, and emit fresh prime context
   doctor           Run read-only repo hygiene (SG-DOC-01..06) and workspace guardrails (WS-01..03)
   distill          Distill verified task/capsule history into proposed L1 candidates (never auto-promotes)
-  import           Safely import rules from CLAUDE.md / AGENTS.md into proposed L1 candidates
+  import           Safely import rules from CLAUDE.md / AGENTS.md / .claude/rules/*.md into proposed candidates
   ui               Start local-only Web governance console on 127.0.0.1 (overview, approvals, audit)
   handoff          Save or inspect scoped <=500-token handoff (save | show)
   memory           Manage L1/L2 memory entries with write-gate, zero-sum replacement, and quarantine (add | list | show | promote | quarantine)
   task             Manage scoped tasks and version-bound verification (add | list | show | claim | suspend | resume | verify | done)
   verify           Run trusted acceptance verification for a task (alias for "ac task verify")
+  provenance       Generate or inspect read-only Git commit provenance trailers (trailer | log)
   mcp              Start strictly scope-bound stdio MCP server (7 tools, no project_id param)
   hook             Run host lifecycle hook or event-driven delta reminder (claude-session-start | delta)
   adapter          Inspect host capability matrix or print read-only host config snippets (matrix | claude-config | codex-config | cursor-config | cursor-rules | antigravity-config | gemini-config | agents-bridge)
@@ -128,6 +130,10 @@ export function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): number 
 
   if (first === "verify") {
     return handleTaskVerifySubcommand(rest, io);
+  }
+
+  if (first === "provenance") {
+    return handleProvenanceCommand(rest, io);
   }
 
   if (first === "hook") {

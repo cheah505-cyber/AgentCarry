@@ -462,11 +462,23 @@ export async function startLocalUiServer(
             const project = store.getProject(projectId);
             const scopes = store.listScopes(projectId);
             if (action === "promote") {
+              const existingEntry = store.getMemoryEntry(projectId, entryId);
+              const isScopedL2 = (existingEntry?.pathGlobs.length ?? 0) > 0;
               const replaceEntryIds = Array.isArray(body.replaceEntryIds)
                 ? body.replaceEntryIds.filter((x): x is string => typeof x === "string")
                 : undefined;
+              if (isScopedL2 && replaceEntryIds && replaceEntryIds.length > 0) {
+                sendJson(res, 400, {
+                  error: {
+                    code: "UI_REPLACEMENT_UNSUPPORTED",
+                    message:
+                      'Web UI does not support zero-sum replacement for scoped L2 rules; use CLI "ac memory promote --replace <id> --human-approved-policy".',
+                  },
+                });
+                return;
+              }
               let reservedPrimeBaseTokens: number | undefined;
-              if (project && scopes.length > 0) {
+              if (!isScopedL2 && project && scopes.length > 0) {
                 const maxOverhead = Math.max(
                   ...scopes.map((s) =>
                     estimatePrimeBaseOverheadTokens({
@@ -536,7 +548,11 @@ export async function startLocalUiServer(
             } else if (error instanceof SecurityGateError) {
               sendJson(res, 403, { error: msg });
             } else if (error instanceof RevisionConflictError || error instanceof StoreError) {
-              sendJson(res, 409, { error: msg });
+              const userMessage =
+                error instanceof StoreError && error.code === "L2_ZERO_SUM_REPLACEMENT_REQUIRED"
+                  ? `Scoped L2_WARM budget reached. Use CLI: ac memory promote ${entryId} --replace <oldEntryId> --human-approved-policy`
+                  : msg;
+              sendJson(res, 409, { error: userMessage });
             } else {
               sendJson(res, 500, { error: msg });
             }

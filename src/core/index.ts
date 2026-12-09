@@ -232,6 +232,38 @@ export {
   type RejectedProposalItem,
 } from "./memory/distill-import.js";
 export {
+  MAX_PATH_GLOBS_PER_ENTRY,
+  MAX_PATH_GLOB_LENGTH,
+  MAX_TARGET_PATHS_CLI,
+  MAX_TARGET_PATHS_MCP,
+  MAX_TARGET_PATH_LENGTH,
+  MAX_WILDCARDS_PER_GLOB,
+  PathGlobValidationError,
+  compilePathGlob,
+  computeBestGlobMatchSpecificity,
+  matchCompiledPathGlob,
+  matchPathGlob,
+  normalizePathGlob,
+  normalizePathGlobs,
+  normalizeTargetRelPath,
+  type CompiledPathGlob,
+} from "./memory/path-glob.js";
+export {
+  PROVENANCE_DISCLAIMER,
+  PROVENANCE_TASK_TRAILER_KEY,
+  PROVENANCE_VERIFY_TRAILER_KEY,
+  RECOMMENDED_COMMIT_WORKFLOW,
+  generateProvenanceTrailer,
+  inspectProvenanceLog,
+  type ProvenanceCommitEntry,
+  type ProvenanceEntryStatus,
+  type ProvenanceLogOptions,
+  type ProvenanceLogResult,
+  type ProvenanceTrailerGroupResult,
+  type ProvenanceTrailerOptions,
+  type ProvenanceTrailerResult,
+} from "./provenance/provenance.js";
+export {
   MAX_ACCEPTANCE_COMMAND_LENGTH,
   MAX_FUTURE_CLOCK_SKEW_MS,
   VerificationGateError,

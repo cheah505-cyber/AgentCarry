@@ -84,4 +84,4 @@
 - [x] `[SG-02]` `AC-005` `ac prime` 动态区加信任边界头（上下文≠自动提权指令），默认输出严控预算，导出 `PROJECT_INDEX.md` 复用 BOM/EOL 与非覆盖保护（已随 `AC-005` 落地） | discovered_from: ShiftGate-Audit
 - [x] `[SG-03]` `AC-006` `ac verify` 加入生命周期命令黑名单（防用 `ac init`/`handoff`/`prime` 冒充验收命令）与时间戳防倒挂/未来漂移检查（已随 `AC-006` 落地 `src/core/verify/policy.ts`） | discovered_from: ShiftGate-Audit
 - [x] `[SG-04]` 复用 ShiftGate 高置信度密钥正则基线（`src/security/secret-scanner.ts`）+ `coldread` 5 问形式回归基准（`src/adapters/coldread.ts` + `ac coldread`），已随 `AC-007`/`AC-008` 落地 | discovered_from: ShiftGate-Audit
-- [ ] `[ECO-01]` Phase 2 评估引入 `.claude/rules/` 风格路径作用域 L2 规则按需注入与 Entire CLI 风格 Commit Trailer 弱绑定溯源 | discovered_from: Ecosystem-Benchmark-2026
+- [x] `[ECO-01]` v1.1 路径作用域 L2 规则按需注入（Migration v6 `path_globs_json` + `human_seal` 触发器 + 线性 DP glob + 64 槽零和配额 + `ac prime --path/--changed` + MCP 单快照 + `.claude/rules/*.md` 严格导入）与 Commit Provenance Trailers（`ac provenance trailer/log` + SG-03 增强），已过 Codex + GLM 开工前设计复核与实现后代码双盲复审并 100% 闭环（68/68 全绿，`evals` 6/6 PASS，归档 `docs/reviews/2026-12-09-v1.1-eco01-audit.md`） | discovered_from: Ecosystem-Benchmark-2026

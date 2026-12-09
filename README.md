@@ -17,23 +17,26 @@ AgentCarry gives **Claude Code**, **Codex CLI**, **Cursor**, and **Google Antigr
 
 ```text
 # Session 1 — Claude Code (implements T1, verifies, saves handoff)
-$ ac verify T1          → PASS (bound to current worktree snapshot)
-$ ac task done T1       → closed
+$ ac verify T1          # Verification PASSED for task T1 (bound to current worktree snapshot)
+$ ac task done T1       # Task T1 -> done
 $ ac handoff save --done "Implemented parseMoney + 8 tests" --next "Implement formatMoney (T2)"
 
 # Switch tool — zero copy-paste
 
 # Session 2 — Codex CLI (reads the same local scope)
-$ ac prime              → loads handoff + open tasks (T2, T3)
-$ ac task claim T2      → implements formatMoney → $ ac verify T2 → PASS → $ ac task done T2
-
-# What if an agent edits code after tests pass?
-$ ac verify T3          → PASS
-  (agent edits src/sum.ts)
-$ ac task done T3       → BLOCKED (VERIFICATION_EVIDENCE_STALE — re-run ac verify T3)
+$ ac prime --changed    # loads handoff, open tasks (T2, T3) + verified path-scoped L2 rules
+$ ac task claim T2      # implements formatMoney -> ac verify T2 -> ac task done T2
 ```
 
 *(Timeline adapted from the live [Claude Code ↔ Codex CLI signoff](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-09-ac008-live-signoff.md): 3 switches, 5/5 tasks closed, 0 manual copy-paste.)*
+
+Regression check — what if an agent edits code after tests pass?
+
+```text
+$ ac verify T3          # Verification PASSED for task T3
+  (agent edits src/sum.ts)
+$ ac task done T3       # failed: Verification evidence for task T3 is stale (re-run ac verify T3)
+```
 
 ---
 
@@ -58,7 +61,7 @@ flowchart LR
 | Role | Responsibility |
 | :--- | :--- |
 | **You** | Run `ac init` per branch scope; approve each verifiable task's test command once in your terminal (`APPROVE`) and review promoted long-term rules. |
-| **Your Agents** | Run `ac prime`, claim tasks, run `ac verify`, close verified tasks, save ≤500-token handoffs, and propose new rules (via CLI or 7-tool MCP). |
+| **Your Agents** | Run `ac prime --changed`, claim tasks, close verified tasks, save ≤500-token handoffs, and propose new rules (via CLI or 7-tool MCP); run `ac verify` via CLI (MCP intentionally never executes shell commands). |
 | **AgentCarry** | Isolates state by `(clone, worktree, branch)`, invalidates stale verification proofs on edits, caps prompt budget, and blocks secrets / prompt-injection payloads before write. |
 
 ---
@@ -99,16 +102,23 @@ Commit `.agentcarry/project.toml` in a real repository so collaborators and work
 ### Add a Verified Task Gate
 
 ```bash
-# [Human in an interactive terminal] Approve a trusted test command (displays command, requires typing APPROVE):
-ac task add "Implement parser" --id T1 --acceptance "npm test" --human-approved-policy
+# Commit .agentcarry/project.toml first (protected config files must be clean before verifying):
+git add .agentcarry && git commit -m "chore: init agentcarry"
 
-# [Agent or human] Claim, edit code, verify, and close:
+# [Human in an interactive terminal] Approve a trusted check command (requires typing APPROVE):
+ac task add "Verify demo setup" --id T1 --acceptance "node --version" --human-approved-policy
+
+# [Agent or human] Claim and verify:
 ac task claim T1
 ac verify T1
-ac task done T1
+
+# Edit a file after passing -> closing is automatically blocked as stale until re-verified:
+echo "after verify" > notes.txt
+ac task done T1          # blocked: verification evidence is stale
+ac verify T1 && ac task done T1
 ```
 
-*(Business code edits can be uncommitted during `ac verify`; commit changes to protected test/config files before verifying.)*
+*(Business code edits can be uncommitted during `ac verify`; commit changes to protected test/config files such as `.agentcarry/project.toml` or `package.json` before verifying.)*
 
 ---
 
@@ -180,7 +190,7 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 ## FAQ
 
 1. **Does AgentCarry upload my code or send telemetry?**
-   No. All state lives locally under `~/.agentcarry/`. There is zero telemetry and zero outbound network calls; the only listener is the optional `ac ui`, bound strictly to `127.0.0.1`.
+   No. All state lives locally under `~/.agentcarry/`. AgentCarry itself makes zero telemetry and zero outbound network calls (user-approved acceptance commands executed via `ac verify` keep their own network behavior); the only listener is the optional `ac ui`, bound strictly to `127.0.0.1`.
 2. **How is this different from `CLAUDE.md` or `AGENTS.md`?**
    Keep standing conventions in `CLAUDE.md` / `AGENTS.md`. AgentCarry tracks moving work state—open tasks, ≤500-token handoffs, and verification proofs—so your instruction files don't bloat or churn your prompt prefix.
 3. **Why doesn't `ac adapter` auto-edit my tool configs?**
@@ -211,18 +221,19 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 ## CLI Reference & Benchmarks
 
 <details>
-<summary><strong>Click to expand all 17 CLI commands</strong></summary>
+<summary><strong>Click to expand all 18 CLI commands</strong></summary>
 
 | Group | Command | Purpose |
 | :--- | :--- | :--- |
 | **Continuity** | `ac init` | Create `.agentcarry/project.toml` and bind current Git clone/worktree/branch scope |
-| | `ac prime` | Compile cache-friendly static prefix + dynamic scope tail within token budget |
+| | `ac prime [--path\|--changed]` | Compile cache-friendly static prefix + dynamic scope tail & matched path-scoped L2 rules within token budget |
 | | `ac export-index` | Write a one-way snapshot to `.agentcarry/PROJECT_INDEX.md` (never reverse-synced) |
 | | `ac handoff <save\|show>` | Save or inspect scoped ≤500-token handoffs |
 | **Verification & Memory** | `ac task <add\|list\|show\|claim\|suspend\|resume\|verify\|done>` | Scoped task state machine with snapshot-bound verification gate |
 | | `ac verify <taskId>` | Run trusted acceptance command bound to current worktree snapshot & command digest |
-| | `ac memory <add\|list\|show\|promote\|quarantine>` | L1/L2 memory governance with write-gate, evidence anchors, and zero-sum replacement |
-| | `ac distill` / `ac import` | Distill verified history or import `CLAUDE.md`/`AGENTS.md` into the pending proposal queue |
+| | `ac provenance <trailer\|log>` | Generate RFC 822 commit trailers (`AgentCarry-Task` / `AgentCarry-Verify`) or cross-check Git history read-only |
+| | `ac memory <add\|list\|show\|promote\|quarantine>` | L1/L2 memory governance (including `--path-glob` scoped L2 rules, evidence anchors, and zero-sum replacement) |
+| | `ac distill` / `ac import` | Distill verified history or import `CLAUDE.md`/`AGENTS.md`/`.claude/rules/*.md` into the pending proposal queue |
 | **Multi-Project & Hygiene** | `ac hibernate` / `ac wake` | Project-level pause snapshots, Git drift detection, and cross-worktree export staleness check |
 | | `ac doctor` | Read-only repo hygiene checks + optional `--workspace` multi-repo checks |
 | **Hosts & Console** | `ac mcp` | Strictly scope-bound stdio MCP server (`7` tools) |

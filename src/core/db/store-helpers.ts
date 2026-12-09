@@ -172,6 +172,17 @@ export function mapMemoryEntryRow(row: Record<string, unknown>): MemoryEntryReco
       evidenceAnchors = [];
     }
   }
+  let pathGlobs: string[] = [];
+  if (typeof row.path_globs_json === "string" && row.path_globs_json.length > 0) {
+    try {
+      const parsed = JSON.parse(row.path_globs_json);
+      if (Array.isArray(parsed) && parsed.every((item) => typeof item === "string")) {
+        pathGlobs = parsed as string[];
+      }
+    } catch {
+      pathGlobs = [];
+    }
+  }
   return {
     entryId: String(row.entry_id),
     workspaceId: String(row.workspace_id),
@@ -183,6 +194,7 @@ export function mapMemoryEntryRow(row: Record<string, unknown>): MemoryEntryReco
     body: String(row.body),
     originWhy: String(row.origin_why),
     evidenceAnchors,
+    pathGlobs,
     triggerCond: String(row.trigger_cond),
     trustLevel: row.trust_level as TrustLevel,
     sourceOrigin: String(row.source_origin),
@@ -341,6 +353,8 @@ export function computeMemoryEntryContentHash(args: {
   readonly body: string;
   readonly originWhy: string;
   readonly evidenceAnchorsJson: string;
+  /** Omitted (undefined) when empty so v5 content_hash values remain 100% compatible after v6 upgrade. */
+  readonly pathGlobsJson?: string;
   readonly triggerCond: string;
   readonly trustLevel: TrustLevel;
   readonly sourceOrigin: string;

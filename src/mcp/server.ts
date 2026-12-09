@@ -7,13 +7,12 @@ import {
   type Tool,
 } from "@modelcontextprotocol/sdk/types.js";
 
-import { buildIncrementalDeltaReminder } from "../adapters/delta-reminder.js";
+import { compilePrimeWithDeltaFingerprint } from "../adapters/delta-reminder.js";
 import {
   addScopedMemory,
   claimScopedTask,
   completeScopedTask,
   listScopedTasks,
-  primeScope,
   resolveBoundScope,
   saveScopedHandoff,
   showScopedHandoff,
@@ -22,6 +21,14 @@ import {
   type MemoryCategory,
   type TaskStatus,
 } from "../core/index.js";
+import {
+  MAX_PATH_GLOBS_PER_ENTRY,
+  MAX_PATH_GLOB_LENGTH,
+  MAX_TARGET_PATHS_MCP,
+  MAX_TARGET_PATH_LENGTH,
+  normalizePathGlobs,
+  normalizeTargetRelPath,
+} from "../core/memory/path-glob.js";
 import { SECURITY_BOUNDARY_NOTICE } from "../security/index.js";
 
 /**
@@ -99,7 +106,7 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
   {
     name: "carry_prime",
     description:
-      "Compile cache-friendly static prefix + dynamic scope tail for the bound workspace scope (read-only). Optionally pass last_fingerprint for incremental change detection.",
+      "Compile cache-friendly static prefix + dynamic scope tail for the bound workspace scope (read-only). Pass paths before editing files to inject matching verified path-scoped L2 rules; pass last_fingerprint for incremental change detection.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -114,6 +121,13 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
           type: "string",
           description:
             "Optional state fingerprint from a previous call; when unchanged, returns delta changed=false without re-emitting full text.",
+        },
+        paths: {
+          type: "array",
+          maxItems: MAX_TARGET_PATHS_MCP,
+          items: { type: "string", minLength: 1, maxLength: MAX_TARGET_PATH_LENGTH },
+          description:
+            "Optional repository-relative POSIX file paths being edited/inspected, to inject matching L4-verified path-scoped L2_WARM rules into the dynamic section.",
         },
       },
     },
@@ -191,7 +205,7 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
   {
     name: "carry_memory_propose",
     description:
-      "Propose an L1_HOT candidate (staged as proposed for human TTY approval) or record an L2_WARM note. Secrets and MemoryTrap payloads are deterministically blocked/quarantined.",
+      "Propose an L1_HOT candidate or path-scoped L2_WARM rule (staged as proposed for human TTY approval), or record an unscoped L2_WARM note. Secrets and MemoryTrap payloads are deterministically blocked/quarantined.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -211,6 +225,13 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
           maxItems: 16,
           items: { type: "string", minLength: 1, maxLength: 256 },
         },
+        path_globs: {
+          type: "array",
+          maxItems: MAX_PATH_GLOBS_PER_ENTRY,
+          items: { type: "string", minLength: 1, maxLength: MAX_PATH_GLOB_LENGTH },
+          description:
+            "Optional POSIX relative path globs (L2_WARM only; must contain at least one literal segment). When provided, entry is always staged as proposed for human approval.",
+        },
         idempotency_key: { type: "string", minLength: 1 },
       },
     },
@@ -218,7 +239,7 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
 ];
 
 const TOOL_ALLOWED_KEYS: Readonly<Record<string, ReadonlySet<string>>> = {
-  carry_prime: new Set(["token_budget", "last_fingerprint"]),
+  carry_prime: new Set(["token_budget", "last_fingerprint", "paths"]),
   carry_handoff_show: new Set([]),
   carry_handoff_save: new Set([
     "done_summary",
@@ -239,6 +260,7 @@ const TOOL_ALLOWED_KEYS: Readonly<Record<string, ReadonlySet<string>>> = {
     "origin_why",
     "trigger_cond",
     "extra_anchors",
+    "path_globs",
     "idempotency_key",
   ]),
 };
@@ -473,29 +495,47 @@ export function createAgentCarryMcpServer(
           const lastFp = optionalNonEmptyStringArg(args, "last_fingerprint");
           if (!lastFp.ok) return lastFp.result;
 
-          const delta = buildIncrementalDeltaReminder({
+          let normalizedPaths: string[] | undefined;
+          if (args.paths !== undefined) {
+            if (
+              !Array.isArray(args.paths) ||
+              args.paths.length > MAX_TARGET_PATHS_MCP ||
+              !args.paths.every((item) => typeof item === "string" && item.length > 0)
+            ) {
+              return mcpError(
+                "INVALID_MCP_ARGUMENT",
+                `Argument "paths" must be an array of at most ${MAX_TARGET_PATHS_MCP} non-empty relative POSIX path strings`,
+              );
+            }
+            if (args.paths.length > 0) {
+              normalizedPaths = (args.paths as string[]).map((p, idx) =>
+                normalizeTargetRelPath(p, idx),
+              );
+            }
+          }
+
+          const result = compilePrimeWithDeltaFingerprint({
             ...base,
+            ...(budget.value !== undefined ? { tokenBudget: budget.value } : {}),
+            ...(normalizedPaths !== undefined ? { paths: normalizedPaths } : {}),
             ...(lastFp.value !== undefined ? { lastKnownFingerprint: lastFp.value } : {}),
           });
-          // Do not suppress fullText when the caller explicitly passes a new token_budget override (GLM M-1).
-          if (lastFp.value !== undefined && budget.value === undefined && !delta.changed) {
+
+          if (lastFp.value !== undefined && !result.changed) {
             return mcpJsonOk({
               changed: false,
-              currentFingerprint: delta.currentFingerprint,
-              scopeId: delta.scopeId,
-              gitRef: delta.gitRef,
+              currentFingerprint: result.currentFingerprint,
+              scopeId: result.compiled.scopeId,
+              gitRef: result.compiled.gitRef,
+              deliveredScopedL2: result.compiled.deliveredScopedL2,
               securityBoundary: SECURITY_BOUNDARY_NOTICE,
             });
           }
 
-          const compiled = primeScope({
-            ...base,
-            ...(budget.value !== undefined ? { tokenBudget: budget.value } : {}),
-          });
           return mcpJsonOk({
             changed: true,
-            currentFingerprint: delta.currentFingerprint,
-            ...compiled,
+            currentFingerprint: result.currentFingerprint,
+            ...result.compiled,
             securityBoundary: SECURITY_BOUNDARY_NOTICE,
           });
         }
@@ -632,7 +672,27 @@ export function createAgentCarryMcpServer(
             extraAnchors = args.extra_anchors as string[];
           }
 
-          // Server-enforced: MCP agents can only propose L1_HOT (never direct-activate) or write clean L2_WARM.
+          let pathGlobs: string[] | undefined;
+          if (args.path_globs !== undefined) {
+            if (
+              !Array.isArray(args.path_globs) ||
+              args.path_globs.length > MAX_PATH_GLOBS_PER_ENTRY ||
+              !args.path_globs.every(
+                (item) => typeof item === "string" && item.trim().length > 0 && item.length <= MAX_PATH_GLOB_LENGTH,
+              )
+            ) {
+              return mcpError(
+                "INVALID_MCP_ARGUMENT",
+                `Argument "path_globs" must be an array of at most ${MAX_PATH_GLOBS_PER_ENTRY} non-empty glob strings (<=${MAX_PATH_GLOB_LENGTH} chars each)`,
+              );
+            }
+            if (args.path_globs.length > 0) {
+              pathGlobs = normalizePathGlobs(args.path_globs as string[]);
+            }
+          }
+
+          // Server-enforced: MCP agents can only propose L1_HOT or path-scoped L2_WARM (never direct-activate),
+          // or write clean unscoped L2_WARM notes.
           const created = addScopedMemory({
             ...base,
             tier: tier.value,
@@ -642,7 +702,8 @@ export function createAgentCarryMcpServer(
             originWhy: originWhy.value,
             triggerCond: triggerCond.value,
             ...(extraAnchors !== undefined ? { extraAnchors } : {}),
-            proposeOnly: tier.value === "L1_HOT",
+            ...(pathGlobs !== undefined ? { pathGlobs } : {}),
+            proposeOnly: tier.value === "L1_HOT" || (pathGlobs !== undefined && pathGlobs.length > 0),
             ...(idempotencyKey.value !== undefined ? { idempotencyKey: idempotencyKey.value } : {}),
             actor: MCP_AGENT_ACTOR,
           });

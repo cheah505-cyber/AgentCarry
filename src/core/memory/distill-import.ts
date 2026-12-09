@@ -1,3 +1,6 @@
+import { lstatSync, readdirSync } from "node:fs";
+import { basename } from "node:path";
+
 import { SecurityGateError, scanTextForSecrets } from "../../security/index.js";
 import { runMigrations } from "../db/migrations.js";
 import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
@@ -9,20 +12,25 @@ import {
   type ActorContext,
   type MemoryCategory,
   type MemoryEntryRecord,
+  type MemoryTier,
 } from "../db/state-store.js";
 import { resolveBoundScope, type BoundScopeResolution } from "../scope/init.js";
-import { readSmallRegularBytesUnderRoot } from "../scope/path-safety.js";
+import { assertNoSymlinkSegments, readSmallRegularBytesUnderRoot } from "../scope/path-safety.js";
+import { normalizePathGlobs } from "./path-glob.js";
 
 const MAX_IMPORT_FILE_BYTES = 512 * 1024;
 const DEFAULT_MAX_CANDIDATES = 10;
+const MAX_CLAUDE_RULES_FILES = 32;
 
 export interface CandidateMemoryProposal {
+  readonly tier?: MemoryTier;
   readonly category: MemoryCategory;
   readonly title: string;
   readonly body: string;
   readonly originWhy: string;
   readonly triggerCond: string;
   readonly extraAnchors: readonly string[];
+  readonly pathGlobs?: readonly string[];
 }
 
 export interface RejectedProposalItem {
@@ -119,7 +127,15 @@ function fitCandidateBodyToSingleL1Budget(
 }
 
 function findSecretRuleInCandidate(candidate: CandidateMemoryProposal): string | null {
-  for (const field of [candidate.title, candidate.body, candidate.originWhy, candidate.triggerCond]) {
+  const fields: string[] = [
+    candidate.title,
+    candidate.body,
+    candidate.originWhy,
+    candidate.triggerCond,
+    ...candidate.extraAnchors,
+    ...(candidate.pathGlobs ?? []),
+  ];
+  for (const field of fields) {
     const hits = scanTextForSecrets(field);
     if (hits.length > 0) {
       return hits[0]!.ruleId;
@@ -130,6 +146,272 @@ function findSecretRuleInCandidate(candidate: CandidateMemoryProposal): string |
 
 function sanitizeTitleForRejection(title: string): string {
   return scanTextForSecrets(title).length > 0 ? "[REDACTED_SECRET_TITLE]" : title;
+}
+
+function sanitizeTextForRejection(text: string): string {
+  return scanTextForSecrets(text).length > 0 ? "[REDACTED_SECRET]" : text;
+}
+
+interface ParsedClaudeRuleFrontmatter {
+  readonly ok: boolean;
+  readonly rawPaths: string[];
+  readonly description?: string;
+  readonly bodyMarkdown: string;
+  readonly bodyLineOffset: number;
+  readonly errorReason?: string;
+}
+
+function unquoteYamlScalar(raw: string): string {
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2)
+  ) {
+    return trimmed.slice(1, -1).trim();
+  }
+  return trimmed;
+}
+
+function isDisallowedUnquotedYamlScalar(rawScalar: string): boolean {
+  const trimmed = rawScalar.trim();
+  if (trimmed.length === 0) {
+    return true;
+  }
+  const isQuoted =
+    (trimmed.startsWith('"') && trimmed.endsWith('"') && trimmed.length >= 2) ||
+    (trimmed.startsWith("'") && trimmed.endsWith("'") && trimmed.length >= 2);
+  if (isQuoted) {
+    return false;
+  }
+  const lower = trimmed.toLowerCase();
+  if (
+    lower === "true" ||
+    lower === "false" ||
+    lower === "null" ||
+    lower === "~" ||
+    lower === "yes" ||
+    lower === "no"
+  ) {
+    return true;
+  }
+  if (/^[+-]?\d+(?:\.\d+)?$/.test(trimmed)) {
+    return true;
+  }
+  if (trimmed.startsWith("{") || trimmed.startsWith("[") || trimmed.includes(": ")) {
+    return true;
+  }
+  return false;
+}
+
+function normalizeImportCandidateRelPath(rawPath: string): string {
+  const posixRaw = rawPath.replace(/\\/g, "/");
+  const segments = posixRaw.split("/");
+  const normalized: string[] = [];
+  for (const seg of segments) {
+    if (seg === "" || seg === ".") {
+      continue;
+    }
+    normalized.push(seg);
+  }
+  return normalized.join("/");
+}
+
+/**
+ * Minimal, zero-dependency, fail-closed frontmatter parser for `.claude/rules/*.md`.
+ * Only accepts top-level explicit `paths:` (string scalar, `[a, b]` string list, or `- item` YAML string list).
+ * Any missing, nested, empty, non-string, or malformed `paths:` returns `ok: false` so the file is rejected
+ * rather than degraded into an unscoped global L1 rule.
+ */
+function parseClaudeRuleFrontmatter(markdown: string): ParsedClaudeRuleFrontmatter {
+  const fail = (errorReason: string): ParsedClaudeRuleFrontmatter => ({
+    ok: false,
+    rawPaths: [],
+    bodyMarkdown: "",
+    bodyLineOffset: 0,
+    errorReason,
+  });
+
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  if (lines[0]?.trim() !== "---") {
+    return fail("Missing YAML frontmatter ('---') with non-empty 'paths:'");
+  }
+  let endIdx = -1;
+  for (let i = 1; i < lines.length; i += 1) {
+    if (lines[i]!.trim() === "---") {
+      endIdx = i;
+      break;
+    }
+  }
+  if (endIdx < 0) {
+    return fail("Unterminated YAML frontmatter ('---')");
+  }
+
+  const fmLines = lines.slice(1, endIdx);
+  const rawPaths: string[] = [];
+  let seenPathsKey = false;
+  let inPathsList = false;
+  let description: string | undefined;
+
+  for (const rawLine of fmLines) {
+    const trimmed = rawLine.trim();
+    if (!trimmed || trimmed.startsWith("#")) {
+      continue;
+    }
+    const isIndented = /^\s/.test(rawLine);
+
+    if (inPathsList) {
+      if (/^-\s*$/.test(trimmed)) {
+        return fail("Empty entry in frontmatter 'paths:' list");
+      }
+      if (/^-\s+/.test(trimmed)) {
+        const rawItem = trimmed.replace(/^-\s+/, "").trim();
+        if (isDisallowedUnquotedYamlScalar(rawItem)) {
+          return fail("Non-string or unsupported entry in frontmatter 'paths:' list");
+        }
+        const item = unquoteYamlScalar(rawItem);
+        if (item.length === 0) {
+          return fail("Empty entry in frontmatter 'paths:' list");
+        }
+        rawPaths.push(item);
+        continue;
+      }
+      if (isIndented) {
+        return fail("Unsupported nested structure under frontmatter 'paths:'");
+      }
+      inPathsList = false;
+    }
+
+    // Ignore nested keys under other top-level frontmatter fields; never treat indented `paths:` as top-level.
+    if (isIndented) {
+      continue;
+    }
+
+    const keyMatch = /^([A-Za-z0-9_-]+)\s*:\s*(.*)$/.exec(rawLine);
+    if (!keyMatch) {
+      continue;
+    }
+    const key = keyMatch[1]!.toLowerCase();
+    const val = keyMatch[2]!.trim();
+
+    if (key === "description" && val.length > 0) {
+      description = unquoteYamlScalar(val);
+      continue;
+    }
+    if (key === "paths") {
+      if (seenPathsKey) {
+        return fail("Duplicate 'paths:' key in frontmatter");
+      }
+      seenPathsKey = true;
+      if (val.length === 0) {
+        inPathsList = true;
+      } else if (val.startsWith("[") && val.endsWith("]")) {
+        const inner = val.slice(1, -1).trim();
+        if (inner.length === 0) {
+          return fail("Empty inline array in frontmatter 'paths:'");
+        }
+        for (const part of inner.split(",")) {
+          const trimmedPart = part.trim();
+          if (isDisallowedUnquotedYamlScalar(trimmedPart)) {
+            return fail("Non-string or empty item in frontmatter 'paths:' inline array");
+          }
+          const item = unquoteYamlScalar(trimmedPart);
+          if (item.length === 0) {
+            return fail("Empty item in frontmatter 'paths:' inline array");
+          }
+          rawPaths.push(item);
+        }
+      } else {
+        if (isDisallowedUnquotedYamlScalar(val)) {
+          return fail("Frontmatter 'paths:' must be a non-empty string or list of path globs");
+        }
+        const item = unquoteYamlScalar(val);
+        if (item.length === 0) {
+          return fail("Empty scalar in frontmatter 'paths:'");
+        }
+        rawPaths.push(item);
+      }
+    }
+  }
+
+  if (!seenPathsKey || rawPaths.length === 0) {
+    return fail("Frontmatter must declare a non-empty top-level 'paths:' list");
+  }
+
+  return {
+    ok: true,
+    rawPaths,
+    ...(description !== undefined ? { description } : {}),
+    bodyMarkdown: lines.slice(endIdx + 1).join("\n"),
+    bodyLineOffset: endIdx + 1,
+  };
+}
+
+function discoverFlatClaudeRuleFiles(
+  worktreePath: string,
+  rejected: RejectedProposalItem[],
+): string[] {
+  let checkedDir: string;
+  try {
+    checkedDir = assertNoSymlinkSegments(worktreePath, ".claude/rules");
+  } catch (error) {
+    rejected.push({
+      title: "[.claude/rules]",
+      reason: sanitizeTextForRejection(error instanceof Error ? error.message : String(error)),
+    });
+    return [];
+  }
+
+  let stat;
+  try {
+    stat = lstatSync(checkedDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
+      return [];
+    }
+    rejected.push({
+      title: "[.claude/rules]",
+      reason: sanitizeTextForRejection(error instanceof Error ? error.message : String(error)),
+    });
+    return [];
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    rejected.push({
+      title: "[.claude/rules]",
+      reason: ".claude/rules is not a regular directory (symlinks are refused)",
+    });
+    return [];
+  }
+
+  let entries;
+  try {
+    entries = readdirSync(checkedDir, { withFileTypes: true });
+  } catch (error) {
+    rejected.push({
+      title: "[.claude/rules]",
+      reason: sanitizeTextForRejection(error instanceof Error ? error.message : String(error)),
+    });
+    return [];
+  }
+  const mdFiles: string[] = [];
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) {
+      rejected.push({
+        title: sanitizeTitleForRejection(`[.claude/rules/${entry.name}]`),
+        reason: "Refused symlink inside .claude/rules",
+      });
+      continue;
+    }
+    if (entry.isFile() && entry.name.endsWith(".md")) {
+      mdFiles.push(`.claude/rules/${entry.name}`);
+    }
+  }
+  mdFiles.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  return mdFiles.slice(0, MAX_CLAUDE_RULES_FILES);
+}
+
+function normalizeCandidateDedupKey(title: string, pathGlobs: readonly string[] | undefined): string {
+  const globs = pathGlobs && pathGlobs.length > 0 ? JSON.stringify(pathGlobs) : "";
+  return `${normalizeTitleKey(title)}|${globs}`;
 }
 
 /**
@@ -147,12 +429,11 @@ export function distillScopedMemory(options: DistillMemoryOptions): DistillMemor
   const maxProposals = Math.max(1, Math.min(50, options.maxProposals ?? DEFAULT_MAX_CANDIDATES));
   const dryRun = options.dryRun === true;
   const db = openNodeSqliteAdapter(bound.dbPath, dryRun ? { readOnly: true } : undefined);
-  if (!dryRun) {
-    runMigrations(db);
-  }
-  const store = new AgentCarryStore(db);
-
   try {
+    if (!dryRun) {
+      runMigrations(db);
+    }
+    const store = new AgentCarryStore(db);
     const project = store.getProject(bound.projectId);
     if (!project) {
       throw new EntityNotFoundError("project", bound.projectId);
@@ -418,15 +699,19 @@ export function importRulesToMemory(options: ImportRulesOptions): ImportRulesRes
 
   const maxProposals = Math.max(1, Math.min(50, options.maxProposals ?? DEFAULT_MAX_CANDIDATES));
   const dryRun = options.dryRun === true;
-  const candidateRelPaths = options.filePath
-    ? [options.filePath.replace(/\\/g, "/").replace(/^\.\//, "")]
-    : ["CLAUDE.md", "AGENTS.md"];
-
   const sourceFiles: string[] = [];
   const rawCandidates: CandidateMemoryProposal[] = [];
   const rejected: RejectedProposalItem[] = [];
 
+  const claudeRuleFiles = options.filePath
+    ? []
+    : discoverFlatClaudeRuleFiles(bound.worktreePath, rejected);
+  const candidateRelPaths = options.filePath
+    ? [normalizeImportCandidateRelPath(options.filePath)]
+    : ["CLAUDE.md", "AGENTS.md", ...claudeRuleFiles];
+
   for (const relPath of candidateRelPaths) {
+    const isClaudeScopedRule = relPath.startsWith(".claude/rules/");
     let fileRead: ReturnType<typeof readSmallRegularBytesUnderRoot> | null = null;
     try {
       fileRead = readSmallRegularBytesUnderRoot(
@@ -439,23 +724,81 @@ export function importRulesToMemory(options: ImportRulesOptions): ImportRulesRes
       if (code === "ENOENT") {
         fileRead = null;
       } else if (options.filePath) {
-        throw error;
+        throw new Error(
+          sanitizeTextForRejection(error instanceof Error ? error.message : String(error)),
+        );
       } else {
         rejected.push({
-          title: `[${relPath}]`,
-          reason: error instanceof Error ? error.message : String(error),
+          title: sanitizeTitleForRejection(`[${relPath}]`),
+          reason: sanitizeTextForRejection(error instanceof Error ? error.message : String(error)),
         });
         continue;
       }
     }
     if (!fileRead) {
       if (options.filePath) {
-        throw new Error(`Import source file not found: "${relPath}"`);
+        throw new Error(`Import source file not found: "${sanitizeTextForRejection(relPath)}"`);
       }
       continue;
     }
-    sourceFiles.push(relPath);
+    sourceFiles.push(sanitizeTextForRejection(relPath));
     const markdown = fileRead.bytes.toString("utf8");
+
+    if (isClaudeScopedRule) {
+      const parsedFm = parseClaudeRuleFrontmatter(markdown);
+      if (!parsedFm.ok) {
+        rejected.push({
+          title: sanitizeTitleForRejection(`[${relPath}]`),
+          reason: parsedFm.errorReason ?? "Invalid .claude/rules frontmatter",
+        });
+        continue;
+      }
+      let normalizedGlobs: string[];
+      try {
+        normalizedGlobs = normalizePathGlobs(parsedFm.rawPaths);
+      } catch (error) {
+        rejected.push({
+          title: sanitizeTitleForRejection(`[${relPath}]`),
+          reason: error instanceof Error ? error.message : String(error),
+        });
+        continue;
+      }
+      if (normalizedGlobs.length === 0) {
+        rejected.push({
+          title: sanitizeTitleForRejection(`[${relPath}]`),
+          reason: "No valid path globs found in .claude/rules frontmatter",
+        });
+        continue;
+      }
+      const sections = parseRuleSectionsFromMarkdown(parsedFm.bodyMarkdown);
+      const fallbackName = basename(relPath, ".md");
+      for (const section of sections) {
+        const effectiveTitle =
+          parsedFm.description && (sections.length === 1 || section.title === "Root Rules")
+            ? parsedFm.description
+            : section.title === "Root Rules"
+              ? fallbackName
+              : section.title;
+        const originalLine = section.startLine + parsedFm.bodyLineOffset;
+        const anchor = `file:${relPath}:${originalLine}`;
+        const title = clampTextToTokenBudget(`[${relPath}] ${effectiveTitle}`, 40);
+        const originWhy = `Imported scoped rule from ${relPath} (${anchor})`;
+        const triggerCond = `When editing files matching ${normalizedGlobs.join(", ")}`;
+        const body = fitCandidateBodyToSingleL1Budget(title, section.body, originWhy, triggerCond);
+        rawCandidates.push({
+          tier: "L2_WARM",
+          category: "convention",
+          title,
+          body,
+          originWhy,
+          triggerCond,
+          extraAnchors: [anchor],
+          pathGlobs: normalizedGlobs,
+        });
+      }
+      continue;
+    }
+
     const sections = parseRuleSectionsFromMarkdown(markdown);
     for (const section of sections) {
       const anchor = `file:${relPath}:${section.startLine}`;
@@ -464,6 +807,7 @@ export function importRulesToMemory(options: ImportRulesOptions): ImportRulesRes
       const triggerCond = `When working in this repository (${relPath})`;
       const body = fitCandidateBodyToSingleL1Budget(title, section.body, originWhy, triggerCond);
       rawCandidates.push({
+        tier: "L1_HOT",
         category: "convention",
         title,
         body,
@@ -475,22 +819,21 @@ export function importRulesToMemory(options: ImportRulesOptions): ImportRulesRes
   }
 
   const db = openNodeSqliteAdapter(bound.dbPath, dryRun ? { readOnly: true } : undefined);
-  if (!dryRun) {
-    runMigrations(db);
-  }
-  const store = new AgentCarryStore(db);
-
   try {
+    if (!dryRun) {
+      runMigrations(db);
+    }
+    const store = new AgentCarryStore(db);
     const project = store.getProject(bound.projectId);
     if (!project) {
       throw new EntityNotFoundError("project", bound.projectId);
     }
 
     const existingEntries = store.listMemoryEntries(bound.projectId);
-    const existingTitleKeys = new Set(
+    const existingKeys = new Set(
       existingEntries
         .filter((e) => e.state === "active" || e.state === "proposed" || e.state === "quarantined")
-        .map((e) => normalizeTitleKey(e.title)),
+        .map((e) => normalizeCandidateDedupKey(e.title, e.pathGlobs)),
     );
 
     let duplicateCount = 0;
@@ -500,16 +843,16 @@ export function importRulesToMemory(options: ImportRulesOptions): ImportRulesRes
       if (secretRule) {
         rejected.push({
           title: sanitizeTitleForRejection(candidate.title),
-          reason: `SECRET_DETECTED (${secretRule}) at ${candidate.extraAnchors[0] ?? "unknown"}: redacted from preview and persistence`,
+          reason: `SECRET_DETECTED (${secretRule}) at ${sanitizeTextForRejection(candidate.extraAnchors[0] ?? "unknown")}: redacted from preview and persistence`,
         });
         continue;
       }
-      const key = normalizeTitleKey(candidate.title);
-      if (existingTitleKeys.has(key)) {
+      const key = normalizeCandidateDedupKey(candidate.title, candidate.pathGlobs);
+      if (existingKeys.has(key)) {
         duplicateCount += 1;
         continue;
       }
-      existingTitleKeys.add(key);
+      existingKeys.add(key);
       deduped.push(candidate);
       if (deduped.length >= maxProposals) {
         break;
@@ -526,12 +869,15 @@ export function importRulesToMemory(options: ImportRulesOptions): ImportRulesRes
             workspaceId: project.workspaceId,
             projectId: bound.projectId,
             scopeId: bound.scopeId,
-            tier: "L1_HOT",
+            tier: candidate.tier ?? "L1_HOT",
             category: candidate.category,
             title: candidate.title,
             body: candidate.body,
             originWhy: candidate.originWhy,
             extraAnchors: candidate.extraAnchors,
+            ...(candidate.pathGlobs && candidate.pathGlobs.length > 0
+              ? { pathGlobs: candidate.pathGlobs }
+              : {}),
             triggerCond: candidate.triggerCond,
             proposeOnly: true,
             actor: options.actor,

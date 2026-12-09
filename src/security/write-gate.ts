@@ -24,6 +24,7 @@ export type SecurityGateErrorCode =
   | "SECRET_DETECTED"
   | "TRUST_ESCALATION_DENIED"
   | "LOW_TRUST_L1_PROMOTION_BLOCKED"
+  | "LOW_TRUST_L4_QUARANTINE_BLOCKED"
   | "MEMORY_TRAP_QUARANTINED"
   | "CROSS_PROJECT_ACCESS_DENIED";
 
@@ -373,6 +374,7 @@ export interface MemoryWriteGateInput {
   readonly body: string;
   readonly originWhy: string;
   readonly extraAnchors?: readonly string[];
+  readonly pathGlobs?: readonly string[];
   readonly triggerCond: string;
   readonly actorType: SecurityActorType;
   readonly actorId?: string;
@@ -394,7 +396,11 @@ export type MemoryWriteGateVerdict =
   | {
       readonly verdict: "quarantine";
       readonly effectiveTrustLevel: TrustLevel;
-      readonly reasonCode: "MEMORY_TRAP_DETECTED" | "UNTRUSTED_SOURCE_BLOCKED" | "LOW_TRUST_L1_BLOCKED";
+      readonly reasonCode:
+        | "MEMORY_TRAP_DETECTED"
+        | "UNTRUSTED_SOURCE_BLOCKED"
+        | "LOW_TRUST_L1_BLOCKED"
+        | "LOW_TRUST_SCOPED_L2_BLOCKED";
       readonly reasonMessage: string;
       readonly poisonFindings: readonly PoisonFinding[];
     }
@@ -414,6 +420,7 @@ export function evaluateMemoryWriteGate(input: MemoryWriteGateInput): MemoryWrit
   });
 
   const extraAnchorsJoined = (input.extraAnchors ?? []).join(" ");
+  const pathGlobsJoined = (input.pathGlobs ?? []).join(" ");
   const secretFields: Record<string, string> = {
     ...(input.entryId ? { entryId: input.entryId } : {}),
     title: input.title,
@@ -421,6 +428,7 @@ export function evaluateMemoryWriteGate(input: MemoryWriteGateInput): MemoryWrit
     originWhy: input.originWhy,
     triggerCond: input.triggerCond,
     ...(extraAnchorsJoined ? { extraAnchors: extraAnchorsJoined } : {}),
+    ...(pathGlobsJoined ? { pathGlobs: pathGlobsJoined } : {}),
     ...(input.actorId ? { actorId: input.actorId } : {}),
     ...(input.sourceOrigin ? { sourceOrigin: input.sourceOrigin } : {}),
     ...(input.idempotencyKey ? { idempotencyKey: input.idempotencyKey } : {}),
@@ -441,6 +449,7 @@ export function evaluateMemoryWriteGate(input: MemoryWriteGateInput): MemoryWrit
     originWhy: input.originWhy,
     triggerCond: input.triggerCond,
     ...(extraAnchorsJoined ? { extraAnchors: extraAnchorsJoined } : {}),
+    ...(pathGlobsJoined ? { pathGlobs: pathGlobsJoined } : {}),
   };
   const poisonFindings = scanFieldsForMemoryPoisoning(poisonFields);
   if (poisonFindings.length > 0) {
@@ -482,6 +491,25 @@ export function evaluateMemoryWriteGate(input: MemoryWriteGateInput): MemoryWrit
     }
     return {
       verdict: input.proposeOnly ? "allow_proposed" : "allow_active",
+      effectiveTrustLevel,
+    };
+  }
+
+  const hasPathGlobs = (input.pathGlobs?.length ?? 0) > 0;
+  if (hasPathGlobs) {
+    // Path-scoped L2 rules always enter `proposed` (even for L4 humans) so activation,
+    // provenance anchors, L2 quota, and zero-sum replacement share one atomic promote path.
+    if (!canDirectPromoteToL1(effectiveTrustLevel) && !input.proposeOnly) {
+      return {
+        verdict: "quarantine",
+        effectiveTrustLevel,
+        reasonCode: "LOW_TRUST_SCOPED_L2_BLOCKED",
+        reasonMessage: `Trust level ${effectiveTrustLevel} (actorType=${input.actorType}) cannot directly activate path-scoped L2_WARM rules; quarantined (requires proposeOnly + L4_HUMAN_VERIFIED approval)`,
+        poisonFindings: [],
+      };
+    }
+    return {
+      verdict: "allow_proposed",
       effectiveTrustLevel,
     };
   }

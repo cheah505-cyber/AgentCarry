@@ -79,6 +79,7 @@ export function handleClaudeSessionStartHook(
       ...(effectiveCwd !== undefined ? { cwd: effectiveCwd } : {}),
       ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
       ...(options.tokenBudget !== undefined ? { tokenBudget: options.tokenBudget } : {}),
+      changedPaths: true,
     });
 
     return {

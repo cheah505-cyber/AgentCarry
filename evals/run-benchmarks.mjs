@@ -21,6 +21,7 @@ import {
   initProject,
   openNodeSqliteAdapter,
   primeScope,
+  promoteScopedMemory,
   resolveBoundScope,
   saveScopedHandoff,
   verifyScopedTask,
@@ -127,11 +128,41 @@ export function runBenchmarks() {
     // 2. Deterministic Anti-Drift & Security Invariant Probes (6/6).
     const probes = [];
 
-    // Probe 1: Prompt Cache Static Prefix 100% stable across dynamic handoff/task mutations.
+    // Verify path-scoped L2 rule injection keeps staticPrefixSha256 100% byte-identical (v1.1 ECO-01).
+    const scopedRuleProposal = addScopedMemory({
+      cwd: repoA,
+      homeDir,
+      tier: "L2_WARM",
+      category: "convention",
+      title: "Smoke test guard",
+      body: "Keep smoke.test.mjs deterministic and fast.",
+      originWhy: "Benchmark policy (file:smoke.test.mjs:1)",
+      triggerCond: "When editing smoke.test.mjs",
+      pathGlobs: ["smoke.test.mjs"],
+      proposeOnly: true,
+      actor: AGENT_ACTOR,
+    });
+    promoteScopedMemory({
+      cwd: repoA,
+      homeDir,
+      entryId: scopedRuleProposal.record.entryId,
+      expectedRevision: scopedRuleProposal.record.revision,
+      expectedContentHash: scopedRuleProposal.record.contentHash,
+      actor: HUMAN_ACTOR,
+    });
+    const scopedPrimeMatch = primeScope({ cwd: repoA, homeDir, paths: ["smoke.test.mjs"] });
+    const scopedPrimeMiss = primeScope({ cwd: repoA, homeDir, paths: ["other/unrelated.ts"] });
+    prefixHashes.add(scopedPrimeMatch.staticPrefixSha256);
+    prefixHashes.add(scopedPrimeMiss.staticPrefixSha256);
+
+    // Probe 1: Prompt Cache Static Prefix 100% stable across dynamic handoff/task mutations and path-scoped L2 injection.
     probes.push({
       id: "CACHE_PREFIX_STABILITY",
-      passed: prefixHashes.size === 1,
-      detail: `uniquePrefixHashes=${prefixHashes.size} across 9 prime compilations`,
+      passed:
+        prefixHashes.size === 1 &&
+        scopedPrimeMatch.fullText.includes("Smoke test guard") &&
+        !scopedPrimeMiss.fullText.includes("Smoke test guard"),
+      detail: `uniquePrefixHashes=${prefixHashes.size} across 11 prime compilations (incl. path-scoped L2)`,
     });
 
     // Probe 2: Cross-worktree zero-bleed.

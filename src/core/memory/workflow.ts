@@ -64,6 +64,7 @@ export interface AddScopedMemoryOptions extends ScopedMemoryBaseOptions {
   readonly body: string;
   readonly originWhy: string;
   readonly extraAnchors?: readonly string[];
+  readonly pathGlobs?: readonly string[];
   readonly triggerCond: string;
   readonly requestedTrustLevel?: TrustLevel;
   readonly proposeOnly?: boolean;
@@ -144,6 +145,7 @@ export function addScopedMemory(options: AddScopedMemoryOptions): MemoryMutation
       body: options.body,
       originWhy: options.originWhy,
       ...(options.extraAnchors !== undefined ? { extraAnchors: options.extraAnchors } : {}),
+      ...(options.pathGlobs !== undefined ? { pathGlobs: options.pathGlobs } : {}),
       triggerCond: options.triggerCond,
       ...(options.requestedTrustLevel !== undefined
         ? { requestedTrustLevel: options.requestedTrustLevel }
@@ -227,7 +229,8 @@ export function promoteScopedMemory(options: PromoteScopedMemoryOptions): Memory
       throw new EntityNotFoundError("memory", options.entryId);
     }
     const reservedPrimeBaseTokens =
-      options.reservedPrimeBaseTokens ?? computeReservedPrimeBaseTokens(store, bound);
+      options.reservedPrimeBaseTokens ??
+      (existing.pathGlobs.length === 0 ? computeReservedPrimeBaseTokens(store, bound) : undefined);
     return store.promoteMemoryEntry({
       projectId: bound.projectId,
       scopeId: bound.scopeId,

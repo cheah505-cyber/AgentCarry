@@ -18,7 +18,7 @@ export interface MigrationRunResult {
   readonly currentVersion: number;
 }
 
-export const SCHEMA_VERSION = 5;
+export const SCHEMA_VERSION = 6;
 
 function runV2Upgrade(db: DbAdapter): void {
   const scopeCols = db.all<{ name: string }>("PRAGMA table_info(scopes)");
@@ -339,6 +339,49 @@ function runV5Upgrade(db: DbAdapter): void {
  *       verified `clone_instance_id` / `worktree_instance_id` columns intact), adds
  *       `cli_unverified` actor_type, and enforces single-active handoff partial unique index.
  */
+function runV6Upgrade(db: DbAdapter): void {
+  const cols = db.all<{ name: string }>("PRAGMA table_info(memory_entries)");
+  const colNames = new Set(cols.map((c) => String(c.name)));
+  if (!colNames.has("path_globs_json")) {
+    db.exec("ALTER TABLE memory_entries ADD COLUMN path_globs_json TEXT NOT NULL DEFAULT '[]';");
+  }
+  if (!colNames.has("human_seal")) {
+    db.exec("ALTER TABLE memory_entries ADD COLUMN human_seal TEXT NULL;");
+  }
+
+  // Backfill human_seal on any existing L4 scoped L2 rows so legacy clients cannot quarantine them.
+  db.exec(`
+    UPDATE memory_entries
+    SET human_seal = 'v6-seal-rev-' || revision || '-' || state
+    WHERE path_globs_json <> '[]'
+      AND trust_level = 'L4_HUMAN_VERIFIED'
+      AND human_seal IS NULL;
+  `);
+
+  db.exec(`
+    DROP TRIGGER IF EXISTS trg_memory_entries_scoped_must_be_l2;
+    DROP TRIGGER IF EXISTS trg_memory_entries_no_legacy_quarantine_l4_scoped;
+
+    CREATE TRIGGER trg_memory_entries_scoped_must_be_l2
+    BEFORE UPDATE ON memory_entries
+    WHEN NEW.path_globs_json <> '[]' AND NEW.tier <> 'L2_WARM'
+    BEGIN
+      SELECT RAISE(ABORT, 'scoped memory rules must remain L2_WARM');
+    END;
+
+    CREATE TRIGGER trg_memory_entries_no_legacy_quarantine_l4_scoped
+    BEFORE UPDATE OF state ON memory_entries
+    WHEN OLD.path_globs_json <> '[]'
+      AND OLD.trust_level = 'L4_HUMAN_VERIFIED'
+      AND OLD.human_seal IS NOT NULL
+      AND NEW.state = 'quarantined'
+      AND NEW.human_seal IS OLD.human_seal
+    BEGIN
+      SELECT RAISE(ABORT, 'legacy client cannot quarantine L4 scoped L2 rule');
+    END;
+  `);
+}
+
 export const CORE_MIGRATIONS: readonly Migration[] = [
   {
     version: 1,
@@ -491,6 +534,11 @@ export const CORE_MIGRATIONS: readonly Migration[] = [
     requiresForeignKeysOff: true,
     up: runV5Upgrade,
   },
+  {
+    version: 6,
+    name: "v11_memory_path_globs",
+    up: runV6Upgrade,
+  },
 ];
 
 export function runMigrations(
@@ -511,6 +559,14 @@ export function runMigrations(
           .map((row) => Number(row.version)),
       )
     : new Set<number>();
+  const maxSupportedVersion = sorted[sorted.length - 1]?.version ?? 0;
+  const maxAppliedVersion =
+    preAppliedSet.size > 0 ? Math.max(...preAppliedSet.values()) : 0;
+  if (maxAppliedVersion > maxSupportedVersion) {
+    throw new Error(
+      `DB_SCHEMA_NEWER_THAN_CLIENT: Database schema version v${maxAppliedVersion} is newer than this client's supported v${maxSupportedVersion}. Upgrade AgentCarry before writing.`,
+    );
+  }
   const pendingMigrations = sorted.filter((m) => !preAppliedSet.has(m.version));
   const needsForeignKeysOff = pendingMigrations.some((m) => m.requiresForeignKeysOff === true);
   if (needsForeignKeysOff) {

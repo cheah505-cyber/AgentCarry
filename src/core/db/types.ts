@@ -18,6 +18,9 @@ export const MAX_CAPSULE_SUMMARY_BYTES = 16 * 1024;
 export const DEFAULT_MAX_L1_MEMORY_SLOTS = 12;
 export const DEFAULT_MAX_L1_MEMORY_TOKENS = 800;
 export const MAX_SINGLE_L1_MEMORY_TOKENS = 200;
+export const DEFAULT_MAX_SCOPED_L2_MEMORY_SLOTS = 64;
+export const MAX_SINGLE_SCOPED_L2_MEMORY_TOKENS = 200;
+export const DEFAULT_SCOPED_L2_PRIME_BUDGET = 600;
 export const MAX_MEMORY_BYTES = 16 * 1024;
 /**
  * Conservative default reserve for non-droppable prime static headers + redlines + dynamic trust header.
@@ -115,6 +118,7 @@ export interface MemoryEntryRecord {
   readonly body: string;
   readonly originWhy: string;
   readonly evidenceAnchors: readonly ParsedEvidenceAnchor[];
+  readonly pathGlobs: readonly string[];
   readonly triggerCond: string;
   readonly trustLevel: TrustLevel;
   readonly sourceOrigin: string;
@@ -280,6 +284,7 @@ export interface CreateMemoryEntryInput {
   readonly body: string;
   readonly originWhy: string;
   readonly extraAnchors?: readonly string[];
+  readonly pathGlobs?: readonly string[];
   readonly triggerCond: string;
   readonly requestedTrustLevel?: TrustLevel;
   readonly proposeOnly?: boolean;
@@ -309,6 +314,8 @@ export interface PromoteMemoryEntryInput {
   readonly maxL1Slots?: number;
   readonly maxL1Tokens?: number;
   readonly maxSingleL1Tokens?: number;
+  readonly maxScopedL2Slots?: number;
+  readonly maxSingleScopedL2Tokens?: number;
   /** Exact non-L1 prime overhead tokens supplied by workflow callers to prevent prime self-lock. */
   readonly reservedPrimeBaseTokens?: number;
   readonly actor: ActorContext;

@@ -265,7 +265,7 @@ export function validateL1Provenance(args: {
   if (!normalizedOrigin) {
     throw new EvidenceValidationError(
       "MISSING_ORIGIN_WHY",
-      "L1 memory requires a non-empty origin_why with a parseable structured evidence anchor",
+      "Governed memory requires a non-empty origin_why with a parseable structured evidence anchor",
     );
   }
 
@@ -273,7 +273,7 @@ export function validateL1Provenance(args: {
   if (anchors.length === 0) {
     throw new EvidenceValidationError(
       "MISSING_EVIDENCE_ANCHOR",
-      "L1 memory origin_why must include at least one structured evidence anchor (e.g. task:AC-007, adr:DEC-06, commit:484c5c4, event:evt_123, file:src/a.ts:10, review:docs/reviews/audit.md)",
+      "Governed memory origin_why must include at least one structured evidence anchor (e.g. task:AC-007, adr:DEC-06, commit:484c5c4, event:evt_123, file:src/a.ts:10, review:docs/reviews/audit.md)",
     );
   }
 
@@ -295,7 +295,7 @@ export function validateL1Provenance(args: {
   if (stripped.length < 6 || GENERIC_REASON_PLACEHOLDERS.has(stripped.toLowerCase())) {
     throw new EvidenceValidationError(
       "MISSING_ORIGIN_WHY_REASON",
-      "L1 memory origin_why must explain the failure/decision rationale in addition to its evidence anchor",
+      "Governed memory origin_why must explain the failure/decision rationale in addition to its evidence anchor",
     );
   }
 

@@ -13,7 +13,8 @@ const ISO_TIMESTAMP_WITH_TZ_RE =
  * plus content-tree evidence binding (DEC-04).
  */
 const LIFECYCLE_CLI_PATTERNS: readonly RegExp[] = [
-  /(?:^|[\s;&|("'`/])(?:ac|agentcarry|shiftgate(?:\.mjs)?|ahp(?:\.mjs)?|\S*handoff\.py)['"`]?\s+(?:--\s+)?(?:init|prime|export-index|handoff|task|claim|add|suspend|resume|verify|done|coldread|start|pause|complete|block|monitor|stop|-h|--help|-v|--version)\b/i,
+  /(?:^|[\s;&|("'`/])['"`]?(?:ac|agentcarry|shiftgate(?:\.mjs)?|ahp(?:\.mjs)?|\S*handoff\.py)['"`]?\s+(?:--\s+)?['"`]?(?:init|prime|export-index|handoff|task|claim|add|suspend|resume|verify|done|coldread|provenance|doctor|memory|adapter|hook|mcp|ui|distill|import|hibernate|wake|start|pause|complete|block|monitor|stop|help|-h|--help|-v|--version)['"`]?(?:\b|['"`]|$)/i,
+  /(?:^|[\s;&|(])['"`]?(?:ac|agentcarry)['"`]?(?:\s*(?:$|[;&|)]))/,
   /\b(?:npm|pnpm|yarn|bun)\s+run\s+ac\b/i,
   /\bdist\/cli\/index\.js\b/i,
 ];
@@ -139,7 +140,7 @@ export function validateAcceptanceCommand(rawCommand: string): string {
     if (pattern.test(command)) {
       throw new VerificationGateError(
         "INVALID_ACCEPTANCE_COMMAND",
-        `Lifecycle command cannot be used as an acceptance verification command: "${command}"`,
+        "Lifecycle command cannot be used as an acceptance verification command (SG-03)",
       );
     }
   }
@@ -156,7 +157,7 @@ export function validateAcceptanceCommand(rawCommand: string): string {
   ) {
     throw new VerificationGateError(
       "INVALID_ACCEPTANCE_COMMAND",
-      `Trivial no-op command cannot be used as an acceptance verification command: "${command}"`,
+      "Trivial no-op command cannot be used as an acceptance verification command (SG-03)",
     );
   }
 

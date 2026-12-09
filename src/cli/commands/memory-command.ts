@@ -40,9 +40,10 @@ Add Options:
   --body <text>            Memory body content (required)
   --origin-why <text>      Reason + structured evidence anchor for L1 (e.g. task:AC-007, adr:DEC-06, commit:484c5c4, file:src/a.ts:10)
   --anchor <kind:ref>      Additional structured evidence anchor (repeatable)
+  --path-glob <pattern>    POSIX relative glob for path-scoped L2_WARM rules (repeatable; e.g. src/security/**)
   --trigger-cond <text>    Concrete scenario/path/command when this memory applies (required)
   --propose                Stage L1 entry as proposed instead of direct activation
-  --replace <entryId>      Active L1 entry ID to supersede atomically (repeatable)
+  --replace <entryId>      Active same-tier entry ID to supersede atomically (repeatable)
   --source-origin <origin> Provenance tag (e.g. external:pr_comment forces untrusted classification)
   --human-approved-policy  Confirm via interactive TTY to authorize L4_HUMAN_VERIFIED L1 write/promotion
 
@@ -229,6 +230,7 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
           body: { type: "string" },
           "origin-why": { type: "string" },
           anchor: { type: "string", multiple: true },
+          "path-glob": { type: "string", multiple: true },
           "trigger-cond": { type: "string" },
           propose: { type: "boolean", default: false },
           replace: { type: "string", multiple: true },
@@ -290,6 +292,9 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
     const anchors = Array.isArray(parsed.values.anchor)
       ? parsed.values.anchor.filter((v): v is string => typeof v === "string")
       : [];
+    const pathGlobs = Array.isArray(parsed.values["path-glob"])
+      ? parsed.values["path-glob"].filter((v): v is string => typeof v === "string")
+      : [];
     const replaceIds = Array.isArray(parsed.values.replace)
       ? parsed.values.replace.filter((v): v is string => typeof v === "string")
       : [];
@@ -306,6 +311,7 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
       body,
       originWhy,
       anchors,
+      ...(pathGlobs.length > 0 ? { pathGlobs } : {}),
       triggerCond,
       replaceIds,
     });
@@ -324,6 +330,7 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
           `body=${body}`,
           `origin_why=${originWhy}`,
           ...(anchors.length > 0 ? [`anchors=${anchors.join(", ")}`] : []),
+          ...(pathGlobs.length > 0 ? [`path_globs=${pathGlobs.join(", ")}`] : []),
           `trigger_cond=${triggerCond}`,
           ...(replaceIds.length > 0 ? [`replace=${replaceIds.join(", ")}`] : []),
         ],
@@ -348,6 +355,7 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
         body,
         originWhy,
         ...(anchors.length > 0 ? { extraAnchors: anchors } : {}),
+        ...(pathGlobs.length > 0 ? { pathGlobs } : {}),
         triggerCond,
         ...(parsed.values.propose === true ? { proposeOnly: true } : {}),
         ...(replaceIds.length > 0 ? { replaceEntryIds: replaceIds } : {}),
@@ -461,14 +469,19 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
     const lockedRevision = expectedRevision ?? preloadedEntry.revision;
     const lockedContentHash = preloadedEntry.contentHash;
 
+    const targetTier = preloadedEntry.pathGlobs.length > 0 ? "L2_WARM" : "L1_HOT";
     const actor = buildCliActor({
       io,
       humanApprovedPolicy: parsed.values["human-approved-policy"] === true,
       approvalRequest: {
-        action: "memory.promote.l1_active",
-        summary: `Promote memory entry "${entryId}" (rev=${lockedRevision}) to active L1_HOT`,
+        action: targetTier === "L2_WARM" ? "memory.promote.l2_scoped_active" : "memory.promote.l1_active",
+        summary: `Promote memory entry "${entryId}" (rev=${lockedRevision}, ${preloadedEntry.tier} -> ${targetTier}) to active ${targetTier}`,
         details: [
           `entryId=${entryId}`,
+          `tier_transition=${preloadedEntry.tier} -> ${targetTier}`,
+          ...(preloadedEntry.pathGlobs.length > 0
+            ? [`path_globs=${preloadedEntry.pathGlobs.join(", ")}`]
+            : ["path_globs=(global L1_HOT)"]),
           `revision=${lockedRevision}`,
           `content_hash=${lockedContentHash}`,
           `title=${preloadedEntry.title}`,
@@ -517,7 +530,7 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
         io.stdout(`${JSON.stringify(result, null, 2)}\n`);
       } else {
         io.stdout(
-          `Promoted memory ${result.record.entryId} -> L1_HOT/active (rev=${result.record.revision}, superseded=[${result.supersededEntryIds.join(", ")}])\n`,
+          `Promoted memory ${result.record.entryId} -> ${result.record.tier}/active (rev=${result.record.revision}, superseded=[${result.supersededEntryIds.join(", ")}])\n`,
         );
       }
       return 0;

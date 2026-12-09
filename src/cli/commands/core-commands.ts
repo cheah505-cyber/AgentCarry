@@ -33,6 +33,8 @@ Options:
   --cwd <path>       Target directory inside an initialized Git repository (default: current directory)
   --home <path>      Override AgentCarry home directory (default: $AGENTCARRY_HOME or ~/.agentcarry)
   --budget <tokens>  Override token budget for this compilation (default: manifest token_budget)
+  --path <rel-path>  Target POSIX relative path to match path-scoped L2 rules (repeatable; mutually exclusive with --changed)
+  --changed          Auto-collect modified/untracked Git paths to match path-scoped L2 rules
   --export-index     Also run one-way read-only export of .agentcarry/PROJECT_INDEX.md
   --json             Emit machine-readable JSON output
   -h, --help         Show prime help
@@ -137,6 +139,8 @@ export function handlePrimeCommand(args: readonly string[], io: CliIo): number {
         cwd: { type: "string" },
         home: { type: "string" },
         budget: { type: "string" },
+        path: { type: "string", multiple: true },
+        changed: { type: "boolean", default: false },
         "export-index": { type: "boolean", default: false },
         json: { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
@@ -156,6 +160,15 @@ export function handlePrimeCommand(args: readonly string[], io: CliIo): number {
     return 2;
   }
 
+  const targetPaths = Array.isArray(parsed.values.path)
+    ? parsed.values.path.filter((v): v is string => typeof v === "string")
+    : [];
+  const changedPaths = parsed.values.changed === true;
+  if (targetPaths.length > 0 && changedPaths) {
+    io.stderr('Cannot combine "--path" and "--changed" on "ac prime"; choose one.\n');
+    return 2;
+  }
+
   let tokenBudget: number | undefined;
   if (typeof parsed.values.budget === "string") {
     const validated = parseBudgetFlag(parsed.values.budget, io);
@@ -170,6 +183,8 @@ export function handlePrimeCommand(args: readonly string[], io: CliIo): number {
       ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
       ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
       ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+      ...(targetPaths.length > 0 ? { paths: targetPaths } : {}),
+      ...(changedPaths ? { changedPaths: true } : {}),
     });
 
     if (!parsed.values["export-index"]) {
@@ -177,6 +192,21 @@ export function handlePrimeCommand(args: readonly string[], io: CliIo): number {
         io.stdout(`${JSON.stringify(result, null, 2)}\n`);
       } else {
         io.stdout(result.fullText);
+        if (result.changedPathsDegradedReason) {
+          io.stderr(`Warning: path-scoped rules skipped (${result.changedPathsDegradedReason})\n`);
+        } else if (
+          (result.truncatedPathCount && result.truncatedPathCount > 0) ||
+          (result.skippedPathCount && result.skippedPathCount > 0)
+        ) {
+          const parts: string[] = [];
+          if (result.truncatedPathCount && result.truncatedPathCount > 0) {
+            parts.push(`${result.truncatedPathCount} path(s) truncated`);
+          }
+          if (result.skippedPathCount && result.skippedPathCount > 0) {
+            parts.push(`${result.skippedPathCount} unsupported path(s) skipped`);
+          }
+          io.stderr(`Note: path-scoped rules diagnostic (${parts.join(", ")})\n`);
+        }
       }
       return 0;
     }

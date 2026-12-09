@@ -17,6 +17,7 @@ export interface HumanApprovalRequest {
     | "task.verify.allow_dirty_protected_paths"
     | "memory.add.l1_active"
     | "memory.promote.l1_active"
+    | "memory.promote.l2_scoped_active"
     | "memory.quarantine.l1_active";
   readonly summary: string;
   readonly details: readonly string[];

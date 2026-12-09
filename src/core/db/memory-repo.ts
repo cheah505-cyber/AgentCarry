@@ -10,6 +10,7 @@ import {
   validateL1Provenance,
   type ParsedEvidenceAnchor,
 } from "../../security/index.js";
+import { normalizePathGlobs } from "../memory/path-glob.js";
 import { validateEntityId } from "../verify/policy.js";
 import type { StoreCore } from "./audit-repo.js";
 import { RevisionConflictError, ScopeMismatchError, StoreError } from "./errors.js";
@@ -31,9 +32,11 @@ import {
 import {
   DEFAULT_MAX_L1_MEMORY_SLOTS,
   DEFAULT_MAX_L1_MEMORY_TOKENS,
+  DEFAULT_MAX_SCOPED_L2_MEMORY_SLOTS,
   DEFAULT_PRIME_BASE_OVERHEAD_TOKENS,
   MAX_MEMORY_BYTES,
   MAX_SINGLE_L1_MEMORY_TOKENS,
+  MAX_SINGLE_SCOPED_L2_MEMORY_TOKENS,
   type ActorContext,
   type CreateMemoryEntryInput,
   type ListMemoryEntriesFilter,
@@ -41,11 +44,19 @@ import {
   type MemoryEntryRecord,
   type MemoryMutationResult,
   type MemoryState,
+  type MemoryTier,
   type MutationResult,
   type ProjectRecord,
   type PromoteMemoryEntryInput,
   type QuarantineMemoryEntryInput,
 } from "./types.js";
+
+function normalizeReplayedMemoryRecord(record: MemoryEntryRecord): MemoryEntryRecord {
+  if (Array.isArray(record.pathGlobs)) {
+    return record;
+  }
+  return { ...record, pathGlobs: [] };
+}
 
 export class MemoryRepository {
   readonly #core: StoreCore;
@@ -65,6 +76,15 @@ export class MemoryRepository {
     const body = input.body.replace(/\r\n/g, "\n").trim();
     const rawOriginWhy = input.originWhy.replace(/\r?\n+/g, " ").trim();
     const rawTriggerCond = input.triggerCond.replace(/\r?\n+/g, " ").trim();
+    const pathGlobs = normalizePathGlobs(input.pathGlobs);
+    if (pathGlobs.length > 0 && input.tier !== "L2_WARM") {
+      throw new StoreError(
+        "INVALID_PATH_GLOB_TIER",
+        `pathGlobs is only permitted for tier L2_WARM (received tier=${input.tier})`,
+      );
+    }
+    const pathGlobsJson = stableJson(pathGlobs);
+    const pathGlobsJoined = pathGlobs.join("\n");
 
     if (!title) {
       throw new StoreError("INVALID_MEMORY_ENTRY", "Memory entry title must not be empty");
@@ -73,10 +93,11 @@ export class MemoryRepository {
       throw new StoreError("INVALID_MEMORY_ENTRY", "Memory entry body must not be empty");
     }
     const extraAnchorsJoined = (input.extraAnchors ?? []).join("\n");
-    const totalBytes = Buffer.byteLength(
-      `${title}\n${body}\n${rawOriginWhy}\n${extraAnchorsJoined}\n${rawTriggerCond}`,
-      "utf8",
-    );
+    const sizePayload =
+      pathGlobsJoined.length > 0
+        ? `${title}\n${body}\n${rawOriginWhy}\n${extraAnchorsJoined}\n${pathGlobsJoined}\n${rawTriggerCond}`
+        : `${title}\n${body}\n${rawOriginWhy}\n${extraAnchorsJoined}\n${rawTriggerCond}`;
+    const totalBytes = Buffer.byteLength(sizePayload, "utf8");
     if (totalBytes > MAX_MEMORY_BYTES) {
       throw new StoreError(
         "MEMORY_ENTRY_TOO_LARGE",
@@ -106,6 +127,7 @@ export class MemoryRepository {
       body,
       originWhy: rawOriginWhy,
       extraAnchors: input.extraAnchors ?? [],
+      ...(pathGlobs.length > 0 ? { pathGlobs } : {}),
       triggerCond: rawTriggerCond,
       requestedTrustLevel: input.requestedTrustLevel ?? null,
       proposeOnly: input.proposeOnly ?? false,
@@ -123,16 +145,17 @@ export class MemoryRepository {
         fingerprint,
       );
       if (replay) {
+        const normalizedRecord = normalizeReplayedMemoryRecord(replay.record);
         return {
           kind: "result",
           value: {
-            record: replay.record,
+            record: normalizedRecord,
             eventId: replay.eventId,
             replayed: true,
-            quarantined: replay.record.state === "quarantined",
-            blockedPromotion: replay.record.state === "quarantined",
+            quarantined: normalizedRecord.state === "quarantined",
+            blockedPromotion: normalizedRecord.state === "quarantined",
             supersededEntryIds: extractSupersededIdsFromPayload(replay.payloadJson),
-            quarantineReason: replay.record.quarantineReason,
+            quarantineReason: normalizedRecord.quarantineReason,
           },
         };
       }
@@ -159,6 +182,7 @@ export class MemoryRepository {
           body,
           originWhy: rawOriginWhy,
           ...(input.extraAnchors !== undefined ? { extraAnchors: input.extraAnchors } : {}),
+          ...(pathGlobs.length > 0 ? { pathGlobs } : {}),
           triggerCond: rawTriggerCond,
           actorType: input.actor.actorType,
           actorId: input.actor.actorId,
@@ -239,7 +263,7 @@ export class MemoryRepository {
         }
         const anchorsJson = stableJson(bestEffortAnchors);
         const tokenCount = estimateBilingualTokens(
-          `${title}\n${body}\n${rawOriginWhy}\n${rawTriggerCond}`,
+          `${title}\n${body}\n${rawOriginWhy}\n${rawTriggerCond}${pathGlobsJoined ? `\n${pathGlobsJoined}` : ""}`,
         );
         const contentHash = computeMemoryEntryContentHash({
           entryId: candidateEntryId,
@@ -252,6 +276,7 @@ export class MemoryRepository {
           body,
           originWhy: rawOriginWhy,
           evidenceAnchorsJson: anchorsJson,
+          ...(pathGlobs.length > 0 ? { pathGlobsJson } : {}),
           triggerCond: rawTriggerCond,
           trustLevel: gateVerdict.effectiveTrustLevel,
           sourceOrigin: input.actor.sourceOrigin,
@@ -265,10 +290,10 @@ export class MemoryRepository {
         this.#core.db.run(
           `INSERT INTO memory_entries (
             entry_id, workspace_id, project_id, scope_id, tier, category, title, body,
-            origin_why, evidence_anchors_json, trigger_cond, trust_level, source_origin,
+            origin_why, evidence_anchors_json, path_globs_json, trigger_cond, trust_level, source_origin,
             state, quarantine_reason, superseded_by_entry_id, token_count,
             revision, schema_version, content_hash, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'quarantined', ?, NULL, ?, 1, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'quarantined', ?, NULL, ?, 1, ?, ?, ?, ?)`,
           [
             candidateEntryId,
             workspaceId,
@@ -280,6 +305,7 @@ export class MemoryRepository {
             body,
             rawOriginWhy,
             anchorsJson,
+            pathGlobsJson,
             rawTriggerCond,
             gateVerdict.effectiveTrustLevel,
             input.actor.sourceOrigin,
@@ -407,7 +433,7 @@ export class MemoryRepository {
         const reasonMessage = `Suspected prompt-injection/MemoryTrap pattern detected in normalized render form: ${finalPoison.map((f) => `${f.ruleId}(${f.field})`).join(", ")}`;
         const anchorsJson = stableJson(anchors);
         const tokenCount = estimateBilingualTokens(
-          `${title}\n${body}\n${finalOriginWhy}\n${finalTriggerCond}`,
+          `${title}\n${body}\n${finalOriginWhy}\n${finalTriggerCond}${pathGlobsJoined ? `\n${pathGlobsJoined}` : ""}`,
         );
         const contentHash = computeMemoryEntryContentHash({
           entryId: candidateEntryId,
@@ -420,6 +446,7 @@ export class MemoryRepository {
           body,
           originWhy: finalOriginWhy,
           evidenceAnchorsJson: anchorsJson,
+          ...(pathGlobs.length > 0 ? { pathGlobsJson } : {}),
           triggerCond: finalTriggerCond,
           trustLevel: gateVerdict.effectiveTrustLevel,
           sourceOrigin: input.actor.sourceOrigin,
@@ -432,10 +459,10 @@ export class MemoryRepository {
         this.#core.db.run(
           `INSERT INTO memory_entries (
             entry_id, workspace_id, project_id, scope_id, tier, category, title, body,
-            origin_why, evidence_anchors_json, trigger_cond, trust_level, source_origin,
+            origin_why, evidence_anchors_json, path_globs_json, trigger_cond, trust_level, source_origin,
             state, quarantine_reason, superseded_by_entry_id, token_count,
             revision, schema_version, content_hash, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'quarantined', ?, NULL, ?, 1, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'quarantined', ?, NULL, ?, 1, ?, ?, ?, ?)`,
           [
             candidateEntryId,
             workspaceId,
@@ -447,6 +474,7 @@ export class MemoryRepository {
             body,
             finalOriginWhy,
             anchorsJson,
+            pathGlobsJson,
             finalTriggerCond,
             gateVerdict.effectiveTrustLevel,
             input.actor.sourceOrigin,
@@ -531,13 +559,20 @@ export class MemoryRepository {
           actionLabel: "new",
         });
       } else if (replaceEntryIds.length > 0) {
-        throw new StoreError(
-          "INVALID_REPLACEMENT_CONTEXT",
-          "replaceEntryIds is only permitted when activating an L1_HOT memory entry",
-        );
+        const msg =
+          pathGlobs.length > 0
+            ? 'Scoped L2_WARM entries always enter "proposed" first; use "ac memory promote <entryId> --replace <oldEntryId> --human-approved-policy" to perform zero-sum replacement.'
+            : "replaceEntryIds is only permitted when activating an L1_HOT memory entry";
+        throw new StoreError("INVALID_REPLACEMENT_CONTEXT", msg);
       }
 
       const anchorsJson = stableJson(anchors);
+      const finalTokenCount =
+        pathGlobsJoined.length > 0
+          ? estimateBilingualTokens(
+              `${title}\n${body}\n${finalOriginWhy}\n${finalTriggerCond}\n${pathGlobsJoined}`,
+            )
+          : tokenCount;
       const contentHash = computeMemoryEntryContentHash({
         entryId: candidateEntryId,
         workspaceId,
@@ -549,23 +584,24 @@ export class MemoryRepository {
         body,
         originWhy: finalOriginWhy,
         evidenceAnchorsJson: anchorsJson,
+        ...(pathGlobs.length > 0 ? { pathGlobsJson } : {}),
         triggerCond: finalTriggerCond,
         trustLevel: gateVerdict.effectiveTrustLevel,
         sourceOrigin: input.actor.sourceOrigin,
         state: targetState,
         quarantineReason: null,
         supersededByEntryId: null,
-        tokenCount,
+        tokenCount: finalTokenCount,
         revision: 1,
       });
 
       this.#core.db.run(
         `INSERT INTO memory_entries (
           entry_id, workspace_id, project_id, scope_id, tier, category, title, body,
-          origin_why, evidence_anchors_json, trigger_cond, trust_level, source_origin,
+          origin_why, evidence_anchors_json, path_globs_json, trigger_cond, trust_level, source_origin,
           state, quarantine_reason, superseded_by_entry_id, token_count,
           revision, schema_version, content_hash, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, 1, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, NULL, ?, 1, ?, ?, ?, ?)`,
         [
           candidateEntryId,
           workspaceId,
@@ -577,11 +613,12 @@ export class MemoryRepository {
           body,
           finalOriginWhy,
           anchorsJson,
+          pathGlobsJson,
           finalTriggerCond,
           gateVerdict.effectiveTrustLevel,
           input.actor.sourceOrigin,
           targetState,
-          tokenCount,
+          finalTokenCount,
           SCHEMA_VERSION,
           contentHash,
           now,
@@ -645,7 +682,23 @@ export class MemoryRepository {
     const maxL1Slots = input.maxL1Slots ?? DEFAULT_MAX_L1_MEMORY_SLOTS;
     const maxL1Tokens = input.maxL1Tokens ?? DEFAULT_MAX_L1_MEMORY_TOKENS;
     const maxSingleL1Tokens = input.maxSingleL1Tokens ?? MAX_SINGLE_L1_MEMORY_TOKENS;
+    const maxScopedL2Slots = input.maxScopedL2Slots ?? DEFAULT_MAX_SCOPED_L2_MEMORY_SLOTS;
+    const maxSingleScopedL2Tokens =
+      input.maxSingleScopedL2Tokens ?? MAX_SINGLE_SCOPED_L2_MEMORY_TOKENS;
     validateL1Limits(maxL1Slots, maxL1Tokens, maxSingleL1Tokens, input.reservedPrimeBaseTokens);
+    if (
+      !Number.isSafeInteger(maxScopedL2Slots) ||
+      maxScopedL2Slots <= 0 ||
+      maxScopedL2Slots > DEFAULT_MAX_SCOPED_L2_MEMORY_SLOTS ||
+      !Number.isSafeInteger(maxSingleScopedL2Tokens) ||
+      maxSingleScopedL2Tokens <= 0 ||
+      maxSingleScopedL2Tokens > MAX_SINGLE_SCOPED_L2_MEMORY_TOKENS
+    ) {
+      throw new StoreError(
+        "INVALID_L2_LIMITS",
+        `Scoped L2 limits must be positive safe integers within hard caps (slots <= ${DEFAULT_MAX_SCOPED_L2_MEMORY_SLOTS}, tokens <= ${MAX_SINGLE_SCOPED_L2_MEMORY_TOKENS})`,
+      );
+    }
     const replaceEntryIds = [...new Set(input.replaceEntryIds ?? [])].sort();
     for (const repId of replaceEntryIds) {
       validateEntityId(repId, "replaceEntryId");
@@ -676,16 +729,17 @@ export class MemoryRepository {
         fingerprint,
       );
       if (replay) {
+        const normalizedRecord = normalizeReplayedMemoryRecord(replay.record);
         return {
           kind: "result",
           value: {
-            record: replay.record,
+            record: normalizedRecord,
             eventId: replay.eventId,
             replayed: true,
-            quarantined: replay.record.state === "quarantined",
+            quarantined: normalizedRecord.state === "quarantined",
             blockedPromotion: false,
             supersededEntryIds: extractSupersededIdsFromPayload(replay.payloadJson),
-            quarantineReason: replay.record.quarantineReason,
+            quarantineReason: normalizedRecord.quarantineReason,
           },
         };
       }
@@ -701,12 +755,15 @@ export class MemoryRepository {
       const candidateOriginWhy = input.originWhy ?? existing.originWhy;
       const candidateTriggerCond = input.triggerCond ?? existing.triggerCond;
       const extraAnchorsJoined = (input.extraAnchors ?? []).join("\n");
+      const existingPathGlobs = normalizePathGlobs(existing.pathGlobs);
+      const existingPathGlobsJoined = existingPathGlobs.join("\n");
       const earlySecrets = scanFieldsForSecrets({
         entryId: existing.entryId,
         title: existing.title,
         body: existing.body,
         originWhy: candidateOriginWhy,
         ...(extraAnchorsJoined ? { extraAnchors: extraAnchorsJoined } : {}),
+        ...(existingPathGlobsJoined ? { pathGlobs: existingPathGlobsJoined } : {}),
         triggerCond: candidateTriggerCond,
         actorId: input.actor.actorId,
         sourceOrigin: input.actor.sourceOrigin,
@@ -796,10 +853,24 @@ export class MemoryRepository {
           `Memory entry "${existing.entryId}" content changed since human review (expected=${input.expectedContentHash.slice(0, 12)}, actual=${existing.contentHash.slice(0, 12)})`,
         );
       }
-      if (existing.tier === "L1_HOT" && existing.state === "active") {
+      const isScopedL2 = existingPathGlobs.length > 0;
+      const targetTier: MemoryTier = isScopedL2 ? "L2_WARM" : "L1_HOT";
+
+      if (!isScopedL2 && existing.tier === "L1_HOT" && existing.state === "active") {
         throw new StoreError(
           "ALREADY_ACTIVE_L1",
           `Memory entry "${existing.entryId}" is already active in L1_HOT`,
+        );
+      }
+      if (
+        isScopedL2 &&
+        existing.tier === "L2_WARM" &&
+        existing.state === "active" &&
+        existing.trustLevel === "L4_HUMAN_VERIFIED"
+      ) {
+        throw new StoreError(
+          "ALREADY_ACTIVE_L2",
+          `Path-scoped memory entry "${existing.entryId}" is already active and L4-verified in L2_WARM`,
         );
       }
       if (existing.state === "superseded" || existing.state === "archived") {
@@ -839,10 +910,11 @@ export class MemoryRepository {
         };
       }
 
-      const promotedBytes = Buffer.byteLength(
-        `${existing.title}\n${existing.body}\n${candidateOriginWhy}\n${extraAnchorsJoined}\n${candidateTriggerCond}`,
-        "utf8",
-      );
+      const promotedSizePayload =
+        existingPathGlobsJoined.length > 0
+          ? `${existing.title}\n${existing.body}\n${candidateOriginWhy}\n${extraAnchorsJoined}\n${existingPathGlobsJoined}\n${candidateTriggerCond}`
+          : `${existing.title}\n${existing.body}\n${candidateOriginWhy}\n${extraAnchorsJoined}\n${candidateTriggerCond}`;
+      const promotedBytes = Buffer.byteLength(promotedSizePayload, "utf8");
       if (promotedBytes > MAX_MEMORY_BYTES) {
         throw new StoreError(
           "MEMORY_ENTRY_TOO_LARGE",
@@ -856,10 +928,11 @@ export class MemoryRepository {
         ...(input.extraAnchors !== undefined ? { extraAnchors: input.extraAnchors } : {}),
       });
 
-      const finalRenderedPromote = `${existing.title} ${existing.body} ${validated.triggerCond} ${validated.originWhy}`;
+      const finalRenderedPromote = `${existing.title} ${existing.body} ${validated.triggerCond} ${validated.originWhy}${existingPathGlobsJoined ? ` ${existingPathGlobsJoined}` : ""}`;
       const postSecrets = scanFieldsForSecrets({
         originWhy: validated.originWhy,
         triggerCond: validated.triggerCond,
+        ...(existingPathGlobsJoined ? { pathGlobs: existingPathGlobsJoined } : {}),
         rendered: finalRenderedPromote,
       });
       if (postSecrets.length > 0) {
@@ -901,6 +974,7 @@ export class MemoryRepository {
         finalOriginWhy: validated.originWhy,
         triggerCond: validated.triggerCond,
         ...(extraAnchorsJoined ? { extraAnchors: extraAnchorsJoined } : {}),
+        ...(existingPathGlobsJoined ? { pathGlobs: existingPathGlobsJoined } : {}),
         rendered: finalRenderedPromote,
       });
       if (poisonFindings.length > 0) {
@@ -936,9 +1010,16 @@ export class MemoryRepository {
       }
 
       const tokenCount = estimateBilingualTokens(
-        `${existing.title}\n${existing.body}\n${validated.originWhy}\n${validated.triggerCond}`,
+        `${existing.title}\n${existing.body}\n${validated.originWhy}\n${validated.triggerCond}${existingPathGlobsJoined ? `\n${existingPathGlobsJoined}` : ""}`,
       );
-      if (tokenCount > maxSingleL1Tokens) {
+      if (isScopedL2) {
+        if (tokenCount > maxSingleScopedL2Tokens) {
+          throw new StoreError(
+            "L2_MEMORY_ENTRY_TOO_LARGE",
+            `Single scoped L2_WARM memory entry exceeds ${maxSingleScopedL2Tokens} tokens (estimated=${tokenCount})`,
+          );
+        }
+      } else if (tokenCount > maxSingleL1Tokens) {
         throw new StoreError(
           "L1_MEMORY_ENTRY_TOO_LARGE",
           `Single L1_HOT memory entry exceeds ${maxSingleL1Tokens} tokens (estimated=${tokenCount})`,
@@ -954,43 +1035,58 @@ export class MemoryRepository {
         }
       }
 
-      const activeL1 = this.listActiveL1Memories(input.projectId).filter(
-        (m) => m.entryId !== existing.entryId,
-      );
-      const toSupersede = this.#resolveAndCheckL1ActivationBudget({
-        project,
-        activeL1,
-        replaceEntryIds,
-        candidate: {
-          entryId: existing.entryId,
-          category: existing.category,
-          title: existing.title,
-          body: existing.body,
-          triggerCond: validated.triggerCond,
-          originWhy: validated.originWhy,
-          tokenCount,
-        },
-        maxL1Slots,
-        maxL1Tokens,
-        ...(input.reservedPrimeBaseTokens !== undefined
-          ? { reservedPrimeBaseTokens: input.reservedPrimeBaseTokens }
-          : {}),
-        actionLabel: "promoted",
-      });
+      let toSupersede: MemoryEntryRecord[];
+      if (isScopedL2) {
+        const activeScopedL2 = this.listActiveScopedL2Memories(input.projectId).filter(
+          (m) => m.entryId !== existing.entryId,
+        );
+        toSupersede = this.#resolveAndCheckScopedL2ActivationBudget({
+          project,
+          activeScopedL2,
+          replaceEntryIds,
+          maxScopedL2Slots,
+        });
+      } else {
+        const activeL1 = this.listActiveL1Memories(input.projectId).filter(
+          (m) => m.entryId !== existing.entryId,
+        );
+        toSupersede = this.#resolveAndCheckL1ActivationBudget({
+          project,
+          activeL1,
+          replaceEntryIds,
+          candidate: {
+            entryId: existing.entryId,
+            category: existing.category,
+            title: existing.title,
+            body: existing.body,
+            triggerCond: validated.triggerCond,
+            originWhy: validated.originWhy,
+            tokenCount,
+          },
+          maxL1Slots,
+          maxL1Tokens,
+          ...(input.reservedPrimeBaseTokens !== undefined
+            ? { reservedPrimeBaseTokens: input.reservedPrimeBaseTokens }
+            : {}),
+          actionLabel: "promoted",
+        });
+      }
 
       const nextRevision = existing.revision + 1;
       const anchorsJson = stableJson(validated.anchors);
+      const existingPathGlobsJson = stableJson(existingPathGlobs);
       const contentHash = computeMemoryEntryContentHash({
         entryId: existing.entryId,
         workspaceId: existing.workspaceId,
         projectId: existing.projectId,
         scopeId: existing.scopeId,
-        tier: "L1_HOT",
+        tier: targetTier,
         category: existing.category,
         title: existing.title,
         body: existing.body,
         originWhy: validated.originWhy,
         evidenceAnchorsJson: anchorsJson,
+        ...(isScopedL2 ? { pathGlobsJson: existingPathGlobsJson } : {}),
         triggerCond: validated.triggerCond,
         trustLevel: "L4_HUMAN_VERIFIED",
         sourceOrigin: input.actor.sourceOrigin,
@@ -1001,9 +1097,10 @@ export class MemoryRepository {
         revision: nextRevision,
       });
 
+      const nextHumanSeal = isScopedL2 ? `v6-seal-rev-${nextRevision}-active` : null;
       const promoteUpdate = this.#core.db.run(
         `UPDATE memory_entries
-         SET tier = 'L1_HOT',
+         SET tier = ?,
              origin_why = ?,
              evidence_anchors_json = ?,
              trigger_cond = ?,
@@ -1014,16 +1111,21 @@ export class MemoryRepository {
              superseded_by_entry_id = NULL,
              token_count = ?,
              revision = ?,
+             schema_version = ?,
+             human_seal = ?,
              content_hash = ?,
              updated_at = ?
          WHERE entry_id = ? AND project_id = ? AND revision = ?`,
         [
+          targetTier,
           validated.originWhy,
           anchorsJson,
           validated.triggerCond,
           input.actor.sourceOrigin,
           tokenCount,
           nextRevision,
+          SCHEMA_VERSION,
+          nextHumanSeal,
           contentHash,
           now,
           existing.entryId,
@@ -1110,7 +1212,13 @@ export class MemoryRepository {
     const outcome: QuarantineTxOutcome = this.#core.db.transaction(() => {
       const replay = this.#core.findIdempotentEvent<MemoryEntryRecord>(idempotencyKey, fingerprint);
       if (replay) {
-        return { kind: "result", value: replay };
+        return {
+          kind: "result",
+          value: {
+            ...replay,
+            record: normalizeReplayedMemoryRecord(replay.record),
+          },
+        };
       }
 
       const project = this.#core.requireProject(input.projectId);
@@ -1159,12 +1267,16 @@ export class MemoryRepository {
         };
       }
 
-      if (existing.tier === "L1_HOT" && existing.trustLevel === "L4_HUMAN_VERIFIED") {
+      if (existing.trustLevel === "L4_HUMAN_VERIFIED") {
         const effectiveTrust = resolveEffectiveTrustLevel({
           actorType: input.actor.actorType,
           sourceOrigin: input.actor.sourceOrigin,
         });
         if (effectiveTrust !== "L4_HUMAN_VERIFIED") {
+          const reasonCode =
+            existing.tier === "L1_HOT"
+              ? "LOW_TRUST_L1_PROMOTION_BLOCKED"
+              : "LOW_TRUST_L4_QUARANTINE_BLOCKED";
           this.#core.appendEvent({
             workspaceId: project.workspaceId,
             projectId: input.projectId,
@@ -1181,7 +1293,7 @@ export class MemoryRepository {
             payload: {
               blocked: true,
               verdict: "deny",
-              reasonCode: "LOW_TRUST_L1_PROMOTION_BLOCKED",
+              reasonCode,
               effectiveTrustLevel: effectiveTrust,
             },
             now,
@@ -1189,8 +1301,8 @@ export class MemoryRepository {
           return {
             kind: "throw",
             error: new SecurityGateError(
-              "LOW_TRUST_L1_PROMOTION_BLOCKED",
-              `Only L4_HUMAN_VERIFIED actors may quarantine human-verified L1_HOT rule "${existing.entryId}" (got ${effectiveTrust})`,
+              reasonCode,
+              `Only L4_HUMAN_VERIFIED actors may quarantine human-verified ${existing.tier} rule "${existing.entryId}" (got ${effectiveTrust})`,
               { entryId: existing.entryId, effectiveTrustLevel: effectiveTrust },
             ),
           };
@@ -1222,6 +1334,10 @@ export class MemoryRepository {
 
       const nextRevision = existing.revision + 1;
       const anchorsJson = stableJson(existing.evidenceAnchors);
+      const normalizedExistingGlobs =
+        existing.pathGlobs.length > 0 ? normalizePathGlobs(existing.pathGlobs) : [];
+      const existingGlobsJson =
+        normalizedExistingGlobs.length > 0 ? stableJson(normalizedExistingGlobs) : undefined;
       const contentHash = computeMemoryEntryContentHash({
         entryId: existing.entryId,
         workspaceId: existing.workspaceId,
@@ -1233,6 +1349,7 @@ export class MemoryRepository {
         body: existing.body,
         originWhy: existing.originWhy,
         evidenceAnchorsJson: anchorsJson,
+        ...(existingGlobsJson !== undefined ? { pathGlobsJson: existingGlobsJson } : {}),
         triggerCond: existing.triggerCond,
         trustLevel: existing.trustLevel,
         sourceOrigin: existing.sourceOrigin,
@@ -1243,15 +1360,29 @@ export class MemoryRepository {
         revision: nextRevision,
       });
 
+      const nextQuarantineSeal =
+        normalizedExistingGlobs.length > 0 ? `v6-seal-rev-${nextRevision}-quarantined` : null;
       const quarantineUpdate = this.#core.db.run(
         `UPDATE memory_entries
          SET state = 'quarantined',
              quarantine_reason = ?,
              revision = ?,
+             schema_version = ?,
+             human_seal = ?,
              content_hash = ?,
              updated_at = ?
          WHERE entry_id = ? AND project_id = ? AND revision = ?`,
-        [reason, nextRevision, contentHash, now, existing.entryId, existing.projectId, existing.revision],
+        [
+          reason,
+          nextRevision,
+          SCHEMA_VERSION,
+          nextQuarantineSeal,
+          contentHash,
+          now,
+          existing.entryId,
+          existing.projectId,
+          existing.revision,
+        ],
       );
       if (quarantineUpdate.changes !== 1) {
         const latest = this.#core.requireMemoryInProject(input.projectId, existing.entryId);
@@ -1348,7 +1479,71 @@ export class MemoryRepository {
          ORDER BY category ASC, entry_id ASC`,
         [projectId],
       )
-      .map(mapMemoryEntryRow);
+      .map(mapMemoryEntryRow)
+      .filter((entry) => entry.pathGlobs.length === 0);
+  }
+
+  /**
+   * Returns strictly project-scoped, active, L4-human-verified L2_WARM memories
+   * that carry non-empty pathGlobs. Safe on read-only v5 databases without `path_globs_json`.
+   */
+  listActiveScopedL2Memories(projectId: string): MemoryEntryRecord[] {
+    const hasTable = this.#core.db.get<{ name: string }>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memory_entries'",
+    );
+    if (!hasTable) {
+      return [];
+    }
+    return this.#core.db
+      .all(
+        `SELECT * FROM memory_entries
+         WHERE project_id = ?
+           AND tier = 'L2_WARM'
+           AND state = 'active'
+           AND trust_level = 'L4_HUMAN_VERIFIED'
+         ORDER BY category ASC, entry_id ASC`,
+        [projectId],
+      )
+      .map(mapMemoryEntryRow)
+      .filter((entry) => entry.pathGlobs.length > 0);
+  }
+
+  #resolveAndCheckScopedL2ActivationBudget(args: {
+    readonly project: ProjectRecord;
+    readonly activeScopedL2: readonly MemoryEntryRecord[];
+    readonly replaceEntryIds: readonly string[];
+    readonly maxScopedL2Slots: number;
+  }): MemoryEntryRecord[] {
+    const { project, activeScopedL2, replaceEntryIds, maxScopedL2Slots } = args;
+    const activeById = new Map(activeScopedL2.map((m) => [m.entryId, m]));
+    const toSupersede: MemoryEntryRecord[] = [];
+    for (const repId of replaceEntryIds) {
+      const target = activeById.get(repId);
+      if (!target) {
+        throw new StoreError(
+          "INVALID_REPLACEMENT_TARGET",
+          `Cannot replace "${repId}": not an active L4-verified path-scoped L2_WARM entry in project ${project.projectId}`,
+        );
+      }
+      toSupersede.push(target);
+    }
+
+    const replaceSet = new Set(replaceEntryIds);
+    const kept = activeScopedL2.filter((m) => !replaceSet.has(m.entryId));
+    const projectedSlots = kept.length + 1;
+    if (projectedSlots > maxScopedL2Slots) {
+      if (replaceSet.size === 0) {
+        throw new StoreError(
+          "L2_ZERO_SUM_REPLACEMENT_REQUIRED",
+          `Scoped L2_WARM budget reached (current=${activeScopedL2.length}/${maxScopedL2Slots} slots). Provide replaceEntryIds to perform transactional zero-sum replacement.`,
+        );
+      }
+      throw new StoreError(
+        "L2_ZERO_SUM_BUDGET_INSUFFICIENT",
+        `Replacing [${replaceEntryIds.join(", ")}] still exceeds scoped L2_WARM slot limit (${projectedSlots}/${maxScopedL2Slots}).`,
+      );
+    }
+    return toSupersede;
   }
 
   #resolveAndCheckL1ActivationBudget(args: {
@@ -1425,6 +1620,10 @@ export class MemoryRepository {
   ): void {
     const nextRev = oldEntry.revision + 1;
     const anchorsJson = stableJson(oldEntry.evidenceAnchors);
+    const normalizedOldGlobs =
+      oldEntry.pathGlobs.length > 0 ? normalizePathGlobs(oldEntry.pathGlobs) : [];
+    const oldGlobsJson =
+      normalizedOldGlobs.length > 0 ? stableJson(normalizedOldGlobs) : undefined;
     const contentHash = computeMemoryEntryContentHash({
       entryId: oldEntry.entryId,
       workspaceId: oldEntry.workspaceId,
@@ -1436,6 +1635,7 @@ export class MemoryRepository {
       body: oldEntry.body,
       originWhy: oldEntry.originWhy,
       evidenceAnchorsJson: anchorsJson,
+      ...(oldGlobsJson !== undefined ? { pathGlobsJson: oldGlobsJson } : {}),
       triggerCond: oldEntry.triggerCond,
       trustLevel: oldEntry.trustLevel,
       sourceOrigin: oldEntry.sourceOrigin,
@@ -1446,17 +1646,23 @@ export class MemoryRepository {
       revision: nextRev,
     });
 
+    const nextSupersedeSeal =
+      normalizedOldGlobs.length > 0 ? `v6-seal-rev-${nextRev}-superseded` : null;
     const supersedeUpdate = this.#core.db.run(
       `UPDATE memory_entries
        SET state = 'superseded',
            superseded_by_entry_id = ?,
            revision = ?,
+           schema_version = ?,
+           human_seal = ?,
            content_hash = ?,
            updated_at = ?
        WHERE entry_id = ? AND project_id = ? AND revision = ?`,
       [
         supersededByEntryId,
         nextRev,
+        SCHEMA_VERSION,
+        nextSupersedeSeal,
         contentHash,
         now,
         oldEntry.entryId,
