@@ -1,0 +1,18 @@
+{
+  "description": "AgentCarry v1.2 社区发布监测目标清单（发帖后把各平台文章/帖子 URL 填入对应数组即可被每日巡检自动读取）",
+  "github": {
+    "repo": "cheah505-cyber/AgentCarry",
+    "discussion_numbers": [1]
+  },
+  "platforms": {
+    "dev_to": [],
+    "juejin": [],
+    "csdn": [],
+    "reddit_r_claudeai": [],
+    "x_twitter": []
+  },
+  "notes": {
+    "public_checks": "Dev.to / 掘金 / CSDN / Reddit / X 公开评论与帖子互动 + GitHub Discussions/Issues/Stars 可自动巡检",
+    "auth_limited": "需要登录态的私信（DM / 站内信）不在无凭据自动抓取范围内，巡检报告会单独提醒人工查看对应私信箱"
+  }
+}

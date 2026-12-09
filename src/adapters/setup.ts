@@ -28,6 +28,8 @@ export type SetupHostId =
   | "antigravity"
   | "opencode"
   | "omp"
+  | "hermes"
+  | "openclaw"
   | "gemini-cli";
 
 export const SUPPORTED_SETUP_HOSTS: readonly SetupHostId[] = [
@@ -37,6 +39,8 @@ export const SUPPORTED_SETUP_HOSTS: readonly SetupHostId[] = [
   "antigravity",
   "opencode",
   "omp",
+  "hermes",
+  "openclaw",
   "gemini-cli",
 ];
 
@@ -198,6 +202,22 @@ const HOST_PROBES: readonly HostProbeSpec[] = [
     verified: true,
     binaries: ["omp"],
     homeMarkers: [".omp"],
+    repoMarkers: [],
+  },
+  {
+    hostId: "hermes",
+    displayName: "Hermes Agent",
+    verified: true,
+    binaries: ["hermes"],
+    homeMarkers: [".hermes"],
+    repoMarkers: [],
+  },
+  {
+    hostId: "openclaw",
+    displayName: "OpenClaw",
+    verified: false,
+    binaries: ["openclaw"],
+    homeMarkers: [".openclaw"],
     repoMarkers: [],
   },
   {
@@ -851,6 +871,36 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
 
     if (hostId === "opencode" || hostId === "omp") {
       maybeAddAgentsBridge(hostId);
+    }
+
+    if (hostId === "hermes") {
+      maybeAddAgentsBridge(hostId);
+      actions.push({
+        id: "host-hermes-global-mcp",
+        kind: "manual_host_config",
+        hostId,
+        scope: "manual",
+        targetPath: join(homeDir, ".hermes", "config.yaml"),
+        status: "manual_only",
+        summary:
+          "Global Hermes config is never auto-edited; register stdio `ac mcp` in ~/.hermes/config.yaml and link SKILL.md into ~/.hermes/skills/agentcarry/.",
+        manualCommand: "ac adapter agents-bridge",
+      });
+    }
+
+    if (hostId === "openclaw") {
+      maybeAddAgentsBridge(hostId);
+      actions.push({
+        id: "host-openclaw-global-mcp",
+        kind: "manual_host_config",
+        hostId,
+        scope: "manual",
+        targetPath: join(homeDir, ".openclaw", "skills", "agentcarry", "SKILL.md"),
+        status: "manual_only",
+        summary:
+          "Global OpenClaw config is never auto-edited; register stdio `ac mcp` via `openclaw mcp add` and link SKILL.md into ~/.openclaw/skills/agentcarry/.",
+        manualCommand: "ac adapter agents-bridge",
+      });
     }
   }
 

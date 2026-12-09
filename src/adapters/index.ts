@@ -93,6 +93,23 @@ export const DEFAULT_HOST_CAPABILITY_MATRIX: readonly HostAdapterDescriptor[] = 
       "Live-verified on agy 1.5.26 (2026-12-09): `mcp_config.json` + `AGENTS.md` bridge auto-discovered and invoked all 7 stdio MCP tools (`carry_prime`, `carry_handoff_show/save`, `carry_task_list/claim/done`, `carry_memory_propose`) in cross-host signoff with Cursor; see docs/reviews/2026-12-09-ecosystem-live-signoff.md.",
   },
   {
+    hostId: "hermes",
+    displayName: "Hermes Agent",
+    verified: true,
+    minVerifiedVersion: "0.21.1",
+    protocolAdapterImplemented: true,
+    capabilities: {
+      sessionStartInjection: false,
+      preToolBlock: false,
+      postToolContext: false,
+      postCompactRecovery: false,
+      stdioMcp: true,
+    },
+    fallbackEntrypoint: "rules-bridge",
+    notes:
+      "Live-verified on Hermes Agent v0.21.1 (2026-12-09): `ac setup --apply` + `AGENTS.md` bridge + `ac prime --path` L2 rule hit + `ac verify`/`task done`/`provenance`/`handoff` completed zero-copy cross-host signoff with Cursor CLI (2/2 tasks, 16/16 unit tests, 0 corrections); see docs/reviews/2026-12-09-hermes-cursor-live-signoff.md.",
+  },
+  {
     hostId: "gemini-cli",
     displayName: "Gemini CLI",
     verified: false,
