@@ -15,6 +15,10 @@ AgentCarry 给 **Claude Code**、**Codex CLI**、**Cursor** 和 **Google Antigra
 
 ### 实际工作流一览
 
+![AgentCarry 60 秒隔离沙箱实跑演示](https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.2.0/agentcarry-demo-60s.gif)
+
+*（60 秒隔离沙箱实跑演示 — [下载 720p 高清 MP4](https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.2.0/agentcarry-demo-60s.mp4)，本地可运行 `npm run demo` 一键复现，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 投票反馈后续路线图。）*
+
 ```text
 # 会话 1 — Claude Code（完成 T1、验收、留交接）
 $ ac verify T1          # Verification PASSED for task T1（绑定当前工作树快照）

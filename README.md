@@ -15,6 +15,10 @@ AgentCarry gives **Claude Code**, **Codex CLI**, **Cursor**, and **Google Antigr
 
 ### See it in action
 
+![AgentCarry 60-second live sandbox demo](https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.2.0/agentcarry-demo-60s.gif)
+
+*(60-second live sandbox demo — [download 720p MP4](https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.2.0/agentcarry-demo-60s.mp4), reproduce locally with `npm run demo`, or share roadmap feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1).)*
+
 ```text
 # Session 1 — Claude Code (implements T1, verifies, saves handoff)
 $ ac verify T1          # Verification PASSED for task T1 (bound to current worktree snapshot)
