@@ -346,6 +346,7 @@ export interface VerifyScopedTaskOptions extends ScopedCommandBaseOptions {
   readonly expectedRevision?: number;
   readonly allowDirtyProtectedPaths?: readonly string[];
   readonly seed?: string;
+  readonly isolatedWorktree?: boolean;
   readonly timeoutMs?: number;
 }
 
@@ -421,6 +422,7 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
         ? { allowDirtyProtectedPaths: options.allowDirtyProtectedPaths }
         : {}),
       ...(validatedSeed !== undefined ? { seed: validatedSeed } : {}),
+      ...(options.isolatedWorktree === true ? { isolatedWorktree: true } : {}),
       ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     });
 
@@ -528,6 +530,8 @@ export function completeScopedTask(
       manifestDigest: liveSnapshot.manifestDigest,
       packageJsonDigest: liveSnapshot.packageJsonDigest,
       nodeModulesLockDigest: liveSnapshot.nodeModulesLockDigest,
+      ecosystemLockDigests: liveSnapshot.ecosystemLockDigests,
+      runtimeDigests: liveSnapshot.runtimeDigests,
       allowDirtyProtectedPaths,
     });
 

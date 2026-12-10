@@ -47,7 +47,7 @@ const TASK_HELP_TEXT = `Usage:
   ac task claim <taskId> [--expected-revision <n>] [common]
   ac task suspend <taskId> [--resume-trigger <text>] [--expected-revision <n>] [common]
   ac task resume <taskId> [--expected-revision <n>] [common]
-  ac task verify <taskId> [--seed <seed>] [--allow-dirty-path <path> --human-approved-policy] [--timeout-ms <n>] [--expected-revision <n>] [common]
+  ac task verify <taskId> [--seed <seed>] [--isolated-worktree] [--allow-dirty-path <path> --human-approved-policy] [--timeout-ms <n>] [--expected-revision <n>] [common]
   ac task done <taskId> [--expected-revision <n>] [common]
 
 Common Options:
@@ -226,6 +226,7 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
         "allow-dirty-path": { type: "string", multiple: true },
         "human-approved-policy": { type: "boolean", default: false },
         seed: { type: "string" },
+        "isolated-worktree": { type: "boolean", default: false },
         "timeout-ms": { type: "string" },
         "expected-revision": { type: "string" },
         "actor-id": { type: "string" },
@@ -307,6 +308,7 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
       ...(expectedRevision !== undefined ? { expectedRevision } : {}),
       ...(allowDirtyPaths.length > 0 ? { allowDirtyProtectedPaths: allowDirtyPaths } : {}),
       ...(typeof parsed.values.seed === "string" ? { seed: parsed.values.seed } : {}),
+      ...(parsed.values["isolated-worktree"] === true ? { isolatedWorktree: true } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       actor,
       ...(typeof parsed.values["idempotency-key"] === "string"
@@ -330,6 +332,7 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
               ]
             : []),
           ...(ev.seed ? [`  Seed:    ${ev.seed}`] : []),
+          ...(ev.isolatedWorktree ? ["  Isolated: true (detached worktree)"] : []),
           `  Rev:     ${result.record.revision}`,
           "Note: Verification binds content tree and command version; governance guardrails are not an OS sandbox.",
           "",

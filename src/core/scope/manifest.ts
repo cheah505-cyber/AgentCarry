@@ -15,12 +15,34 @@ export const DEFAULT_TOKEN_BUDGET = 2400;
 export const MIN_TOKEN_BUDGET = 1;
 export const MAX_TOKEN_BUDGET = 1_000_000;
 export const MAX_MANIFEST_BYTES = 64 * 1024;
+export const MAX_VERIFY_INPUT_PATHS = 64;
+export const MAX_VERIFY_INPUT_PATH_LENGTH = 256;
+export const MAX_VERIFY_RUNTIME_PROBES = 16;
+
+export const ALLOWED_VERIFY_RUNTIME_PROBES = new Set([
+  "node",
+  "npm",
+  "pnpm",
+  "yarn",
+  "bun",
+  "deno",
+  "python",
+  "python3",
+  "uv",
+  "go",
+  "rustc",
+  "cargo",
+  "ruby",
+  "java",
+]);
 
 const ALLOWED_MANIFEST_KEYS = new Set([
   "schema_version",
   "project_id",
   "slug",
   "token_budget",
+  "verify_input_paths",
+  "verify_runtime_probes",
 ]);
 
 /**
@@ -57,6 +79,10 @@ export interface ProjectManifest {
   readonly projectId: string;
   readonly slug: string;
   readonly tokenBudget: number;
+  /** Optional repo-relative ignored paths/dirs included in verify content tree digest ([VERIFY-02]). */
+  readonly verifyInputPaths?: readonly string[];
+  /** Optional allowlisted runtime binaries whose version lines are hashed into verify digests ([VERIFY-02]). */
+  readonly verifyRuntimeProbes?: readonly string[];
 }
 
 export function validateProjectId(projectId: string): string {
@@ -98,12 +124,81 @@ export function generateProjectId(): string {
   return `ac_proj_${randomUUID().replace(/-/g, "")}`;
 }
 
+export function validateVerifyInputPaths(paths: readonly string[]): string[] {
+  if (paths.length > MAX_VERIFY_INPUT_PATHS) {
+    throw new ManifestError(
+      "INVALID_VERIFY_INPUT_PATHS",
+      `verify_input_paths exceeds maximum of ${MAX_VERIFY_INPUT_PATHS} entries`,
+    );
+  }
+  const normalized: string[] = [];
+  for (const raw of paths) {
+    if (typeof raw !== "string") {
+      throw new ManifestError(
+        "INVALID_VERIFY_INPUT_PATHS",
+        "verify_input_paths entries must be strings",
+      );
+    }
+    const trimmed = raw.trim().replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
+    if (
+      trimmed.length === 0 ||
+      trimmed.length > MAX_VERIFY_INPUT_PATH_LENGTH ||
+      trimmed.startsWith("/") ||
+      /^[A-Za-z]:/.test(trimmed) ||
+      /[\r\n\0]/.test(trimmed) ||
+      trimmed.split("/").some((seg) => seg === "" || seg === "." || seg === "..")
+    ) {
+      throw new ManifestError(
+        "INVALID_VERIFY_INPUT_PATHS",
+        `Invalid repo-relative verify_input_paths entry: "${raw}"`,
+      );
+    }
+    normalized.push(trimmed);
+  }
+  return [...new Set(normalized)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+export function validateVerifyRuntimeProbes(probes: readonly string[]): string[] {
+  if (probes.length > MAX_VERIFY_RUNTIME_PROBES) {
+    throw new ManifestError(
+      "INVALID_VERIFY_RUNTIME_PROBES",
+      `verify_runtime_probes exceeds maximum of ${MAX_VERIFY_RUNTIME_PROBES} entries`,
+    );
+  }
+  const normalized: string[] = [];
+  for (const raw of probes) {
+    if (typeof raw !== "string") {
+      throw new ManifestError(
+        "INVALID_VERIFY_RUNTIME_PROBES",
+        "verify_runtime_probes entries must be strings",
+      );
+    }
+    const name = raw.trim().toLowerCase();
+    if (!ALLOWED_VERIFY_RUNTIME_PROBES.has(name)) {
+      throw new ManifestError(
+        "INVALID_VERIFY_RUNTIME_PROBES",
+        `Unsupported verify_runtime_probes entry "${raw}" (allowed: ${[...ALLOWED_VERIFY_RUNTIME_PROBES].join(", ")})`,
+      );
+    }
+    normalized.push(name);
+  }
+  return [...new Set(normalized)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
 export function serializeProjectManifest(manifest: ProjectManifest): string {
   validateProjectId(manifest.projectId);
   validateTokenBudget(manifest.tokenBudget);
   if (!SAFE_SLUG_RE.test(manifest.slug)) {
     throw new ManifestError("INVALID_SLUG", `Invalid slug "${manifest.slug}"`);
   }
+  const verifyInputPaths =
+    manifest.verifyInputPaths && manifest.verifyInputPaths.length > 0
+      ? validateVerifyInputPaths(manifest.verifyInputPaths)
+      : undefined;
+  const verifyRuntimeProbes =
+    manifest.verifyRuntimeProbes && manifest.verifyRuntimeProbes.length > 0
+      ? validateVerifyRuntimeProbes(manifest.verifyRuntimeProbes)
+      : undefined;
 
   return [
     "# AgentCarry project manifest (committed to Git; never put secrets or local runtime DB here)",
@@ -111,6 +206,10 @@ export function serializeProjectManifest(manifest: ProjectManifest): string {
     `project_id = ${JSON.stringify(manifest.projectId)}`,
     `slug = ${JSON.stringify(manifest.slug)}`,
     `token_budget = ${manifest.tokenBudget}`,
+    ...(verifyInputPaths ? [`verify_input_paths = ${JSON.stringify(verifyInputPaths)}`] : []),
+    ...(verifyRuntimeProbes
+      ? [`verify_runtime_probes = ${JSON.stringify(verifyRuntimeProbes)}`]
+      : []),
     "",
   ].join("\n");
 }
@@ -172,13 +271,77 @@ function parseQuotedStringWithOptionalComment(
   return parsed;
 }
 
+function parseStringArrayWithOptionalComment(
+  rawVal: string,
+  key: string,
+  sourcePath: string,
+  lineNum: number,
+): string[] {
+  let inString = false;
+  let escaped = false;
+  let endBracketIdx = -1;
+  for (let i = 1; i < rawVal.length; i += 1) {
+    const ch = rawVal[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+        continue;
+      }
+      if (ch === "\\") {
+        escaped = true;
+        continue;
+      }
+      if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === "]") {
+      endBracketIdx = i;
+      break;
+    }
+  }
+  if (endBracketIdx < 0) {
+    throw new ManifestError(
+      "MALFORMED_MANIFEST",
+      `Unterminated array for "${key}" at ${sourcePath}:${lineNum}`,
+    );
+  }
+  const trailing = rawVal.slice(endBracketIdx + 1).trim();
+  if (trailing.length > 0 && !trailing.startsWith("#")) {
+    throw new ManifestError(
+      "MALFORMED_MANIFEST",
+      `Unexpected trailing content for "${key}" at ${sourcePath}:${lineNum}`,
+    );
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawVal.slice(0, endBracketIdx + 1));
+  } catch {
+    throw new ManifestError(
+      "MALFORMED_MANIFEST",
+      `Invalid string array for "${key}" at ${sourcePath}:${lineNum}`,
+    );
+  }
+  if (!Array.isArray(parsed) || !parsed.every((item) => typeof item === "string")) {
+    throw new ManifestError(
+      "MALFORMED_MANIFEST",
+      `Expected array of strings for "${key}" at ${sourcePath}:${lineNum}`,
+    );
+  }
+  return parsed;
+}
+
 /**
  * Minimal strict TOML subset parser for `.agentcarry/project.toml`:
  * - allows comments (`# ...`) and optional inline comments on flat key-value lines
+ * - supports string, integer, and single-line string-array values
  * - rejects duplicate keys, unknown keys, sections, and out-of-range integers
  */
 export function parseProjectManifest(rawContent: string, sourcePath: string): ProjectManifest {
-  const values = new Map<string, string | number>();
+  const values = new Map<string, string | number | string[]>();
 
   const lines = rawContent.split(/\r?\n/);
   for (let i = 0; i < lines.length; i += 1) {
@@ -221,6 +384,8 @@ export function parseProjectManifest(rawContent: string, sourcePath: string): Pr
 
     if (rawVal.startsWith('"')) {
       values.set(key, parseQuotedStringWithOptionalComment(rawVal, key, sourcePath, lineNum));
+    } else if (rawVal.startsWith("[")) {
+      values.set(key, parseStringArrayWithOptionalComment(rawVal, key, sourcePath, lineNum));
     } else {
       const commentIdx = rawVal.indexOf("#");
       const valuePart = (commentIdx >= 0 ? rawVal.slice(0, commentIdx) : rawVal).trim();
@@ -246,6 +411,8 @@ export function parseProjectManifest(rawContent: string, sourcePath: string): Pr
   const projectId = values.get("project_id");
   const slug = values.get("slug");
   const tokenBudget = values.get("token_budget") ?? DEFAULT_TOKEN_BUDGET;
+  const rawVerifyInputPaths = values.get("verify_input_paths");
+  const rawVerifyRuntimeProbes = values.get("verify_runtime_probes");
 
   if (typeof schemaVersion !== "number" || schemaVersion !== MANIFEST_SCHEMA_VERSION) {
     throw new ManifestError(
@@ -262,12 +429,33 @@ export function parseProjectManifest(rawContent: string, sourcePath: string): Pr
   if (typeof tokenBudget !== "number") {
     throw new ManifestError("INVALID_TOKEN_BUDGET", `Invalid token_budget in ${sourcePath}`);
   }
+  if (rawVerifyInputPaths !== undefined && !Array.isArray(rawVerifyInputPaths)) {
+    throw new ManifestError(
+      "INVALID_VERIFY_INPUT_PATHS",
+      `verify_input_paths must be an array of strings in ${sourcePath}`,
+    );
+  }
+  if (rawVerifyRuntimeProbes !== undefined && !Array.isArray(rawVerifyRuntimeProbes)) {
+    throw new ManifestError(
+      "INVALID_VERIFY_RUNTIME_PROBES",
+      `verify_runtime_probes must be an array of strings in ${sourcePath}`,
+    );
+  }
+
+  const verifyInputPaths =
+    rawVerifyInputPaths !== undefined ? validateVerifyInputPaths(rawVerifyInputPaths) : undefined;
+  const verifyRuntimeProbes =
+    rawVerifyRuntimeProbes !== undefined
+      ? validateVerifyRuntimeProbes(rawVerifyRuntimeProbes)
+      : undefined;
 
   return {
     schemaVersion,
     projectId: validateProjectId(projectId),
     slug,
     tokenBudget: validateTokenBudget(tokenBudget),
+    ...(verifyInputPaths !== undefined ? { verifyInputPaths } : {}),
+    ...(verifyRuntimeProbes !== undefined ? { verifyRuntimeProbes } : {}),
   };
 }
 

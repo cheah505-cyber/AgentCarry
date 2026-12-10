@@ -38,6 +38,7 @@ export type VerificationGateErrorCode =
   | "VERIFICATION_FAILED"
   | "VERIFICATION_ATTEMPTS_EXCEEDED"
   | "VERIFICATION_MUTATED_CONTENT"
+  | "ISOLATED_WORKTREE_REQUIRES_CLEAN_TREE"
   | "GIT_INDEX_FLAGGED_PATHS"
   | "PROTECTED_PATH_DIRTY"
   | "VERIFICATION_EVIDENCE_STALE"
@@ -90,6 +91,8 @@ export interface VerificationEvidence {
   readonly attempts?: number;
   /** Optional reproducible test seed injected as AGENTCARRY_VERIFY_SEED. */
   readonly seed?: string | null;
+  /** True when acceptance verification executed inside a detached temporary Git worktree ([VERIFY-02]). */
+  readonly isolatedWorktree?: boolean;
 }
 
 export function validateVerifySeed(rawSeed: string): string {

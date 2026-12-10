@@ -843,7 +843,7 @@ describe("AC-006 scoped handoff, task state machine, and content-bound ac verify
         "--id",
         "task_strict_01",
         "--acceptance",
-        `node ${JSON.stringify(flakyScript)}`,
+        `node "${flakyScript.replaceAll("\\", "/")}"`,
         "--strict-first-pass",
         "--human-approved-policy",
         "--cwd",
@@ -1103,5 +1103,138 @@ describe("AC-006 scoped handoff, task state machine, and content-bound ac verify
     );
     const doneOk = captureCli(["task", "done", "task_sub_01", "--cwd", repoDir, "--home", homeDir]);
     assert.equal(doneOk.code, 0, doneOk.stderr);
+  });
+
+  it("enforces [VERIFY-02] manifest ignored input closure (.env/dist), multi-ecosystem lockfiles, runtime probes, and --isolated-worktree", () => {
+    const root = createTempDir("ac-verify02-");
+    const repoDir = join(root, "repo");
+    const homeDir = join(root, "home");
+
+    // 1. Manifest validation rejects traversal paths and non-allowlisted runtime probes.
+    assert.throws(
+      () => core.validateVerifyInputPaths(["../outside"]),
+      /Invalid repo-relative verify_input_paths/,
+    );
+    assert.throws(
+      () => core.validateVerifyRuntimeProbes(["bash"]),
+      /Unsupported verify_runtime_probes/,
+    );
+
+    initGitRepo(repoDir, "main");
+    writeFileSync(join(repoDir, ".gitignore"), ".env\ndist/\n", "utf8");
+    writeFileSync(join(repoDir, "Cargo.lock"), "# cargo lock v1\n", "utf8");
+    runGit(repoDir, ["add", ".gitignore", "Cargo.lock"]);
+    runGit(repoDir, ["commit", "-m", "add gitignore and Cargo.lock"]);
+
+    const init = core.initProject({ cwd: repoDir, homeDir, slug: "verify02-demo" });
+    const manifestPath = join(repoDir, ".agentcarry", "project.toml");
+    const origManifest = readFileSync(manifestPath, "utf8");
+    writeFileSync(
+      manifestPath,
+      `${origManifest.trimEnd()}\nverify_input_paths = [".env", "dist"]\nverify_runtime_probes = ["node"]\n`,
+      "utf8",
+    );
+    runGit(repoDir, ["add", ".agentcarry/project.toml"]);
+    runGit(repoDir, ["commit", "-m", "commit manifest with verify closure"]);
+
+    // Create ignored .env and dist/bundle.js
+    const envSecretSentinel = "SECRET_SENTINEL_NEVER_STORED_IN_DB_991122";
+    writeFileSync(join(repoDir, ".env"), `TOKEN=${envSecretSentinel}\n`, "utf8");
+    mkdirSync(join(repoDir, "dist"), { recursive: true });
+    writeFileSync(join(repoDir, "dist", "bundle.js"), "export const v = 1;\n", "utf8");
+
+    const snap1 = core.computeWorktreeContentSnapshot(repoDir, init.gitRef);
+    assert.equal(snap1.inputClosureEntries.length, 2);
+    assert.ok(snap1.ecosystemLockDigests["Cargo.lock"]);
+    assert.match(snap1.runtimeDigests["node"] ?? "", /^v\d+\./);
+
+    assert.equal(
+      captureCli(
+        [
+          "task",
+          "add",
+          "Closure & isolated worktree task",
+          "--id",
+          "task_closure_01",
+          "--acceptance",
+          "npm test",
+          "--human-approved-policy",
+          "--cwd",
+          repoDir,
+          "--home",
+          homeDir,
+        ],
+        { approveHumanPolicy: true },
+      ).code,
+      0,
+    );
+    assert.equal(
+      captureCli(["task", "claim", "task_closure_01", "--cwd", repoDir, "--home", homeDir]).code,
+      0,
+    );
+
+    // 2. Verify passes; mutating ignored `.env` MUST invalidate evidence as stale!
+    const v1 = captureCli(["verify", "task_closure_01", "--cwd", repoDir, "--home", homeDir, "--json"]);
+    assert.equal(v1.code, 0, v1.stderr);
+    assert.equal(v1.stdout.includes(envSecretSentinel), false);
+
+    writeFileSync(join(repoDir, ".env"), "TOKEN=changed_value\n", "utf8");
+    const doneStaleEnv = captureCli(["task", "done", "task_closure_01", "--cwd", repoDir, "--home", homeDir]);
+    assert.equal(doneStaleEnv.code, 1);
+    assert.match(doneStaleEnv.stderr, /is stale/);
+
+    // 3. Re-verify; mutating ignored `dist/bundle.js` MUST invalidate evidence as stale!
+    assert.equal(
+      captureCli(["verify", "task_closure_01", "--cwd", repoDir, "--home", homeDir]).code,
+      0,
+    );
+    writeFileSync(join(repoDir, "dist", "bundle.js"), "export const v = 2;\n", "utf8");
+    const doneStaleDist = captureCli(["task", "done", "task_closure_01", "--cwd", repoDir, "--home", homeDir]);
+    assert.equal(doneStaleDist.code, 1);
+    assert.match(doneStaleDist.stderr, /is stale/);
+
+    // 4. Re-verify; mutating multi-ecosystem `Cargo.lock` MUST invalidate evidence!
+    assert.equal(
+      captureCli(["verify", "task_closure_01", "--cwd", repoDir, "--home", homeDir]).code,
+      0,
+    );
+    writeFileSync(join(repoDir, "Cargo.lock"), "# cargo lock v2\n", "utf8");
+    const doneStaleLock = captureCli(["task", "done", "task_closure_01", "--cwd", repoDir, "--home", homeDir]);
+    assert.equal(doneStaleLock.code, 1);
+    assert.match(doneStaleLock.stderr, /is stale/);
+
+    // 5. `--isolated-worktree` refuses dirty tree, then succeeds cleanly on committed HEAD with zero leftover worktrees.
+    const isoDirty = captureCli([
+      "verify",
+      "task_closure_01",
+      "--isolated-worktree",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+    ]);
+    assert.equal(isoDirty.code, 1);
+    assert.match(isoDirty.stderr, /requires a clean working tree/);
+
+    runGit(repoDir, ["add", "Cargo.lock"]);
+    runGit(repoDir, ["commit", "-m", "update Cargo.lock"]);
+
+    const isoClean = captureCli([
+      "verify",
+      "task_closure_01",
+      "--isolated-worktree",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+    ]);
+    assert.equal(isoClean.code, 0, isoClean.stderr);
+    assert.match(isoClean.stdout, /Isolated:\s*true \(detached worktree\)/);
+
+    const worktreeList = runGit(repoDir, ["worktree", "list"]);
+    assert.equal(worktreeList.split(/\r?\n/).filter(Boolean).length, 1);
+
+    const doneIso = captureCli(["task", "done", "task_closure_01", "--cwd", repoDir, "--home", homeDir]);
+    assert.equal(doneIso.code, 0, doneIso.stderr);
   });
 });

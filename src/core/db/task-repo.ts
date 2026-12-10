@@ -782,6 +782,7 @@ export class TaskRepository {
           verifiedAt: storedEvidence.verifiedAt,
           attempts,
           seed: normalizedSeed,
+          ...(storedEvidence.isolatedWorktree ? { isolatedWorktree: true } : {}),
           ...(before.maxVerifyAttempts !== null
             ? { maxVerifyAttempts: before.maxVerifyAttempts }
             : {}),

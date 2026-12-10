@@ -281,6 +281,8 @@ export function generateProvenanceTrailer(
       manifestDigest: liveSnapshot.manifestDigest,
       packageJsonDigest: liveSnapshot.packageJsonDigest,
       nodeModulesLockDigest: liveSnapshot.nodeModulesLockDigest,
+      ecosystemLockDigests: liveSnapshot.ecosystemLockDigests,
+      runtimeDigests: liveSnapshot.runtimeDigests,
       allowDirtyProtectedPaths: ev.allowDirtyProtectedPaths,
     });
     const staleReasons: string[] = [];

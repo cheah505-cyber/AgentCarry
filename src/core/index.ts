@@ -138,10 +138,14 @@ export {
 } from "./scope/git-scope.js";
 export {
   AGENTCARRY_DIR_NAME,
+  ALLOWED_VERIFY_RUNTIME_PROBES,
   DEFAULT_TOKEN_BUDGET,
   MANIFEST_SCHEMA_VERSION,
   MAX_MANIFEST_BYTES,
   MAX_TOKEN_BUDGET,
+  MAX_VERIFY_INPUT_PATHS,
+  MAX_VERIFY_INPUT_PATH_LENGTH,
+  MAX_VERIFY_RUNTIME_PROBES,
   MIN_TOKEN_BUDGET,
   ManifestError,
   NestedManifestAmbiguityError,
@@ -156,6 +160,8 @@ export {
   serializeProjectManifest,
   validateProjectId,
   validateTokenBudget,
+  validateVerifyInputPaths,
+  validateVerifyRuntimeProbes,
   type ProjectManifest,
 } from "./scope/manifest.js";
 export {
@@ -288,6 +294,7 @@ export {
   type DirtyFileFingerprint,
   type ExecuteAcceptanceVerificationInput,
   type ExecuteAcceptanceVerificationResult,
+  type InputClosureEntry,
   type SubmoduleSnapshotEntry,
   type WorktreeContentSnapshot,
 } from "./verify/verifier.js";

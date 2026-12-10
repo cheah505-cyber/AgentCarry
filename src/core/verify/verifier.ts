@@ -1,10 +1,11 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, readlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdtempSync, readdirSync, readlinkSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { buildSanitizedGitEnv, parsePorcelainZ as parseSharedPorcelainZ } from "../scope/git-scope.js";
-import { getManifestRelativePath } from "../scope/manifest.js";
+import { getManifestRelativePath, readExistingManifest } from "../scope/manifest.js";
 import {
   UnsafeFileError,
   assertNoSymlinkSegments,
@@ -27,6 +28,32 @@ const MAX_CONFIG_HASH_BYTES = 1024 * 1024;
 const MAX_SINGLE_FINGERPRINT_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_TOTAL_FINGERPRINT_BYTES = 32 * 1024 * 1024;
 const MAX_SUBMODULE_RECURSION_DEPTH = 8;
+const MAX_INPUT_CLOSURE_DIR_DEPTH = 16;
+const MAX_INPUT_CLOSURE_FILES = 2048;
+const RUNTIME_PROBE_TIMEOUT_MS = 3_000;
+
+/** Non-Node & multi-ecosystem lockfiles automatically hashed when present ([VERIFY-02]). */
+const ECOSYSTEM_LOCKFILE_PATHS: readonly string[] = [
+  "Cargo.lock",
+  "Gemfile.lock",
+  "Pipfile.lock",
+  "bun.lock",
+  "bun.lockb",
+  "composer.lock",
+  "deno.lock",
+  "flake.lock",
+  "go.sum",
+  "pnpm-lock.yaml",
+  "poetry.lock",
+  "uv.lock",
+  "yarn.lock",
+];
+
+const RUNTIME_PROBE_ARGS: Readonly<Record<string, readonly string[]>> = {
+  node: ["-v"],
+  go: ["version"],
+  java: ["-version"],
+};
 
 export interface DirtyFileFingerprint {
   readonly path: string;
@@ -43,12 +70,21 @@ export interface SubmoduleSnapshotEntry {
   readonly contentTreeDigest: string;
 }
 
+export interface InputClosureEntry {
+  readonly path: string;
+  readonly kind: "file" | "dir" | "absent";
+  readonly digest: string;
+}
+
 export interface WorktreeContentSnapshot {
   readonly gitHeadSha: string;
   readonly gitRef: string;
   readonly dirtyPaths: readonly string[];
   readonly dirtyEntries: readonly DirtyFileFingerprint[];
   readonly submoduleEntries: readonly SubmoduleSnapshotEntry[];
+  readonly inputClosureEntries: readonly InputClosureEntry[];
+  readonly ecosystemLockDigests: Readonly<Record<string, string>>;
+  readonly runtimeDigests: Readonly<Record<string, string>>;
   readonly stagedDiffSha256: string;
   readonly worktreeDiffSha256: string;
   readonly manifestDigest: string;
@@ -220,6 +256,164 @@ function resolveSubmoduleGitRef(submodulePath: string, headSha: string): string 
   return `detached:${headSha}`;
 }
 
+function readEcosystemLockDigests(worktreePath: string): Record<string, string> {
+  const digests: Record<string, string> = {};
+  for (const relPath of ECOSYSTEM_LOCKFILE_PATHS) {
+    const absPath = join(worktreePath, relPath);
+    if (!existsSync(absPath)) {
+      continue;
+    }
+    const digest = readOptionalConfigDigest(worktreePath, relPath);
+    if (digest !== "ABSENT") {
+      digests[relPath] = digest;
+    }
+  }
+  return digests;
+}
+
+function fingerprintDirectoryClosure(
+  worktreePath: string,
+  relDir: string,
+  budget: { remainingBytes: number },
+): string {
+  const entries: Array<{ readonly path: string; readonly kind: "file" | "symlink"; readonly digest: string }> = [];
+  let fileCount = 0;
+
+  function walk(currentRel: string, depth: number): void {
+    if (depth > MAX_INPUT_CLOSURE_DIR_DEPTH) {
+      throw new UnsafeFileError(
+        "INVALID_FILE_TYPE",
+        `Input closure directory nesting exceeds ${MAX_INPUT_CLOSURE_DIR_DEPTH} at "${currentRel}"`,
+      );
+    }
+    const currentAbs = assertNoSymlinkSegments(worktreePath, currentRel);
+    const names = readdirSync(currentAbs).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    for (const name of names) {
+      if (name === ".git") {
+        continue;
+      }
+      const childRel = `${currentRel}/${name}`;
+      const childAbs = join(worktreePath, childRel);
+      const stat = lstatSync(childAbs);
+      if (stat.isSymbolicLink()) {
+        fileCount += 1;
+        if (fileCount > MAX_INPUT_CLOSURE_FILES) {
+          throw new UnsafeFileError(
+            "FILE_TOO_LARGE",
+            `Input closure directory "${relDir}" exceeds ${MAX_INPUT_CLOSURE_FILES} files`,
+          );
+        }
+        entries.push({ path: childRel, kind: "symlink", digest: sha256Text(readlinkSync(childAbs, "utf8")) });
+      } else if (stat.isDirectory()) {
+        walk(childRel, depth + 1);
+      } else if (stat.isFile()) {
+        fileCount += 1;
+        if (fileCount > MAX_INPUT_CLOSURE_FILES) {
+          throw new UnsafeFileError(
+            "FILE_TOO_LARGE",
+            `Input closure directory "${relDir}" exceeds ${MAX_INPUT_CLOSURE_FILES} files`,
+          );
+        }
+        const maxForThisFile = Math.min(MAX_SINGLE_FINGERPRINT_FILE_BYTES, budget.remainingBytes);
+        if (maxForThisFile <= 0) {
+          throw new UnsafeFileError(
+            "FILE_TOO_LARGE",
+            `Cumulative snapshot size exceeds ${MAX_TOTAL_FINGERPRINT_BYTES} bytes at "${childRel}"`,
+          );
+        }
+        const read = readSmallRegularBytesUnderRoot(worktreePath, childRel, maxForThisFile, {
+          allowEmpty: true,
+        });
+        budget.remainingBytes -= read.size;
+        entries.push({ path: childRel, kind: "file", digest: read.contentSha256 });
+      } else {
+        throw new UnsafeFileError(
+          "INVALID_FILE_TYPE",
+          `Unsupported non-regular file in input closure: "${childRel}"`,
+        );
+      }
+    }
+  }
+
+  walk(relDir, 0);
+  return sha256Text(JSON.stringify(entries));
+}
+
+function fingerprintManifestInputClosure(
+  worktreePath: string,
+  inputPaths: readonly string[],
+  budget: { remainingBytes: number },
+): InputClosureEntry[] {
+  const results: InputClosureEntry[] = [];
+  for (const relPath of inputPaths) {
+    const absPath = assertNoSymlinkSegments(worktreePath, relPath);
+    let stat;
+    try {
+      stat = lstatSync(absPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+        results.push({ path: relPath, kind: "absent", digest: "ABSENT" });
+        continue;
+      }
+      throw error;
+    }
+    if (stat.isDirectory()) {
+      results.push({
+        path: relPath,
+        kind: "dir",
+        digest: fingerprintDirectoryClosure(worktreePath, relPath, budget),
+      });
+    } else if (stat.isFile()) {
+      const maxForThisFile = Math.min(MAX_SINGLE_FINGERPRINT_FILE_BYTES, budget.remainingBytes);
+      if (maxForThisFile <= 0) {
+        throw new UnsafeFileError(
+          "FILE_TOO_LARGE",
+          `Cumulative snapshot size exceeds ${MAX_TOTAL_FINGERPRINT_BYTES} bytes at "${relPath}"`,
+        );
+      }
+      // Only SHA-256 digest is stored — raw file contents (e.g. .env) never leave the hash function.
+      const read = readSmallRegularBytesUnderRoot(worktreePath, relPath, maxForThisFile, {
+        allowEmpty: true,
+      });
+      budget.remainingBytes -= read.size;
+      results.push({ path: relPath, kind: "file", digest: read.contentSha256 });
+    } else {
+      throw new UnsafeFileError(
+        "INVALID_FILE_TYPE",
+        `Unsupported non-regular file in verify_input_paths: "${relPath}"`,
+      );
+    }
+  }
+  return results;
+}
+
+function probeRuntimeVersions(probes: readonly string[]): Record<string, string> {
+  const digests: Record<string, string> = {};
+  for (const bin of probes) {
+    const args = RUNTIME_PROBE_ARGS[bin] ?? ["--version"];
+    try {
+      const res = spawnSync(bin, args, {
+        encoding: "utf8",
+        timeout: RUNTIME_PROBE_TIMEOUT_MS,
+        maxBuffer: 64 * 1024,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      if (res.error || res.status !== 0) {
+        digests[bin] = "ABSENT";
+        continue;
+      }
+      const combined = `${res.stdout ?? ""}\n${res.stderr ?? ""}`
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find((line) => line.length > 0);
+      digests[bin] = combined ? combined.slice(0, 128) : "UNKNOWN";
+    } catch {
+      digests[bin] = "ABSENT";
+    }
+  }
+  return digests;
+}
+
 function computeWorktreeContentSnapshotInternal(
   worktreePath: string,
   gitRef: string,
@@ -297,6 +491,28 @@ function computeWorktreeContentSnapshotInternal(
     worktreePath,
     "node_modules/.package-lock.json",
   );
+  const ecosystemLockDigests = readEcosystemLockDigests(worktreePath);
+
+  let inputClosureEntries: InputClosureEntry[] = [];
+  let runtimeDigests: Record<string, string> = {};
+  if (depth === 0) {
+    let manifest = null;
+    try {
+      manifest = readExistingManifest(worktreePath)?.manifest ?? null;
+    } catch {
+      // Leave manifest closure empty if manifest is malformed; caller validation handles manifest errors.
+    }
+    if (manifest?.verifyInputPaths && manifest.verifyInputPaths.length > 0) {
+      inputClosureEntries = fingerprintManifestInputClosure(
+        worktreePath,
+        manifest.verifyInputPaths,
+        budget,
+      );
+    }
+    if (manifest?.verifyRuntimeProbes && manifest.verifyRuntimeProbes.length > 0) {
+      runtimeDigests = probeRuntimeVersions(manifest.verifyRuntimeProbes);
+    }
+  }
 
   const contentTreeDigest = sha256Text(
     JSON.stringify({
@@ -308,8 +524,11 @@ function computeWorktreeContentSnapshotInternal(
       packageJsonDigest,
       nodeModulesLockDigest,
       dirtyEntries,
-      // Omit when empty so non-submodule repositories keep byte-identical historical digests.
+      // Omit optional closure fields when empty so legacy repositories keep byte-identical digests.
       ...(submoduleEntries.length > 0 ? { submoduleEntries } : {}),
+      ...(Object.keys(ecosystemLockDigests).length > 0 ? { ecosystemLockDigests } : {}),
+      ...(inputClosureEntries.length > 0 ? { inputClosureEntries } : {}),
+      ...(Object.keys(runtimeDigests).length > 0 ? { runtimeDigests } : {}),
     }),
   );
 
@@ -319,6 +538,9 @@ function computeWorktreeContentSnapshotInternal(
     dirtyPaths,
     dirtyEntries,
     submoduleEntries,
+    inputClosureEntries,
+    ecosystemLockDigests,
+    runtimeDigests,
     stagedDiffSha256,
     worktreeDiffSha256,
     manifestDigest,
@@ -347,6 +569,8 @@ export function computeCommandVersionDigest(args: {
   readonly manifestDigest: string;
   readonly packageJsonDigest: string;
   readonly nodeModulesLockDigest?: string;
+  readonly ecosystemLockDigests?: Readonly<Record<string, string>>;
+  readonly runtimeDigests?: Readonly<Record<string, string>>;
   readonly allowDirtyProtectedPaths: readonly string[];
 }): string {
   const normalizedAllowed = [
@@ -359,6 +583,12 @@ export function computeCommandVersionDigest(args: {
       manifestDigest: args.manifestDigest,
       packageJsonDigest: args.packageJsonDigest,
       nodeModulesLockDigest: args.nodeModulesLockDigest ?? "ABSENT",
+      ...(args.ecosystemLockDigests && Object.keys(args.ecosystemLockDigests).length > 0
+        ? { ecosystemLockDigests: args.ecosystemLockDigests }
+        : {}),
+      ...(args.runtimeDigests && Object.keys(args.runtimeDigests).length > 0
+        ? { runtimeDigests: args.runtimeDigests }
+        : {}),
       allowDirtyProtectedPaths: normalizedAllowed,
     }),
   );
@@ -381,6 +611,8 @@ export interface ExecuteAcceptanceVerificationInput {
   readonly acceptanceCommand: string;
   readonly allowDirtyProtectedPaths?: readonly string[];
   readonly seed?: string;
+  /** Execute command inside a temporary detached `git worktree add` checkout of HEAD ([VERIFY-02]). */
+  readonly isolatedWorktree?: boolean;
   readonly timeoutMs?: number;
 }
 
@@ -417,25 +649,91 @@ export function executeAcceptanceVerification(
     );
   }
 
+  if (input.isolatedWorktree === true) {
+    if (preSnapshot.gitHeadSha === "UNBORN") {
+      throw new VerificationGateError(
+        "ISOLATED_WORKTREE_REQUIRES_CLEAN_TREE",
+        "Isolated worktree verification requires at least one committed HEAD revision",
+      );
+    }
+    if (preSnapshot.dirtyPaths.length > 0) {
+      throw new VerificationGateError(
+        "ISOLATED_WORKTREE_REQUIRES_CLEAN_TREE",
+        `Isolated worktree verification requires a clean working tree (found ${preSnapshot.dirtyPaths.length} dirty path(s): ${preSnapshot.dirtyPaths.slice(0, 5).join(", ")}). Commit or stash changes first.`,
+        { dirtyPaths: preSnapshot.dirtyPaths },
+      );
+    }
+  }
+
   const shell = process.platform === "win32" ? "cmd.exe" : "/bin/sh";
   const shellArgs =
     process.platform === "win32" ? ["/d", "/s", "/c", acceptanceCommand] : ["-c", acceptanceCommand];
 
-  const startMs = Date.now();
   const verifyEnv = buildSanitizedGitEnv();
   if (seed !== null) {
     verifyEnv.AGENTCARRY_VERIFY_SEED = seed;
   }
-  const child = spawnSync(shell, shellArgs, {
-    cwd: input.worktreePath,
-    env: verifyEnv,
-    encoding: "utf8",
-    timeout: input.timeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS,
-    killSignal: "SIGKILL",
-    maxBuffer: MAX_VERIFY_OUTPUT_BYTES,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-  const durationMs = Math.max(0, Date.now() - startMs);
+
+  let execCwd = input.worktreePath;
+  let isolatedDir: string | null = null;
+  let isolatedPreDigest: string | null = null;
+  let isolatedMutated = false;
+  let child: ReturnType<typeof spawnSync>;
+  let durationMs = 0;
+
+  try {
+    if (input.isolatedWorktree === true) {
+      isolatedDir = mkdtempSync(join(tmpdir(), "ac-iso-wt-"));
+      runGitBuffer(input.worktreePath, [
+        "worktree",
+        "add",
+        "--detach",
+        "--quiet",
+        isolatedDir,
+        preSnapshot.gitHeadSha,
+      ]);
+      execCwd = isolatedDir;
+      isolatedPreDigest = computeWorktreeContentSnapshot(
+        isolatedDir,
+        `detached:${preSnapshot.gitHeadSha}`,
+      ).contentTreeDigest;
+    }
+
+    const startMs = Date.now();
+    child = spawnSync(shell, shellArgs, {
+      cwd: execCwd,
+      env: verifyEnv,
+      encoding: "utf8",
+      timeout: input.timeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+      maxBuffer: MAX_VERIFY_OUTPUT_BYTES,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    durationMs = Math.max(0, Date.now() - startMs);
+
+    if (isolatedDir !== null && isolatedPreDigest !== null) {
+      const isoPost = computeWorktreeContentSnapshot(
+        isolatedDir,
+        `detached:${preSnapshot.gitHeadSha}`,
+      );
+      isolatedMutated =
+        isoPost.contentTreeDigest !== isolatedPreDigest ||
+        isoPost.gitHeadSha !== preSnapshot.gitHeadSha;
+    }
+  } finally {
+    if (isolatedDir !== null) {
+      try {
+        runGitBuffer(input.worktreePath, ["worktree", "remove", "--force", isolatedDir]);
+      } catch {
+        rmSync(isolatedDir, { recursive: true, force: true });
+        try {
+          runGitBuffer(input.worktreePath, ["worktree", "prune"]);
+        } catch {
+          // Best-effort prune after forced cleanup.
+        }
+      }
+    }
+  }
 
   const stdout = typeof child.stdout === "string" ? child.stdout : "";
   const stderr = typeof child.stderr === "string" ? child.stderr : "";
@@ -448,6 +746,7 @@ export function executeAcceptanceVerification(
     normalizedAllowed,
   );
   const mutatedDuringVerify =
+    isolatedMutated ||
     preSnapshot.contentTreeDigest !== postSnapshot.contentTreeDigest ||
     preSnapshot.gitHeadSha !== postSnapshot.gitHeadSha;
 
@@ -456,6 +755,8 @@ export function executeAcceptanceVerification(
     manifestDigest: preSnapshot.manifestDigest,
     packageJsonDigest: preSnapshot.packageJsonDigest,
     nodeModulesLockDigest: preSnapshot.nodeModulesLockDigest,
+    ecosystemLockDigests: preSnapshot.ecosystemLockDigests,
+    runtimeDigests: preSnapshot.runtimeDigests,
     allowDirtyProtectedPaths: normalizedAllowed,
   });
 
@@ -490,6 +791,7 @@ export function executeAcceptanceVerification(
     outputSnippet: buildOutputSnippet(stdout, stderr),
     verifiedAt,
     seed,
+    ...(input.isolatedWorktree === true ? { isolatedWorktree: true } : {}),
   };
 
   return { evidence, stdout, stderr };
