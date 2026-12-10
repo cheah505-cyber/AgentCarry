@@ -231,7 +231,7 @@ describe("v1.1 [ECO-01]: path-scoped L2 rules & commit provenance trailers", () 
 
         // Upgrade to v6 and promote using the original v5 contentHash
         const v6Up = runMigrations(v5Db);
-        assert.deepEqual(v6Up.appliedVersions, [6]);
+        assert.deepEqual(v6Up.appliedVersions, [6, 7]);
         assert.equal(v6Up.currentVersion, SCHEMA_VERSION);
         const promotedV5 = v5Store.promoteMemoryEntry({
           projectId: "proj_v5",
@@ -243,7 +243,7 @@ describe("v1.1 [ECO-01]: path-scoped L2 rules & commit provenance trailers", () 
         });
         assert.equal(promotedV5.record.tier, "L1_HOT");
         assert.equal(promotedV5.record.state, "active");
-        assert.equal(promotedV5.record.schemaVersion, 6);
+        assert.equal(promotedV5.record.schemaVersion, SCHEMA_VERSION);
       } finally {
         v5Db.close();
       }

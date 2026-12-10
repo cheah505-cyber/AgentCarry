@@ -147,9 +147,9 @@ describe("AC-007: L1 memory_entries, structured evidence anchors, zero-sum repla
         assert.equal(beforeEvents.length, 1);
 
         const res4 = runMigrations(db);
-        assert.deepEqual(res4.appliedVersions, [4, 5, 6]);
+        assert.deepEqual(res4.appliedVersions, [4, 5, 6, 7]);
         assert.equal(res4.currentVersion, SCHEMA_VERSION);
-        assert.equal(SCHEMA_VERSION, 6);
+        assert.equal(SCHEMA_VERSION, 7);
 
         const afterEvents = store.listAuditEvents("proj_upgrade");
         assert.equal(afterEvents.length, 1);

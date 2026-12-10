@@ -124,6 +124,10 @@ export function mapTaskRow(row: Record<string, unknown>): TaskRecord {
     claimedByActorId: row.claimed_by_actor_id === null ? null : String(row.claimed_by_actor_id),
     claimedAt: row.claimed_at === null ? null : String(row.claimed_at),
     acceptanceCommand: row.acceptance_command === null ? null : String(row.acceptance_command),
+    maxVerifyAttempts:
+      row.max_verify_attempts === null || row.max_verify_attempts === undefined
+        ? null
+        : Number(row.max_verify_attempts),
     verificationEvidenceJson:
       row.verification_evidence_json === null ? null : String(row.verification_evidence_json),
     resumeTrigger: row.resume_trigger === null ? null : String(row.resume_trigger),
@@ -377,6 +381,8 @@ export function computeTaskContentHash(args: {
   readonly priority: TaskPriority;
   readonly claimedByActorId: string | null;
   readonly acceptanceCommand: string | null;
+  /** Omitted (undefined) when null so v6 task content_hash values remain 100% compatible after v7 upgrade. */
+  readonly maxVerifyAttempts?: number;
   readonly verificationEvidenceJson: string | null;
   readonly resumeTrigger: string | null;
   readonly discoveredFromTaskId: string | null;

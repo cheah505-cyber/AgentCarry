@@ -18,7 +18,7 @@ export interface MigrationRunResult {
   readonly currentVersion: number;
 }
 
-export const SCHEMA_VERSION = 6;
+export const SCHEMA_VERSION = 7;
 
 function runV2Upgrade(db: DbAdapter): void {
   const scopeCols = db.all<{ name: string }>("PRAGMA table_info(scopes)");
@@ -382,6 +382,16 @@ function runV6Upgrade(db: DbAdapter): void {
   `);
 }
 
+function runV7Upgrade(db: DbAdapter): void {
+  const cols = db.all<{ name: string }>("PRAGMA table_info(tasks)");
+  const colNames = new Set(cols.map((c) => String(c.name)));
+  if (!colNames.has("max_verify_attempts")) {
+    db.exec(
+      "ALTER TABLE tasks ADD COLUMN max_verify_attempts INTEGER NULL CHECK (max_verify_attempts IS NULL OR max_verify_attempts >= 1);",
+    );
+  }
+}
+
 export const CORE_MIGRATIONS: readonly Migration[] = [
   {
     version: 1,
@@ -538,6 +548,11 @@ export const CORE_MIGRATIONS: readonly Migration[] = [
     version: 6,
     name: "v11_memory_path_globs",
     up: runV6Upgrade,
+  },
+  {
+    version: 7,
+    name: "v121_task_verify_attempts_policy",
+    up: runV7Upgrade,
   },
 ];
 

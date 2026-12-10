@@ -266,13 +266,17 @@ export {
 export {
   MAX_ACCEPTANCE_COMMAND_LENGTH,
   MAX_FUTURE_CLOCK_SKEW_MS,
+  MAX_VERIFY_ATTEMPTS_LIMIT,
+  MAX_VERIFY_SEED_LENGTH,
   VerificationGateError,
   findUnexpectedDirtyProtectedPaths,
   isProtectedTestOrConfigPath,
   normalizePosixRelPath,
   validateAcceptanceCommand,
   validateEntityId,
+  validateMaxVerifyAttempts,
   validateVerificationTimestamp,
+  validateVerifySeed,
   type VerificationEvidence,
   type VerificationGateErrorCode,
 } from "./verify/policy.js";

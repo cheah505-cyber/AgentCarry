@@ -76,6 +76,7 @@ export interface TaskRecord {
   readonly claimedByActorId: string | null;
   readonly claimedAt: string | null;
   readonly acceptanceCommand: string | null;
+  readonly maxVerifyAttempts: number | null;
   readonly verificationEvidenceJson: string | null;
   readonly resumeTrigger: string | null;
   readonly discoveredFromTaskId: string | null;
@@ -200,6 +201,7 @@ export interface CreateTaskInput {
   readonly title: string;
   readonly priority?: TaskPriority;
   readonly acceptanceCommand?: string;
+  readonly maxVerifyAttempts?: number;
   readonly discoveredFromTaskId?: string;
   readonly adrRef?: string;
   readonly actor: ActorContext;

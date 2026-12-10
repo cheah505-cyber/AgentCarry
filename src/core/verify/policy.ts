@@ -1,4 +1,6 @@
 export const MAX_ACCEPTANCE_COMMAND_LENGTH = 512;
+export const MAX_VERIFY_SEED_LENGTH = 128;
+export const MAX_VERIFY_ATTEMPTS_LIMIT = 1000;
 export const MAX_FUTURE_CLOCK_SKEW_MS = 5 * 60 * 1000;
 
 const SAFE_ENTITY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
@@ -34,12 +36,15 @@ export type VerificationGateErrorCode =
   | "HUMAN_APPROVAL_REQUIRES_TTY"
   | "VERIFICATION_REQUIRED"
   | "VERIFICATION_FAILED"
+  | "VERIFICATION_ATTEMPTS_EXCEEDED"
   | "VERIFICATION_MUTATED_CONTENT"
   | "GIT_INDEX_FLAGGED_PATHS"
   | "PROTECTED_PATH_DIRTY"
   | "VERIFICATION_EVIDENCE_STALE"
   | "INVALID_VERIFICATION_TIMESTAMP"
   | "INVALID_VERIFICATION_EVIDENCE"
+  | "INVALID_VERIFY_SEED"
+  | "INVALID_MAX_VERIFY_ATTEMPTS"
   | "INVALID_ADR_REF";
 
 export class VerificationGateError extends Error {
@@ -81,6 +86,48 @@ export interface VerificationEvidence {
   readonly stderrSha256: string;
   readonly outputSnippet: string;
   readonly verifiedAt: string;
+  /** 1-based attempt counter bound to (contentTreeDigest, commandVersionDigest) via append-only audit_events. */
+  readonly attempts?: number;
+  /** Optional reproducible test seed injected as AGENTCARRY_VERIFY_SEED. */
+  readonly seed?: string | null;
+}
+
+export function validateVerifySeed(rawSeed: string): string {
+  if (typeof rawSeed !== "string") {
+    throw new VerificationGateError("INVALID_VERIFY_SEED", "Verify seed must be a string");
+  }
+  const seed = rawSeed.trim();
+  if (seed.length === 0) {
+    throw new VerificationGateError("INVALID_VERIFY_SEED", "Verify seed must not be empty");
+  }
+  if (seed.length > MAX_VERIFY_SEED_LENGTH) {
+    throw new VerificationGateError(
+      "INVALID_VERIFY_SEED",
+      `Verify seed exceeds ${MAX_VERIFY_SEED_LENGTH} characters`,
+    );
+  }
+  if (/[\r\n\0]/.test(seed)) {
+    throw new VerificationGateError(
+      "INVALID_VERIFY_SEED",
+      "Verify seed must be a single line without NUL or newline characters",
+    );
+  }
+  return seed;
+}
+
+export function validateMaxVerifyAttempts(rawMaxAttempts: number): number {
+  if (
+    typeof rawMaxAttempts !== "number" ||
+    !Number.isSafeInteger(rawMaxAttempts) ||
+    rawMaxAttempts < 1 ||
+    rawMaxAttempts > MAX_VERIFY_ATTEMPTS_LIMIT
+  ) {
+    throw new VerificationGateError(
+      "INVALID_MAX_VERIFY_ATTEMPTS",
+      `maxVerifyAttempts must be an integer between 1 and ${MAX_VERIFY_ATTEMPTS_LIMIT}`,
+    );
+  }
+  return rawMaxAttempts;
 }
 
 /**

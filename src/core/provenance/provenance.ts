@@ -300,6 +300,44 @@ export function generateProvenanceTrailer(
       return buildResult(false, "unverified", `Verification evidence is stale (${staleReasons.join("; ")})`);
     }
 
+    if (task.maxVerifyAttempts !== null) {
+      const attemptRows = db.all<{ payload_json: string }>(
+        `SELECT payload_json FROM audit_events
+         WHERE project_id = ?
+           AND entity_type = 'task'
+           AND entity_id = ?
+           AND event_type IN ('task.verified_passed', 'task.verified_failed')`,
+        [bound.projectId, task.taskId],
+      );
+      let auditAttempts = 0;
+      for (const row of attemptRows) {
+        try {
+          const payload = JSON.parse(row.payload_json) as {
+            contentTreeDigest?: unknown;
+            commandVersionDigest?: unknown;
+          };
+          if (
+            payload.contentTreeDigest === ev.contentTreeDigest &&
+            payload.commandVersionDigest === ev.commandVersionDigest
+          ) {
+            auditAttempts += 1;
+          }
+        } catch {
+          // Ignore malformed legacy payload JSON.
+        }
+      }
+      const evidenceAttempts =
+        typeof ev.attempts === "number" && Number.isSafeInteger(ev.attempts) ? ev.attempts : 0;
+      const effectiveAttempts = Math.max(evidenceAttempts, auditAttempts);
+      if (effectiveAttempts < 1 || effectiveAttempts > task.maxVerifyAttempts) {
+        return buildResult(
+          false,
+          "unverified",
+          `Verification attempts (${effectiveAttempts}) exceeded maxVerifyAttempts (${task.maxVerifyAttempts}) on this content snapshot`,
+        );
+      }
+    }
+
     return buildResult(true, digest16);
   } finally {
     db.close();

@@ -1,6 +1,7 @@
 import { lstatSync } from "node:fs";
 import { isAbsolute } from "node:path";
 
+import { SecurityGateError, scanFieldsForSecrets } from "../../security/index.js";
 import { runMigrations } from "../db/migrations.js";
 import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
 import {
@@ -19,6 +20,7 @@ import {
   VerificationGateError,
   findUnexpectedDirtyProtectedPaths,
   normalizePosixRelPath,
+  validateVerifySeed,
   type VerificationEvidence,
 } from "./policy.js";
 import {
@@ -159,6 +161,7 @@ export interface AddScopedTaskOptions extends ScopedCommandBaseOptions {
   readonly title: string;
   readonly priority?: TaskPriority;
   readonly acceptanceCommand?: string;
+  readonly maxVerifyAttempts?: number;
   readonly discoveredFromTaskId?: string;
   readonly adrRef?: string;
 }
@@ -182,6 +185,9 @@ export function addScopedTask(
       ...(options.priority !== undefined ? { priority: options.priority } : {}),
       ...(options.acceptanceCommand !== undefined
         ? { acceptanceCommand: options.acceptanceCommand }
+        : {}),
+      ...(options.maxVerifyAttempts !== undefined
+        ? { maxVerifyAttempts: options.maxVerifyAttempts }
         : {}),
       ...(options.discoveredFromTaskId !== undefined
         ? { discoveredFromTaskId: options.discoveredFromTaskId }
@@ -339,6 +345,7 @@ export interface VerifyScopedTaskOptions extends ScopedCommandBaseOptions {
   readonly taskId: string;
   readonly expectedRevision?: number;
   readonly allowDirtyProtectedPaths?: readonly string[];
+  readonly seed?: string;
   readonly timeoutMs?: number;
 }
 
@@ -390,6 +397,19 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
       );
     }
 
+    const validatedSeed =
+      options.seed !== undefined ? validateVerifySeed(options.seed) : undefined;
+    if (validatedSeed !== undefined) {
+      const seedSecrets = scanFieldsForSecrets({ seed: validatedSeed });
+      if (seedSecrets.length > 0) {
+        throw new SecurityGateError(
+          "SECRET_DETECTED",
+          `Verification blocked before execution: high-confidence secret pattern detected (${seedSecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never passed to verify commands or stored.`,
+          { findings: seedSecrets },
+        );
+      }
+    }
+
     const execRes = executeAcceptanceVerification({
       projectId: bound.projectId,
       scopeId: bound.scopeId,
@@ -400,6 +420,7 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
       ...(options.allowDirtyProtectedPaths !== undefined
         ? { allowDirtyProtectedPaths: options.allowDirtyProtectedPaths }
         : {}),
+      ...(validatedSeed !== undefined ? { seed: validatedSeed } : {}),
       ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
     });
 
@@ -413,28 +434,48 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
       ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
     });
 
-    if (execRes.evidence.unexpectedDirtyProtectedPaths.length > 0) {
+    const recordedEvidence: VerificationEvidence = recorded.record.verificationEvidenceJson
+      ? (JSON.parse(recorded.record.verificationEvidenceJson) as VerificationEvidence)
+      : execRes.evidence;
+
+    if (recordedEvidence.unexpectedDirtyProtectedPaths.length > 0) {
       throw new VerificationGateError(
         "PROTECTED_PATH_DIRTY",
-        `Verification command dirtied protected test/config path(s): ${execRes.evidence.unexpectedDirtyProtectedPaths.join(", ")}`,
+        `Verification command dirtied protected test/config path(s): ${recordedEvidence.unexpectedDirtyProtectedPaths.join(", ")}`,
         {
-          unexpectedDirtyProtectedPaths: execRes.evidence.unexpectedDirtyProtectedPaths,
-          evidence: execRes.evidence,
+          unexpectedDirtyProtectedPaths: recordedEvidence.unexpectedDirtyProtectedPaths,
+          evidence: recordedEvidence,
         },
       );
     }
-    if (execRes.evidence.mutatedDuringVerify) {
+    if (recordedEvidence.mutatedDuringVerify) {
       throw new VerificationGateError(
         "VERIFICATION_MUTATED_CONTENT",
         `Repository content mutated during verification for task ${existing.taskId}; re-run verify on a stable tree`,
-        { evidence: execRes.evidence },
+        { evidence: recordedEvidence },
+      );
+    }
+    if (
+      existing.maxVerifyAttempts !== null &&
+      typeof recordedEvidence.attempts === "number" &&
+      recordedEvidence.attempts > existing.maxVerifyAttempts
+    ) {
+      throw new VerificationGateError(
+        "VERIFICATION_ATTEMPTS_EXCEEDED",
+        `Verification for task ${existing.taskId} exceeded maxVerifyAttempts (${recordedEvidence.attempts}/${existing.maxVerifyAttempts}) on snapshot ${recordedEvidence.contentTreeDigest.slice(0, 16)}. Fix the code so the content tree changes before re-verifying.`,
+        {
+          attempts: recordedEvidence.attempts,
+          maxVerifyAttempts: existing.maxVerifyAttempts,
+          contentTreeDigest: recordedEvidence.contentTreeDigest,
+          evidence: recordedEvidence,
+        },
       );
     }
 
     return {
       ...recorded,
       scope: bound,
-      evidence: execRes.evidence,
+      evidence: recordedEvidence,
       stdout: execRes.stdout,
       stderr: execRes.stderr,
     };

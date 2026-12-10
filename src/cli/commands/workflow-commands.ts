@@ -41,13 +41,13 @@ Save Options:
 `;
 
 const TASK_HELP_TEXT = `Usage:
-  ac task add <title> [--id <id>] [--priority P0|P1|P2|P3] [--acceptance <cmd> --human-approved-policy] [--discovered-from <taskId>] [--adr-ref <path>] [common]
+  ac task add <title> [--id <id>] [--priority P0|P1|P2|P3] [--acceptance <cmd> [--max-attempts <n> | --strict-first-pass] --human-approved-policy] [--discovered-from <taskId>] [--adr-ref <path>] [common]
   ac task list [common]
   ac task show <taskId> [common]
   ac task claim <taskId> [--expected-revision <n>] [common]
   ac task suspend <taskId> [--resume-trigger <text>] [--expected-revision <n>] [common]
   ac task resume <taskId> [--expected-revision <n>] [common]
-  ac task verify <taskId> [--allow-dirty-path <path> --human-approved-policy] [--timeout-ms <n>] [--expected-revision <n>] [common]
+  ac task verify <taskId> [--seed <seed>] [--allow-dirty-path <path> --human-approved-policy] [--timeout-ms <n>] [--expected-revision <n>] [common]
   ac task done <taskId> [--expected-revision <n>] [common]
 
 Common Options:
@@ -225,6 +225,7 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
       options: {
         "allow-dirty-path": { type: "string", multiple: true },
         "human-approved-policy": { type: "boolean", default: false },
+        seed: { type: "string" },
         "timeout-ms": { type: "string" },
         "expected-revision": { type: "string" },
         "actor-id": { type: "string" },
@@ -248,6 +249,15 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
   const taskId = parsed.positionals[0];
   if (!taskId || parsed.positionals.length !== 1) {
     io.stderr(`"ac verify" requires exactly one <taskId>\n`);
+    return 2;
+  }
+  if (
+    rejectEmptyStringFlags(
+      parsed.values,
+      ["cwd", "home", "seed", "actor-id", "idempotency-key"],
+      io,
+    )
+  ) {
     return 2;
   }
 
@@ -296,6 +306,7 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
       taskId,
       ...(expectedRevision !== undefined ? { expectedRevision } : {}),
       ...(allowDirtyPaths.length > 0 ? { allowDirtyProtectedPaths: allowDirtyPaths } : {}),
+      ...(typeof parsed.values.seed === "string" ? { seed: parsed.values.seed } : {}),
       ...(timeoutMs !== undefined ? { timeoutMs } : {}),
       actor,
       ...(typeof parsed.values["idempotency-key"] === "string"
@@ -313,6 +324,12 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
           `  Command: ${ev.acceptanceCommand}`,
           `  HEAD:    ${ev.gitHeadSha} (${ev.gitRef})`,
           `  Tree:    ${ev.contentTreeDigest.slice(0, 16)}`,
+          ...(ev.attempts !== undefined
+            ? [
+                `  Attempts:${` ${ev.attempts}${result.record.maxVerifyAttempts !== null ? `/${result.record.maxVerifyAttempts}` : ""}`}`,
+              ]
+            : []),
+          ...(ev.seed ? [`  Seed:    ${ev.seed}`] : []),
           `  Rev:     ${result.record.revision}`,
           "Note: Verification binds content tree and command version; governance guardrails are not an OS sandbox.",
           "",
@@ -347,6 +364,8 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
           id: { type: "string" },
           priority: { type: "string" },
           acceptance: { type: "string" },
+          "max-attempts": { type: "string" },
+          "strict-first-pass": { type: "boolean", default: false },
           "human-approved-policy": { type: "boolean", default: false },
           "discovered-from": { type: "string" },
           "adr-ref": { type: "string" },
@@ -380,6 +399,22 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
       priority = parsed.values.priority as TaskPriority;
     }
 
+    let maxVerifyAttempts: number | undefined;
+    if (typeof parsed.values["max-attempts"] === "string") {
+      const val = parsePositiveIntFlag(parsed.values["max-attempts"], "max-attempts", io);
+      if (val === null) return 2;
+      maxVerifyAttempts = val;
+    }
+    if (parsed.values["strict-first-pass"] === true) {
+      if (maxVerifyAttempts !== undefined && maxVerifyAttempts !== 1) {
+        io.stderr(
+          `Conflicting flags for "ac task add": --strict-first-pass cannot be combined with --max-attempts ${maxVerifyAttempts}\n`,
+        );
+        return 2;
+      }
+      maxVerifyAttempts = 1;
+    }
+
     const actor = buildCliActor({
       io,
       humanApprovedPolicy: parsed.values["human-approved-policy"] === true,
@@ -388,6 +423,7 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
         summary: `Approve trusted acceptance command for task "${title}"`,
         details: [
           `acceptance_command=${typeof parsed.values.acceptance === "string" ? parsed.values.acceptance : "(none)"}`,
+          ...(maxVerifyAttempts !== undefined ? [`max_verify_attempts=${maxVerifyAttempts}`] : []),
           ...(typeof parsed.values.id === "string" ? [`task_id=${parsed.values.id}`] : []),
         ],
       },
@@ -410,6 +446,7 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
         ...(typeof parsed.values.acceptance === "string"
           ? { acceptanceCommand: parsed.values.acceptance }
           : {}),
+        ...(maxVerifyAttempts !== undefined ? { maxVerifyAttempts } : {}),
         ...(typeof parsed.values["discovered-from"] === "string"
           ? { discoveredFromTaskId: parsed.values["discovered-from"] }
           : {}),
@@ -517,6 +554,7 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
             `  Title:      ${t.title}`,
             `  Claimed By: ${t.claimedByActorId ?? "none"}`,
             `  Acceptance: ${t.acceptanceCommand ?? "none"}`,
+            ...(t.maxVerifyAttempts !== null ? [`  Max Attempts: ${t.maxVerifyAttempts}`] : []),
             ...(t.adrRef ? [`  ADR Ref:    ${t.adrRef}`] : []),
             ...(t.discoveredFromTaskId ? [`  From Task:  ${t.discoveredFromTaskId}`] : []),
             ...(t.resumeTrigger ? [`  Resume:     ${t.resumeTrigger}`] : []),

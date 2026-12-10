@@ -14,6 +14,7 @@ import {
   findUnexpectedDirtyProtectedPaths,
   normalizePosixRelPath,
   validateAcceptanceCommand,
+  validateVerifySeed,
   type VerificationEvidence,
 } from "./policy.js";
 
@@ -286,6 +287,7 @@ export interface ExecuteAcceptanceVerificationInput {
   readonly gitRef: string;
   readonly acceptanceCommand: string;
   readonly allowDirtyProtectedPaths?: readonly string[];
+  readonly seed?: string;
   readonly timeoutMs?: number;
 }
 
@@ -304,6 +306,7 @@ export function executeAcceptanceVerification(
   input: ExecuteAcceptanceVerificationInput,
 ): ExecuteAcceptanceVerificationResult {
   const acceptanceCommand = validateAcceptanceCommand(input.acceptanceCommand);
+  const seed = input.seed !== undefined ? validateVerifySeed(input.seed) : null;
   const normalizedAllowed = [
     ...new Set((input.allowDirtyProtectedPaths ?? []).map(normalizePosixRelPath).filter(Boolean)),
   ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
@@ -326,9 +329,13 @@ export function executeAcceptanceVerification(
     process.platform === "win32" ? ["/d", "/s", "/c", acceptanceCommand] : ["-c", acceptanceCommand];
 
   const startMs = Date.now();
+  const verifyEnv = buildSanitizedGitEnv();
+  if (seed !== null) {
+    verifyEnv.AGENTCARRY_VERIFY_SEED = seed;
+  }
   const child = spawnSync(shell, shellArgs, {
     cwd: input.worktreePath,
-    env: buildSanitizedGitEnv(),
+    env: verifyEnv,
     encoding: "utf8",
     timeout: input.timeoutMs ?? DEFAULT_VERIFY_TIMEOUT_MS,
     killSignal: "SIGKILL",
@@ -389,6 +396,7 @@ export function executeAcceptanceVerification(
     stderrSha256: sha256Text(stderr),
     outputSnippet: buildOutputSnippet(stdout, stderr),
     verifiedAt,
+    seed,
   };
 
   return { evidence, stdout, stderr };

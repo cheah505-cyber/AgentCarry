@@ -5,7 +5,9 @@ import {
   VerificationGateError,
   validateAcceptanceCommand,
   validateEntityId,
+  validateMaxVerifyAttempts,
   validateVerificationTimestamp,
+  validateVerifySeed,
   type VerificationEvidence,
 } from "../verify/policy.js";
 import type { StoreCore } from "./audit-repo.js";
@@ -38,6 +40,45 @@ export class TaskRepository {
     this.#core = core;
   }
 
+  /**
+   * Counts prior verification runs for the exact (contentTreeDigest, commandVersionDigest)
+   * snapshot from the append-only `audit_events` log so suspend/resume/re-claim cannot
+   * reset attempt counts on an unchanged tree.
+   */
+  #countSnapshotVerificationAttempts(
+    projectId: string,
+    taskId: string,
+    contentTreeDigest: string,
+    commandVersionDigest: string,
+  ): number {
+    const rows = this.#core.db.all<{ payload_json: string }>(
+      `SELECT payload_json FROM audit_events
+       WHERE project_id = ?
+         AND entity_type = 'task'
+         AND entity_id = ?
+         AND event_type IN ('task.verified_passed', 'task.verified_failed')`,
+      [projectId, taskId],
+    );
+    let count = 0;
+    for (const row of rows) {
+      try {
+        const payload = JSON.parse(row.payload_json) as {
+          contentTreeDigest?: unknown;
+          commandVersionDigest?: unknown;
+        };
+        if (
+          payload.contentTreeDigest === contentTreeDigest &&
+          payload.commandVersionDigest === commandVersionDigest
+        ) {
+          count += 1;
+        }
+      } catch {
+        // Ignore malformed legacy payload JSON.
+      }
+    }
+    return count;
+  }
+
   createTask(input: CreateTaskInput): MutationResult<TaskRecord> {
     if (input.taskId !== undefined) {
       validateEntityId(input.taskId, "taskId");
@@ -46,16 +87,25 @@ export class TaskRepository {
     const workspaceId = input.workspaceId ?? "local-default";
     const priority = input.priority ?? "P1";
     const rawAcceptanceCommand = input.acceptanceCommand ?? null;
+    const rawMaxVerifyAttempts = input.maxVerifyAttempts ?? null;
     const discoveredFromTaskId = input.discoveredFromTaskId ?? null;
     const adrRef = input.adrRef?.trim() ? input.adrRef.trim() : null;
-    if (rawAcceptanceCommand !== null && input.actor.actorType !== "human") {
+    if ((rawAcceptanceCommand !== null || rawMaxVerifyAttempts !== null) && input.actor.actorType !== "human") {
       throw new StoreError(
         "UNTRUSTED_ACCEPTANCE_POLICY",
-        `Only human-verified policy may set acceptanceCommand on task creation (actorType=${input.actor.actorType})`,
+        `Only human-verified policy may set acceptanceCommand or maxVerifyAttempts on task creation (actorType=${input.actor.actorType})`,
       );
     }
     const acceptanceCommand =
       rawAcceptanceCommand === null ? null : validateAcceptanceCommand(rawAcceptanceCommand);
+    if (rawMaxVerifyAttempts !== null && acceptanceCommand === null) {
+      throw new VerificationGateError(
+        "MISSING_ACCEPTANCE_COMMAND",
+        "maxVerifyAttempts requires an acceptanceCommand on task creation",
+      );
+    }
+    const maxVerifyAttempts =
+      rawMaxVerifyAttempts === null ? null : validateMaxVerifyAttempts(rawMaxVerifyAttempts);
     const fingerprint = sha256Hex({
       op: "createTask",
       taskId: input.taskId ?? null,
@@ -65,6 +115,7 @@ export class TaskRepository {
       title: input.title,
       priority,
       acceptanceCommand,
+      ...(maxVerifyAttempts !== null ? { maxVerifyAttempts } : {}),
       discoveredFromTaskId,
       adrRef,
       actor: actorFingerprint(input.actor),
@@ -140,6 +191,7 @@ export class TaskRepository {
         priority,
         claimedByActorId: null,
         acceptanceCommand,
+        ...(maxVerifyAttempts !== null ? { maxVerifyAttempts } : {}),
         verificationEvidenceJson: null,
         resumeTrigger: null,
         discoveredFromTaskId,
@@ -150,10 +202,10 @@ export class TaskRepository {
       this.#core.db.run(
         `INSERT INTO tasks (
           task_id, workspace_id, project_id, scope_id, title, status, priority,
-          claimed_by_actor_id, claimed_at, acceptance_command, verification_evidence_json,
-          resume_trigger, discovered_from_task_id, adr_ref, revision, schema_version, content_hash,
-          created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, 'ready', ?, NULL, NULL, ?, NULL, NULL, ?, ?, 1, ?, ?, ?, ?)`,
+          claimed_by_actor_id, claimed_at, acceptance_command, max_verify_attempts,
+          verification_evidence_json, resume_trigger, discovered_from_task_id, adr_ref,
+          revision, schema_version, content_hash, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, 'ready', ?, NULL, NULL, ?, ?, NULL, NULL, ?, ?, 1, ?, ?, ?, ?)`,
         [
           taskId,
           workspaceId,
@@ -162,6 +214,7 @@ export class TaskRepository {
           input.title,
           priority,
           acceptanceCommand,
+          maxVerifyAttempts,
           discoveredFromTaskId,
           adrRef,
           SCHEMA_VERSION,
@@ -185,7 +238,13 @@ export class TaskRepository {
         requestFingerprint: idempotencyKey ? fingerprint : null,
         before: null,
         after: record,
-        payload: { title: record.title, priority: record.priority },
+        payload: {
+          title: record.title,
+          priority: record.priority,
+          ...(record.maxVerifyAttempts !== null
+            ? { maxVerifyAttempts: record.maxVerifyAttempts }
+            : {}),
+        },
         now,
       });
 
@@ -278,6 +337,7 @@ export class TaskRepository {
         priority: before.priority,
         claimedByActorId: input.actor.actorId,
         acceptanceCommand: before.acceptanceCommand,
+        ...(before.maxVerifyAttempts !== null ? { maxVerifyAttempts: before.maxVerifyAttempts } : {}),
         verificationEvidenceJson: before.verificationEvidenceJson,
         resumeTrigger: before.resumeTrigger,
         discoveredFromTaskId: before.discoveredFromTaskId,
@@ -456,6 +516,7 @@ export class TaskRepository {
         priority,
         claimedByActorId,
         acceptanceCommand: before.acceptanceCommand,
+        ...(before.maxVerifyAttempts !== null ? { maxVerifyAttempts: before.maxVerifyAttempts } : {}),
         verificationEvidenceJson,
         resumeTrigger,
         discoveredFromTaskId: before.discoveredFromTaskId,
@@ -535,21 +596,29 @@ export class TaskRepository {
    */
   recordTaskVerification(input: RecordTaskVerificationInput): MutationResult<TaskRecord> {
     const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
-    const evidenceJson = stableJson(input.evidence);
+    const normalizedSeed =
+      input.evidence.seed !== undefined && input.evidence.seed !== null
+        ? validateVerifySeed(input.evidence.seed)
+        : null;
+    const rawEvidenceJson = stableJson(input.evidence);
     const fingerprint = sha256Hex({
       op: "recordTaskVerification",
       projectId: input.projectId,
       scopeId: input.scopeId,
       taskId: input.taskId,
       expectedRevision: input.expectedRevision,
-      evidenceJson,
+      evidenceJson: rawEvidenceJson,
       actor: actorFingerprint(input.actor),
     });
 
-    return this.#core.db.transaction(() => {
+    type RecordVerifyOutcome =
+      | { readonly kind: "result"; readonly value: MutationResult<TaskRecord> }
+      | { readonly kind: "throw"; readonly error: Error };
+
+    const outcome: RecordVerifyOutcome = this.#core.db.transaction(() => {
       const replay = this.#core.findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
       if (replay) {
-        return replay;
+        return { kind: "result", value: replay };
       }
 
       const before = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
@@ -582,6 +651,44 @@ export class TaskRepository {
         );
       }
 
+      const verifySecrets = scanFieldsForSecrets({
+        ...(normalizedSeed !== null ? { seed: normalizedSeed } : {}),
+        actorId: input.actor.actorId,
+        sourceOrigin: input.actor.sourceOrigin,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+      if (verifySecrets.length > 0) {
+        this.#core.appendEvent({
+          workspaceId: before.workspaceId,
+          projectId: before.projectId,
+          scopeId: before.scopeId,
+          entityType: "task",
+          entityId: sanitizeBlockedEntityId(before.taskId, "blocked_task"),
+          entityRevision: before.revision,
+          eventType: "task.write_blocked_secret",
+          actor: sanitizeActorForBlockedAudit(input.actor),
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before: null,
+          after: null,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "SECRET_DETECTED",
+            findings: verifySecrets,
+          },
+          now: new Date().toISOString(),
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "SECRET_DETECTED",
+            `Verification write blocked: high-confidence secret pattern detected (${verifySecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never stored.`,
+            { findings: verifySecrets },
+          ),
+        };
+      }
+
       validateAcceptanceCommand(ev.acceptanceCommand);
       const nowMs = Date.now();
       validateVerificationTimestamp({
@@ -589,6 +696,20 @@ export class TaskRepository {
         nowMs,
         notBeforeIso: before.claimedAt ?? before.createdAt,
       });
+
+      const priorAttempts = this.#countSnapshotVerificationAttempts(
+        before.projectId,
+        before.taskId,
+        ev.contentTreeDigest,
+        ev.commandVersionDigest,
+      );
+      const attempts = priorAttempts + 1;
+      const storedEvidence: VerificationEvidence = {
+        ...ev,
+        attempts,
+        seed: normalizedSeed,
+      };
+      const evidenceJson = stableJson(storedEvidence);
 
       const now = new Date(nowMs).toISOString();
       const nextRevision = before.revision + 1;
@@ -602,6 +723,7 @@ export class TaskRepository {
         priority: before.priority,
         claimedByActorId: before.claimedByActorId,
         acceptanceCommand: before.acceptanceCommand,
+        ...(before.maxVerifyAttempts !== null ? { maxVerifyAttempts: before.maxVerifyAttempts } : {}),
         verificationEvidenceJson: evidenceJson,
         resumeTrigger: before.resumeTrigger,
         discoveredFromTaskId: before.discoveredFromTaskId,
@@ -645,25 +767,35 @@ export class TaskRepository {
         entityType: "task",
         entityId: after.taskId,
         entityRevision: after.revision,
-        eventType: ev.passed ? "task.verified_passed" : "task.verified_failed",
+        eventType: storedEvidence.passed ? "task.verified_passed" : "task.verified_failed",
         actor: input.actor,
         idempotencyKey,
         requestFingerprint: idempotencyKey ? fingerprint : null,
         before,
         after,
         payload: {
-          passed: ev.passed,
-          exitCode: ev.exitCode,
-          gitHeadSha: ev.gitHeadSha,
-          contentTreeDigest: ev.contentTreeDigest,
-          commandVersionDigest: ev.commandVersionDigest,
-          verifiedAt: ev.verifiedAt,
+          passed: storedEvidence.passed,
+          exitCode: storedEvidence.exitCode,
+          gitHeadSha: storedEvidence.gitHeadSha,
+          contentTreeDigest: storedEvidence.contentTreeDigest,
+          commandVersionDigest: storedEvidence.commandVersionDigest,
+          verifiedAt: storedEvidence.verifiedAt,
+          attempts,
+          seed: normalizedSeed,
+          ...(before.maxVerifyAttempts !== null
+            ? { maxVerifyAttempts: before.maxVerifyAttempts }
+            : {}),
         },
         now,
       });
 
-      return { record: after, eventId, replayed: false };
+      return { kind: "result", value: { record: after, eventId, replayed: false } };
     });
+
+    if (outcome.kind === "throw") {
+      throw outcome.error;
+    }
+    return outcome.value;
   }
 
   /**
@@ -768,6 +900,39 @@ export class TaskRepository {
         );
       }
 
+      if (ev.attempts !== undefined && (!Number.isSafeInteger(ev.attempts) || ev.attempts < 1)) {
+        throw new VerificationGateError(
+          "INVALID_VERIFICATION_EVIDENCE",
+          `Stored verification evidence has invalid attempts count for task ${before.taskId}`,
+        );
+      }
+      if (before.maxVerifyAttempts !== null) {
+        const auditAttempts = this.#countSnapshotVerificationAttempts(
+          before.projectId,
+          before.taskId,
+          ev.contentTreeDigest,
+          ev.commandVersionDigest,
+        );
+        const effectiveAttempts = Math.max(ev.attempts ?? 0, auditAttempts);
+        if (effectiveAttempts < 1) {
+          throw new VerificationGateError(
+            "INVALID_VERIFICATION_EVIDENCE",
+            `Task ${before.taskId} enforces maxVerifyAttempts=${before.maxVerifyAttempts} but lacks attempt audit records`,
+          );
+        }
+        if (effectiveAttempts > before.maxVerifyAttempts) {
+          throw new VerificationGateError(
+            "VERIFICATION_ATTEMPTS_EXCEEDED",
+            `Task ${before.taskId} cannot be completed: verification required ${effectiveAttempts} attempts on snapshot ${ev.contentTreeDigest.slice(0, 16)} (max allowed: ${before.maxVerifyAttempts}). Fix the code so the content tree changes and pass within the limit.`,
+            {
+              attempts: effectiveAttempts,
+              maxVerifyAttempts: before.maxVerifyAttempts,
+              contentTreeDigest: ev.contentTreeDigest,
+            },
+          );
+        }
+      }
+
       const nowMs = Date.now();
       const verifiedMs = validateVerificationTimestamp({
         verifiedAt: ev.verifiedAt,
@@ -810,6 +975,7 @@ export class TaskRepository {
         priority: before.priority,
         claimedByActorId: before.claimedByActorId,
         acceptanceCommand: before.acceptanceCommand,
+        ...(before.maxVerifyAttempts !== null ? { maxVerifyAttempts: before.maxVerifyAttempts } : {}),
         verificationEvidenceJson: before.verificationEvidenceJson,
         resumeTrigger: null,
         discoveredFromTaskId: before.discoveredFromTaskId,
@@ -864,6 +1030,8 @@ export class TaskRepository {
           gitHeadSha: ev.gitHeadSha,
           contentTreeDigest: ev.contentTreeDigest,
           commandVersionDigest: ev.commandVersionDigest,
+          ...(ev.attempts !== undefined ? { attempts: ev.attempts } : {}),
+          ...(ev.seed !== undefined ? { seed: ev.seed } : {}),
         },
         now,
       });

@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import {
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -742,6 +743,244 @@ describe("AC-006 scoped handoff, task state machine, and content-bound ac verify
           .listScopeAuditEvents(init.projectId, init.scopeId, "task_mut")
           .some((e) => e.eventType === "task.verified_failed"),
       );
+    } finally {
+      db.close();
+    }
+  });
+
+  it("enforces [VERIFY-01] snapshot-bound attempts == 1 gate, seed propagation, and anti-bypass across suspend/resume", () => {
+    const root = createTempDir("ac-verify01-");
+    const repoDir = join(root, "repo");
+    const homeDir = join(root, "home");
+    const counterFile = join(root, "flaky-counter.txt");
+    const seedLogFile = join(root, "observed-seed.txt");
+
+    initGitRepo(repoDir, "main");
+    const init = core.initProject({ cwd: repoDir, homeDir, slug: "verify01-demo" });
+    runGit(repoDir, ["add", ".agentcarry/project.toml"]);
+    runGit(repoDir, ["commit", "-m", "commit manifest"]);
+
+    // 1. Policy & flag guards
+    const untrustedStrict = captureCli([
+      "task",
+      "add",
+      "Untrusted strict task",
+      "--id",
+      "task_untrusted_strict",
+      "--acceptance",
+      "npm test",
+      "--strict-first-pass",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+    ]);
+    assert.equal(untrustedStrict.code, 1);
+    assert.match(untrustedStrict.stderr, /Only human-verified policy/);
+
+    const missingCmdStrict = captureCli(
+      [
+        "task",
+        "add",
+        "Strict without cmd",
+        "--id",
+        "task_missing_cmd",
+        "--strict-first-pass",
+        "--human-approved-policy",
+        "--cwd",
+        repoDir,
+        "--home",
+        homeDir,
+      ],
+      { approveHumanPolicy: true },
+    );
+    assert.equal(missingCmdStrict.code, 1);
+    assert.match(missingCmdStrict.stderr, /requires an acceptanceCommand/);
+
+    const conflictingFlags = captureCli(
+      [
+        "task",
+        "add",
+        "Conflict flags",
+        "--acceptance",
+        "npm test",
+        "--strict-first-pass",
+        "--max-attempts",
+        "2",
+        "--human-approved-policy",
+        "--cwd",
+        repoDir,
+        "--home",
+        homeDir,
+      ],
+      { approveHumanPolicy: true },
+    );
+    assert.equal(conflictingFlags.code, 2);
+    assert.match(conflictingFlags.stderr, /Conflicting flags/);
+
+    // 2. Flaky test script outside repo (fails on 1st call, passes on 2nd+ calls without mutating repo)
+    const flakyScript = join(root, "flaky-check.mjs");
+    writeFileSync(
+      flakyScript,
+      [
+        'import { existsSync, readFileSync, writeFileSync } from "node:fs";',
+        `const counterPath = ${JSON.stringify(counterFile)};`,
+        `const seedPath = ${JSON.stringify(seedLogFile)};`,
+        'const n = existsSync(counterPath) ? Number(readFileSync(counterPath, "utf8")) + 1 : 1;',
+        'writeFileSync(counterPath, String(n), "utf8");',
+        'writeFileSync(seedPath, process.env.AGENTCARRY_VERIFY_SEED ?? "", "utf8");',
+        'if (n === 1) { console.error("FLAKY_FAIL_FIRST_RUN"); process.exit(1); }',
+        'console.log("FLAKY_PASS_RUN_" + n);',
+      ].join("\n") + "\n",
+      "utf8",
+    );
+
+    const addStrict = captureCli(
+      [
+        "task",
+        "add",
+        "Strict first-pass acceptance task",
+        "--id",
+        "task_strict_01",
+        "--acceptance",
+        `node ${JSON.stringify(flakyScript)}`,
+        "--strict-first-pass",
+        "--human-approved-policy",
+        "--cwd",
+        repoDir,
+        "--home",
+        homeDir,
+      ],
+      { approveHumanPolicy: true },
+    );
+    assert.equal(addStrict.code, 0, addStrict.stderr);
+    assert.equal(
+      captureCli(["task", "claim", "task_strict_01", "--cwd", repoDir, "--home", homeDir]).code,
+      0,
+    );
+
+    const showStrict = captureCli(["task", "show", "task_strict_01", "--cwd", repoDir, "--home", homeDir]);
+    assert.equal(showStrict.code, 0);
+    assert.match(showStrict.stdout, /Max Attempts:\s*1/);
+
+    // Secret in --seed must be blocked and never persisted
+    const secretSeed = captureCli([
+      "verify",
+      "task_strict_01",
+      "--seed",
+      "ghp_abcdefghijklmnopqrstuvwxyz1234567890",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+    ]);
+    assert.equal(secretSeed.code, 1);
+    assert.match(secretSeed.stderr, /secret pattern detected/i);
+
+    // Attempt 1 on snapshot A: fails (flaky run #1)
+    const run1 = captureCli([
+      "verify",
+      "task_strict_01",
+      "--seed",
+      "seed-alpha",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+      "--json",
+    ]);
+    assert.equal(run1.code, 1);
+    const run1Json = JSON.parse(run1.stdout) as { evidence: { attempts: number; seed: string; passed: boolean } };
+    assert.equal(run1Json.evidence.attempts, 1);
+    assert.equal(run1Json.evidence.seed, "seed-alpha");
+    assert.equal(run1Json.evidence.passed, false);
+
+    // Attempt 2 on SAME snapshot A with DIFFERENT seed: command exits 0, but gate MUST reject attempts=2 > 1
+    const run2 = captureCli([
+      "verify",
+      "task_strict_01",
+      "--seed",
+      "seed-beta",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+    ]);
+    assert.equal(run2.code, 1);
+    assert.match(run2.stderr, /exceeded maxVerifyAttempts \(2\/1\)/);
+
+    // `ac task done` MUST refuse to close despite passing exit code on attempt 2
+    const doneBlocked = captureCli(["task", "done", "task_strict_01", "--cwd", repoDir, "--home", homeDir]);
+    assert.equal(doneBlocked.code, 1);
+    assert.match(doneBlocked.stderr, /required 2 attempts.*max allowed: 1/);
+
+    // `ac provenance trailer` MUST also report unverified for the exceeded in_progress task
+    const trailerBlocked = core.generateProvenanceTrailer({
+      cwd: repoDir,
+      homeDir,
+      taskId: "task_strict_01",
+    });
+    assert.equal(trailerBlocked.verified, false);
+    assert.equal(trailerBlocked.verifyValue, "unverified");
+    assert.match(trailerBlocked.reason ?? "", /exceeded maxVerifyAttempts/);
+
+    // Anti-bypass: suspend -> resume -> claim clears verification_evidence_json,
+    // but append-only audit_events still remembers prior attempts on the same snapshot!
+    assert.equal(
+      captureCli(["task", "suspend", "task_strict_01", "--cwd", repoDir, "--home", homeDir]).code,
+      0,
+    );
+    assert.equal(
+      captureCli(["task", "resume", "task_strict_01", "--cwd", repoDir, "--home", homeDir]).code,
+      0,
+    );
+    assert.equal(
+      captureCli(["task", "claim", "task_strict_01", "--cwd", repoDir, "--home", homeDir]).code,
+      0,
+    );
+    const run3Bypass = captureCli([
+      "verify",
+      "task_strict_01",
+      "--seed",
+      "seed-gamma",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+    ]);
+    assert.equal(run3Bypass.code, 1);
+    assert.match(run3Bypass.stderr, /exceeded maxVerifyAttempts \(3\/1\)/);
+
+    // 3. Fix code (changes contentTreeDigest) -> new snapshot starts fresh at attempts == 1 and passes!
+    writeFileSync(join(repoDir, "src", "app.js"), "export const value = 42; // fixed flakiness\n", "utf8");
+    const runFixed = captureCli([
+      "verify",
+      "task_strict_01",
+      "--seed",
+      "fixed-42",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+    ]);
+    assert.equal(runFixed.code, 0, runFixed.stderr);
+    assert.match(runFixed.stdout, /Attempts:\s*1\/1/);
+    assert.match(runFixed.stdout, /Seed:\s*fixed-42/);
+
+    const doneOk = captureCli(["task", "done", "task_strict_01", "--cwd", repoDir, "--home", homeDir]);
+    assert.equal(doneOk.code, 0, doneOk.stderr);
+
+    // Verify AGENTCARRY_VERIFY_SEED reached child process and audit log recorded attempts + seed
+    assert.equal(readFileSync(seedLogFile, "utf8"), "fixed-42");
+    const db = core.openNodeSqliteAdapter(init.dbPath, { readOnly: true });
+    try {
+      const store = new core.AgentCarryStore(db);
+      const events = store.listScopeAuditEvents(init.projectId, init.scopeId, "task_strict_01");
+      const completedEvt = events.find((e) => e.eventType === "task.completed");
+      assert.ok(completedEvt);
+      const completedPayload = JSON.parse(completedEvt.payloadJson) as { attempts?: number; seed?: string };
+      assert.equal(completedPayload.attempts, 1);
+      assert.equal(completedPayload.seed, "fixed-42");
     } finally {
       db.close();
     }
