@@ -843,7 +843,7 @@ describe("AC-006 scoped handoff, task state machine, and content-bound ac verify
         "--id",
         "task_strict_01",
         "--acceptance",
-        `node "${flakyScript.replaceAll("\\", "/")}"`,
+        "node ../flaky-check.mjs",
         "--strict-first-pass",
         "--human-approved-policy",
         "--cwd",
