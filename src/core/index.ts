@@ -205,6 +205,7 @@ export {
   type RenderedProjectIndex,
 } from "./prime/export-index.js";
 export {
+  WakeDriftBlockedError,
   hibernateScopedProject,
   wakeScopedProject,
   type HibernateScopedProjectOptions,
@@ -287,6 +288,7 @@ export {
   type DirtyFileFingerprint,
   type ExecuteAcceptanceVerificationInput,
   type ExecuteAcceptanceVerificationResult,
+  type SubmoduleSnapshotEntry,
   type WorktreeContentSnapshot,
 } from "./verify/verifier.js";
 export {

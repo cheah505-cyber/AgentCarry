@@ -985,4 +985,123 @@ describe("AC-006 scoped handoff, task state machine, and content-bound ac verify
       db.close();
     }
   });
+
+  it("enforces [VERIFY-03] recursive Git submodule content digests so in-submodule edits invalidate stale evidence", () => {
+    const root = createTempDir("ac-verify03-sub-");
+    const subUpstream = join(root, "sub-upstream");
+    const repoDir = join(root, "repo");
+    const homeDir = join(root, "home");
+
+    // 1. Create a local Git repository to mount as a real submodule.
+    mkdirSync(subUpstream, { recursive: true });
+    runGit(subUpstream, ["init", "-b", "main"]);
+    runGit(subUpstream, ["config", "user.email", "test@agentcarry.local"]);
+    runGit(subUpstream, ["config", "user.name", "AgentCarry Test"]);
+    writeFileSync(join(subUpstream, "mod.js"), "export const subVal = 1;\n", "utf8");
+    runGit(subUpstream, ["add", "."]);
+    runGit(subUpstream, ["commit", "-m", "initial submodule"]);
+
+    // 2. Initialize parent repo and add the submodule.
+    initGitRepo(repoDir, "main");
+    runGit(repoDir, ["-c", "protocol.file.allow=always", "submodule", "add", subUpstream, "libs/sub"]);
+    runGit(repoDir, ["commit", "-m", "add libs/sub submodule"]);
+
+    const init = core.initProject({ cwd: repoDir, homeDir, slug: "verify03-sub-demo" });
+    runGit(repoDir, ["add", ".agentcarry/project.toml"]);
+    runGit(repoDir, ["commit", "-m", "commit manifest"]);
+
+    const cleanSnap = core.computeWorktreeContentSnapshot(repoDir, init.gitRef);
+    assert.equal(cleanSnap.submoduleEntries.length, 1);
+    assert.equal(cleanSnap.submoduleEntries[0]?.path, "libs/sub");
+    assert.equal(cleanSnap.submoduleEntries[0]?.state, "initialized");
+
+    assert.equal(
+      captureCli(
+        [
+          "task",
+          "add",
+          "Submodule verification task",
+          "--id",
+          "task_sub_01",
+          "--acceptance",
+          "npm test",
+          "--human-approved-policy",
+          "--cwd",
+          repoDir,
+          "--home",
+          homeDir,
+        ],
+        { approveHumanPolicy: true },
+      ).code,
+      0,
+    );
+    assert.equal(
+      captureCli(["task", "claim", "task_sub_01", "--cwd", repoDir, "--home", homeDir]).code,
+      0,
+    );
+
+    // 3. Verify on clean tree, then dirty a file inside the submodule -> done MUST fail as stale.
+    assert.equal(
+      captureCli(["verify", "task_sub_01", "--cwd", repoDir, "--home", homeDir]).code,
+      0,
+    );
+    const subDir = join(repoDir, "libs", "sub");
+    writeFileSync(join(subDir, "mod.js"), "export const subVal = 2;\n", "utf8");
+
+    const staleAfterFirstEdit = captureCli([
+      "task",
+      "done",
+      "task_sub_01",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+    ]);
+    assert.equal(staleAfterFirstEdit.code, 1);
+    assert.match(staleAfterFirstEdit.stderr, /is stale/);
+
+    // 4. Re-verify while submodule is already dirty, then mutate the SAME dirty file inside submodule again!
+    // Parent `git status --porcelain` still shows the exact same dirty submodule dir entry,
+    // so only recursive submodule hashing catches this post-verify tamper.
+    assert.equal(
+      captureCli(["verify", "task_sub_01", "--cwd", repoDir, "--home", homeDir]).code,
+      0,
+    );
+    writeFileSync(join(subDir, "mod.js"), "export const subVal = 999; // post-verify tamper\n", "utf8");
+
+    const staleAfterSecondEdit = captureCli([
+      "task",
+      "done",
+      "task_sub_01",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+    ]);
+    assert.equal(staleAfterSecondEdit.code, 1);
+    assert.match(staleAfterSecondEdit.stderr, /is stale/);
+
+    // 5. Hidden assume-unchanged inside submodule must also fail closed.
+    runGit(subDir, ["update-index", "--assume-unchanged", "mod.js"]);
+    const hiddenFlagDone = captureCli([
+      "task",
+      "done",
+      "task_sub_01",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+    ]);
+    assert.equal(hiddenFlagDone.code, 1);
+    assert.match(hiddenFlagDone.stderr, /assume-unchanged or skip-worktree/);
+
+    // Restore flag, re-verify, and close cleanly.
+    runGit(subDir, ["update-index", "--no-assume-unchanged", "mod.js"]);
+    assert.equal(
+      captureCli(["verify", "task_sub_01", "--cwd", repoDir, "--home", homeDir]).code,
+      0,
+    );
+    const doneOk = captureCli(["task", "done", "task_sub_01", "--cwd", repoDir, "--home", homeDir]);
+    assert.equal(doneOk.code, 0, doneOk.stderr);
+  });
 });

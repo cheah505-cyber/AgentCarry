@@ -239,10 +239,39 @@ export function hibernateScopedProject(
   };
 }
 
+export class WakeDriftBlockedError extends Error {
+  readonly code = "WAKE_HEAD_DRIFT_BLOCKED" as const;
+  readonly capsuleId: string;
+  readonly capsuleGitRef: string;
+  readonly capsuleHeadSha: string;
+  readonly currentGitRef: string;
+  readonly currentHeadSha: string;
+
+  constructor(args: {
+    readonly projectSlug: string;
+    readonly capsuleId: string;
+    readonly capsuleGitRef: string;
+    readonly capsuleHeadSha: string;
+    readonly currentGitRef: string;
+    readonly currentHeadSha: string;
+  }) {
+    super(
+      `Refusing to wake project "${args.projectSlug}": Git HEAD moved since hibernation (${args.capsuleHeadSha.slice(0, 12)} -> ${args.currentHeadSha.slice(0, 12)}). Rebase/checkout back to the hibernated HEAD or re-run with "--allow-drift" to acknowledge drift.`,
+    );
+    this.name = "WakeDriftBlockedError";
+    this.capsuleId = args.capsuleId;
+    this.capsuleGitRef = args.capsuleGitRef;
+    this.capsuleHeadSha = args.capsuleHeadSha;
+    this.currentGitRef = args.currentGitRef;
+    this.currentHeadSha = args.currentHeadSha;
+  }
+}
+
 export interface WakeDriftSummary {
   readonly scopeChanged: boolean;
   readonly gitRefChanged: boolean;
   readonly gitHeadChanged: boolean;
+  readonly driftAcknowledged: boolean;
   readonly dirtyCountDelta: number;
   readonly currentGitRef: string;
   readonly currentGitHeadSha: string;
@@ -256,6 +285,8 @@ export interface WakeScopedProjectOptions {
   readonly boundScope?: BoundScopeResolution;
   readonly note?: string;
   readonly includePrime?: boolean;
+  /** Must be explicitly set when Git HEAD moved relative to the active hibernation capsule ([VERIFY-03]). */
+  readonly allowHeadDrift?: boolean;
   readonly expectedProjectRevision?: number;
   readonly actor: ActorContext;
   readonly idempotencyKey?: string;
@@ -286,7 +317,26 @@ export function wakeScopedProject(options: WakeScopedProjectOptions): WakeScoped
   const store = new AgentCarryStore(db);
 
   let wakeResult;
+  let driftAcknowledged = false;
   try {
+    const preProject = store.getProject(bound.projectId);
+    if (preProject && preProject.state === "HIBERNATED") {
+      const activeCapsule = store.getActiveCapsule(bound.projectId);
+      if (activeCapsule && activeCapsule.gitHeadSha !== gitSnapshot.headSha) {
+        if (options.allowHeadDrift !== true) {
+          throw new WakeDriftBlockedError({
+            projectSlug: preProject.slug,
+            capsuleId: activeCapsule.capsuleId,
+            capsuleGitRef: activeCapsule.gitRef,
+            capsuleHeadSha: activeCapsule.gitHeadSha,
+            currentGitRef: bound.gitRef,
+            currentHeadSha: gitSnapshot.headSha,
+          });
+        }
+        driftAcknowledged = true;
+      }
+    }
+
     wakeResult = store.wakeProject({
       projectId: bound.projectId,
       scopeId: bound.scopeId,
@@ -375,6 +425,7 @@ export function wakeScopedProject(options: WakeScopedProjectOptions): WakeScoped
       scopeChanged,
       gitRefChanged,
       gitHeadChanged,
+      driftAcknowledged,
       dirtyCountDelta,
       currentGitRef: bound.gitRef,
       currentGitHeadSha: gitSnapshot.headSha,

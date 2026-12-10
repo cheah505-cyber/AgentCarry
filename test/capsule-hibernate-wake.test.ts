@@ -10,6 +10,7 @@ import {
   AgentCarryStore,
   CORE_MIGRATIONS,
   SCHEMA_VERSION,
+  WakeDriftBlockedError,
   addScopedTask,
   distillScopedMemory,
   exportProjectIndex,
@@ -271,19 +272,73 @@ describe("AC-009: project hibernate/wake cold-start capsules, stale cross-worktr
       runGit(mainRepo, ["commit", "-q", "-m", "feat: external commit during hibernation"]);
       writeFileSync(join(mainRepo, "dirty.tmp"), "uncommitted\n", "utf8");
 
+      // [VERIFY-03] Strict wake drift gate: refusing silent wake when HEAD moved since hibernation.
+      assert.throws(
+        () =>
+          wakeScopedProject({
+            cwd: mainRepo,
+            homeDir,
+            note: "Silent wake should be blocked",
+            actor: CLI_ACTOR,
+          }),
+        (err: unknown) =>
+          err instanceof WakeDriftBlockedError &&
+          err.code === "WAKE_HEAD_DRIFT_BLOCKED" &&
+          err.message.includes("--allow-drift"),
+      );
+
+      // CLI `ac wake` without --allow-drift also fails closed and leaves project HIBERNATED.
+      const blockedWakeBuf = createCliBuffer();
+      assert.equal(
+        runCli(["wake", "--cwd", mainRepo, "--home", homeDir], blockedWakeBuf.io),
+        1,
+      );
+      assert.match(blockedWakeBuf.err(), /--allow-drift/);
+
+      // Explicit acknowledgement (`allowHeadDrift: true`) allows waking and reports drift warnings.
       const wake = wakeScopedProject({
         cwd: mainRepo,
         homeDir,
         note: "Back next morning",
+        allowHeadDrift: true,
         actor: CLI_ACTOR,
       });
       assert.equal(wake.project.state, "ACTIVE");
       assert.equal(wake.capsule?.state, "woken");
       assert.equal(wake.drift.gitHeadChanged, true);
+      assert.equal(wake.drift.driftAcknowledged, true);
       assert.equal(wake.drift.dirtyCountDelta > 0, true);
       assert.ok(wake.drift.warnings.some((w) => w.includes("Git HEAD changed")));
       assert.ok(wake.drift.warnings.some((w) => w.includes("PROJECT_INDEX.md export(s) are stale")));
       assert.ok(wake.prime?.fullText.includes("project_state: ACTIVE"));
+
+      // CLI `--allow-drift` end-to-end check on a second hibernate -> HEAD move -> wake cycle.
+      const hib2 = hibernateScopedProject({
+        cwd: mainRepo,
+        homeDir,
+        reason: "Second pause",
+        actor: CLI_ACTOR,
+      });
+      assert.equal(hib2.project.state, "HIBERNATED");
+      writeFileSync(join(mainRepo, "post-hib-2.txt"), "second move\n", "utf8");
+      runGit(mainRepo, ["add", "post-hib-2.txt"]);
+      runGit(mainRepo, ["commit", "-q", "-m", "feat: second commit during hibernation"]);
+      const allowWakeBuf = createCliBuffer();
+      assert.equal(
+        runCli(
+          ["wake", "--allow-drift", "--no-prime", "--cwd", mainRepo, "--home", homeDir, "--json"],
+          allowWakeBuf.io,
+        ),
+        0,
+        allowWakeBuf.err(),
+      );
+      const allowWakeJson = JSON.parse(allowWakeBuf.out()) as {
+        project: { state: string };
+        drift: { gitHeadChanged: boolean; driftAcknowledged: boolean };
+      };
+      assert.equal(allowWakeJson.project.state, "ACTIVE");
+      assert.equal(allowWakeJson.drift.gitHeadChanged, true);
+      assert.equal(allowWakeJson.drift.driftAcknowledged, true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

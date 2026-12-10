@@ -1,12 +1,13 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { lstatSync, readlinkSync } from "node:fs";
+import { existsSync, lstatSync, readlinkSync } from "node:fs";
 import { join } from "node:path";
 
 import { buildSanitizedGitEnv, parsePorcelainZ as parseSharedPorcelainZ } from "../scope/git-scope.js";
 import { getManifestRelativePath } from "../scope/manifest.js";
 import {
   UnsafeFileError,
+  assertNoSymlinkSegments,
   readSmallRegularBytesUnderRoot,
 } from "../scope/path-safety.js";
 import {
@@ -25,6 +26,7 @@ const MAX_OUTPUT_SNIPPET_CHARS = 1024;
 const MAX_CONFIG_HASH_BYTES = 1024 * 1024;
 const MAX_SINGLE_FINGERPRINT_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_TOTAL_FINGERPRINT_BYTES = 32 * 1024 * 1024;
+const MAX_SUBMODULE_RECURSION_DEPTH = 8;
 
 export interface DirtyFileFingerprint {
   readonly path: string;
@@ -33,11 +35,20 @@ export interface DirtyFileFingerprint {
   readonly digest: string;
 }
 
+export interface SubmoduleSnapshotEntry {
+  readonly path: string;
+  readonly gitlinkSha: string;
+  readonly state: "initialized" | "uninitialized";
+  readonly headSha: string | null;
+  readonly contentTreeDigest: string;
+}
+
 export interface WorktreeContentSnapshot {
   readonly gitHeadSha: string;
   readonly gitRef: string;
   readonly dirtyPaths: readonly string[];
   readonly dirtyEntries: readonly DirtyFileFingerprint[];
+  readonly submoduleEntries: readonly SubmoduleSnapshotEntry[];
   readonly stagedDiffSha256: string;
   readonly worktreeDiffSha256: string;
   readonly manifestDigest: string;
@@ -173,16 +184,55 @@ function fingerprintWorktreePath(
   );
 }
 
-/**
- * Computes a deterministic fingerprint of the live Git HEAD, ref, staged/unstaged diffs,
- * and every non-ignored dirty/untracked file in `worktreePath` so any post-verify
- * edit deterministically invalidates stale evidence. Fails closed if Git index flags
- * (`assume-unchanged` / `skip-worktree`) hide tracked edits.
- */
-export function computeWorktreeContentSnapshot(
+function listTrackedGitlinks(
+  worktreePath: string,
+): Array<{ readonly path: string; readonly gitlinkSha: string }> {
+  const raw = runGitBuffer(worktreePath, ["ls-files", "--stage", "-z"]);
+  if (raw.length === 0) {
+    return [];
+  }
+  const byPath = new Map<string, string>();
+  for (const record of raw.toString("utf8").split("\0")) {
+    if (!record.startsWith("160000 ")) {
+      continue;
+    }
+    const tabIdx = record.indexOf("\t");
+    if (tabIdx <= 7) {
+      continue;
+    }
+    const metaParts = record.slice(0, tabIdx).split(" ");
+    const gitlinkSha = metaParts[1] ?? "";
+    const relPath = normalizePosixRelPath(record.slice(tabIdx + 1));
+    if (relPath.length > 0 && gitlinkSha.length > 0) {
+      byPath.set(relPath, gitlinkSha);
+    }
+  }
+  return [...byPath.entries()]
+    .map(([path, gitlinkSha]) => ({ path, gitlinkSha }))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+}
+
+function resolveSubmoduleGitRef(submodulePath: string, headSha: string): string {
+  const sym = tryRunGitUtf8(submodulePath, ["symbolic-ref", "--quiet", "HEAD"]);
+  if (sym && sym.length > 0) {
+    return sym;
+  }
+  return `detached:${headSha}`;
+}
+
+function computeWorktreeContentSnapshotInternal(
   worktreePath: string,
   gitRef: string,
+  depth: number,
+  budget: { remainingBytes: number },
 ): WorktreeContentSnapshot {
+  if (depth > MAX_SUBMODULE_RECURSION_DEPTH) {
+    throw new UnsafeFileError(
+      "INVALID_FILE_TYPE",
+      `Git submodule nesting depth exceeds ${MAX_SUBMODULE_RECURSION_DEPTH} at "${worktreePath}"`,
+    );
+  }
+
   assertNoHiddenGitIndexFlags(worktreePath);
 
   const gitHeadSha = tryRunGitUtf8(worktreePath, ["rev-parse", "--verify", "HEAD"]) ?? "UNBORN";
@@ -193,7 +243,6 @@ export function computeWorktreeContentSnapshot(
     "--untracked-files=all",
   ]);
   const parsed = parsePorcelainZ(porcelainRaw);
-  const budget = { remainingBytes: MAX_TOTAL_FINGERPRINT_BYTES };
 
   const dirtyEntries = parsed
     .map((item) => fingerprintWorktreePath(worktreePath, item.path, item.status, budget))
@@ -208,6 +257,33 @@ export function computeWorktreeContentSnapshot(
   const dirtyPaths = [...new Set(dirtyEntries.map((entry) => entry.path))].sort((a, b) =>
     a < b ? -1 : a > b ? 1 : 0,
   );
+
+  const gitlinks = listTrackedGitlinks(worktreePath);
+  const submoduleEntries: SubmoduleSnapshotEntry[] = [];
+  for (const link of gitlinks) {
+    const subAbsPath = assertNoSymlinkSegments(worktreePath, link.path);
+    const subGitMarker = join(subAbsPath, ".git");
+    if (!existsSync(subAbsPath) || !existsSync(subGitMarker)) {
+      submoduleEntries.push({
+        path: link.path,
+        gitlinkSha: link.gitlinkSha,
+        state: "uninitialized",
+        headSha: null,
+        contentTreeDigest: "UNINITIALIZED",
+      });
+      continue;
+    }
+    const subHead = tryRunGitUtf8(subAbsPath, ["rev-parse", "--verify", "HEAD"]) ?? "UNBORN";
+    const subRef = resolveSubmoduleGitRef(subAbsPath, subHead);
+    const subSnap = computeWorktreeContentSnapshotInternal(subAbsPath, subRef, depth + 1, budget);
+    submoduleEntries.push({
+      path: link.path,
+      gitlinkSha: link.gitlinkSha,
+      state: "initialized",
+      headSha: subSnap.gitHeadSha,
+      contentTreeDigest: subSnap.contentTreeDigest,
+    });
+  }
 
   const stagedDiffSha256 = sha256Buffer(
     runGitBuffer(worktreePath, ["diff", "--no-ext-diff", "--no-color", "--binary", "--staged"]),
@@ -232,6 +308,8 @@ export function computeWorktreeContentSnapshot(
       packageJsonDigest,
       nodeModulesLockDigest,
       dirtyEntries,
+      // Omit when empty so non-submodule repositories keep byte-identical historical digests.
+      ...(submoduleEntries.length > 0 ? { submoduleEntries } : {}),
     }),
   );
 
@@ -240,6 +318,7 @@ export function computeWorktreeContentSnapshot(
     gitRef,
     dirtyPaths,
     dirtyEntries,
+    submoduleEntries,
     stagedDiffSha256,
     worktreeDiffSha256,
     manifestDigest,
@@ -247,6 +326,20 @@ export function computeWorktreeContentSnapshot(
     nodeModulesLockDigest,
     contentTreeDigest,
   };
+}
+
+/**
+ * Computes a deterministic fingerprint of the live Git HEAD, ref, staged/unstaged diffs,
+ * every non-ignored dirty/untracked file, and recursive Git submodule content trees in
+ * `worktreePath` so any post-verify edit deterministically invalidates stale evidence.
+ * Fails closed if Git index flags (`assume-unchanged` / `skip-worktree`) hide tracked edits.
+ */
+export function computeWorktreeContentSnapshot(
+  worktreePath: string,
+  gitRef: string,
+): WorktreeContentSnapshot {
+  const budget = { remainingBytes: MAX_TOTAL_FINGERPRINT_BYTES };
+  return computeWorktreeContentSnapshotInternal(worktreePath, gitRef, 0, budget);
 }
 
 export function computeCommandVersionDigest(args: {

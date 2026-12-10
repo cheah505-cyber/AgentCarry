@@ -33,6 +33,7 @@ and stale cross-worktree exports, and compile fresh ac prime context.
 
 Options:
   --note <text>               Optional wake note recorded in audit_events
+  --allow-drift               Explicitly acknowledge Git HEAD movement since hibernation
   --no-prime                  Skip printing compiled ac prime context on wake
   --expected-revision <n>     Optional optimistic project revision check
   --actor-id <id>             Actor identifier (default: cli:local)
@@ -149,6 +150,7 @@ export function handleWakeCommand(args: readonly string[], io: CliIo): number {
       args: [...args],
       options: {
         note: { type: "string" },
+        "allow-drift": { type: "boolean", default: false },
         "no-prime": { type: "boolean", default: false },
         "expected-revision": { type: "string" },
         "actor-id": { type: "string" },
@@ -202,6 +204,7 @@ export function handleWakeCommand(args: readonly string[], io: CliIo): number {
       ...(parsed.values.cwd !== undefined ? { cwd: String(parsed.values.cwd) } : {}),
       ...(parsed.values.home !== undefined ? { homeDir: String(parsed.values.home) } : {}),
       ...(parsed.values.note !== undefined ? { note: String(parsed.values.note) } : {}),
+      allowHeadDrift: parsed.values["allow-drift"] === true,
       includePrime: !parsed.values["no-prime"],
       ...(expectedProjectRevision !== undefined ? { expectedProjectRevision } : {}),
       ...(parsed.values["idempotency-key"] !== undefined
