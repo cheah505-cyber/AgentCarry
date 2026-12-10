@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=600d380c5a9a4dc396216a64ae992474b13ea3cb793298fda1dee9d705664777 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=6b825ad9aef53dfa4c282d17c378c75e0850c0f0bcddc433828927b3c1e6e443 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -21,8 +21,8 @@
 - (none)
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_700fd6d7-2c74-4a3b-88c8-346c871df90e` (from: `antigravity`)
-- next_first_action: Await user instruction on which of the 5 platforms to post first using docs/launch/v1.2-launch-kit.md (confirm login/CAPTCHA/final submit with user), record posted URLs into docs/launch/monitor-targets.json, and run manual community check when asked.
+- handoff_id: `hoff_f51b1477-5377-4ee0-ad9b-26aed1548140` (from: `antigravity`)
+- next_first_action: Tomorrow: on user command run full 5-platform + GitHub/npm patrol (docs/launch/monitor-targets.json), verify CSDN review status, classify feedback into UX friction vs Route A (personal sync) vs Route B (team governance), and draft replies. Consider v1.2.1 patch release in 2-3 days after initial feedback.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
