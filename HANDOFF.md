@@ -1,8 +1,8 @@
 # HANDOFF — AgentCarry（智续）
 
-- **Updated**: 2026-12-11 06:37 (+08:00)
-- **Stage**: **`v1.2.0` 二轮全平台巡检完成，Dev.to 追评已回复，`[VERIFY-01..03]` 全部 3 项验收门禁加固已落地并推送 `main`，准备 `v1.2.1` 发版**
-- **Branch / Commit**: `main`（含 `[VERIFY-01]` `18d0307`、`[VERIFY-03]` `da1be6e`、`[VERIFY-02]` + Windows CI 修复）
+- **Updated**: 2026-12-11 08:35 (+08:00)
+- **Stage**: **`v1.2.0` 社区观察期 + `[VERIFY-01..03]` 过 3-OS CI + `[MEM-COEXIST-01]`（内置/外挂记忆分层共存与 `DOC-07`）已落地并生成实现后双盲代码审计卡，待收回双盲代码审计后择机发布 `v1.2.1`**
+- **Branch / Commit**: `main`（即将提交 `[MEM-COEXIST-01]` + 文档与审计卡）
 - **Workspace**: `<repo-root>`
 
 ## 本次交接快照（2026-12-11 完成）
@@ -14,21 +14,26 @@
    - Migration v7 为 `tasks` 新增 `max_verify_attempts`（仅 human policy 可设）；在事务内从 append-only `audit_events` 按 `(contentTreeDigest, commandVersionDigest)` 原子计数（换 `--seed` 或 `suspend -> resume -> claim` 均无法重置同快照计数）；`ac task add --strict-first-pass` / `--max-attempts <n>`、`ac verify --seed <seed>`（子进程执行前前置密钥拦截并注入 `AGENTCARRY_VERIFY_SEED`）；`completeTask` 与 `ac provenance trailer` 同步强制拦截。
 3. **`[VERIFY-03]` Submodule 递归摘要与 `ac wake` 漂移严格门禁落地（`da1be6e`）**：
    - `computeWorktreeContentSnapshot` 补齐 `160000` gitlink 递归内容摘要（含子模块内 `assume-unchanged` fail-closed 与 32 MiB 共享预算，无 submodule 仓零开销）；`wakeScopedProject` / `ac wake` 在 `HEAD` 相对休眠胶囊移动时拒绝静默唤醒，要求 rebase/checkout 或显式 `--allow-drift` 确认。
-4. **`[VERIFY-02]` 输入闭包扩展、多生态 lockfile、运行时指纹与 `--isolated-worktree` 落地**：
-   - `.agentcarry/project.toml` 支持可选 `verify_input_paths`（如 `.env`、`dist`，仅存 SHA-256 零明文落库）与白名单 `verify_runtime_probes`；自动纳入 13 类非 Node 生态 lockfile；`ac verify --isolated-worktree` 支持在干净工作树上用临时 detached `git worktree add` 执行不可变树验收并自动清理；同步修复 `[VERIFY-01]` 测试在 `windows-latest` CI 的 `cmd.exe` 双反斜杠路径转义问题。
+4. **`[VERIFY-02]` 输入闭包扩展、多生态 lockfile、运行时指纹与 `--isolated-worktree` 落地（`3073d9e`, `1125eca`）**：
+   - `.agentcarry/project.toml` 支持可选 `verify_input_paths`（如 `.env`、`dist`，仅存 SHA-256 零明文落库）与白名单 `verify_runtime_probes`；自动纳入 13 类非 Node 生态 lockfile；`ac verify --isolated-worktree` 支持在干净工作树上用临时 detached `git worktree add` 执行不可变树验收并自动清理；同步修复 `[VERIFY-01]` 测试在 `windows-latest` CI 的 `cmd.exe` 引号转义问题（改用无引号相对路径 `node ../flaky-check.mjs`）。
+5. **`[MEM-COEXIST-01]` 内置/外挂记忆分层共存与 `DOC-07` 纯只读诊断落地（2026-12-11 早）**：
+   - 完成 Codex + GLM 开工前双盲设计评审与交叉裁决（`docs/reviews/2026-12-11-memory-coexistence-review-card.md`），Part C 外部记忆单向导入按共识延后 P3；
+   - **Part A**：新增共享 `Memory Boundary` 条款（71 tokens ≤ 80 tokens）接入 `AGENTS.md`/`.cursor/rules/agentcarry.mdc`/`SKILL.md` 与 `ac setup` 识别；补强 MCP `carry_handoff_save`/`carry_memory_propose` 权威渠道提示；`DOC-02` 优先推荐 `@AGENTS.md`；双语 README 补齐 FAQ #6/#7 与 Known Limits；
+   - **Part B**：新增 `src/core/doctor/memory-coexistence.ts` 接入 `DOC-07`（零依赖递归下降 JSON/JSONC 扫描 3 类仓内 MCP 配置 + 显式 `--claude-memory <dir>` 单安全段根隔离有界读 + 严格指针白名单降噪 + 全字段脱敏 + 仅聚合 `info` 不影响 `--strict`）；生成实现后代码审计任务卡 `docs/reviews/2026-12-11-mem-coexist-01-code-audit-card.md` 并同步刷新本机 `SKILL.md` 与 `node@24.24.0` 全局 `ac`。
 
 ## 最近验证
-- `npm view @agentcarry/cli dist-tags` → `{ latest: '1.2.0' }`；本机全局 `ac --version` → `1.2.0`
-- `npm run typecheck && npm test` → exit 0（**75/75 全绿**，13 suites）
+- `npm view @agentcarry/cli dist-tags` → `{ latest: '1.2.0' }`；本机全局 `ac` 已重装至当前最新构建
+- **3-OS GitHub Actions CI（Run `#48664913641` / `1125eca`）**：`ubuntu-latest`（33s）/ `macos-latest`（1m5s）/ `windows-latest`（2m15s）**全部 PASS**（本次推送后将触发新一轮 3-OS CI 验证 `[MEM-COEXIST-01]`）
+- `npm run typecheck && npm test` → exit 0（**79/79 全绿**，14 suites，含 `test/memory-coexistence.test.ts`）
 - `npm run evals` → exit 0（**6/6 PASS**，11/11 静态前缀稳定，`ac prime` 835 vs 1033 tokens 省 19.2%）
-- `npm run demo` → exit 0；`node ./dist/cli/index.js doctor --json` → exit 0
-- `UNVERIFIED`：Cursor 桌面版 IDE、独立开源 `@google/gemini-cli` 二进制；各平台私信箱（DM / 站内信）需人工查收。
+- `npm run demo` → exit 0；`node ./dist/cli/index.js doctor --skip-global-configs --json` → exit 0（0/0/0）
+- `UNVERIFIED`：Cursor 桌面版 IDE、独立开源 `@google/gemini-cli` 二进制、`[MEM-COEXIST-01]` Windows junction 实机路径（待 CI 实测）；各平台私信箱需人工查收。
 
 ## 当前约束与商业化测温原则
 - 公开仓库后续提交须严守零本机路径纪律（不写入用户主目录绝对路径或本地临时目录）。
 - 巡检仅由用户手动触发；社区反馈按三桶记录：**核心体验摩擦** / **路线 A（个人 E2EE 多机同步）** / **路线 B（团队共享规则审批与 CI 验收审计）**，待明确付费锚点且达 `AC-014` 唤醒门槛后再启动云端开发。
 - `AC-014`（Pro E2EE 云同步）继续保持 `suspended`。
 
-## 下一步第一动作（Next First Action — 2026-12-11）
-1. 确认最新 3-OS GitHub Actions CI 全绿后，按需打包发布 `v1.2.1`（含 Hermes / Pi / OpenClaw 接入、双语 README FAQ 与 `[VERIFY-01..03]` 验收门禁加固），并在 Dev.to 同步最终发布链接。
-2. 持续按用户指令巡检 5 平台（关注 Reddit `r/ClaudeAI` 过审进展与 npm 自然下载曲线）；约 1 周观察期后确认 `~/Projects/_control` 只读归档。
+## 下一步第一动作（Next First Action）
+1. 将 `docs/reviews/2026-12-11-mem-coexist-01-code-audit-card.md` 派单给 Codex 与 GLM 执行本轮实现后双盲代码审计，并确认 GitHub Actions 3-OS CI 全绿。
+2. 收口审计意见后择机打包发布 `v1.2.1`（含 Hermes / Pi / OpenClaw 接入、双语 README FAQ、`[VERIFY-01..03]` 与 `[MEM-COEXIST-01]`），发版后在 Dev.to 补发链接；约 1 周观察期后确认 `~/Projects/_control` 只读归档。
