@@ -253,8 +253,21 @@ export interface UpdateTaskInput {
   readonly expectedRevision: number;
   readonly title?: string;
   readonly priority?: TaskPriority;
-  readonly status?: "ready" | "suspended" | "archived";
+  readonly adrRef?: string | null;
+  readonly status?: "ready" | "suspended";
   readonly resumeTrigger?: string | null;
+  /** Optional caller hook executed only for new writes after secret scanning (skipped on idempotent replay). */
+  readonly validateAdrRef?: (normalizedAdrRef: string) => void;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface CancelTaskInput {
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly taskId: string;
+  readonly expectedRevision: number;
+  readonly reason: string;
   readonly actor: ActorContext;
   readonly idempotencyKey?: string;
 }
@@ -340,6 +353,11 @@ export interface ListMemoryEntriesFilter {
   readonly tier?: MemoryTier;
   readonly state?: MemoryState;
   readonly category?: MemoryCategory;
+}
+
+export interface SearchMemoryEntriesFilter extends ListMemoryEntriesFilter {
+  readonly query: string;
+  readonly limit?: number;
 }
 
 export interface CapsuleRecord {

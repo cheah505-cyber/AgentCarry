@@ -25,6 +25,7 @@ import {
 } from "./store-helpers.js";
 import type {
   ClaimTaskInput,
+  CancelTaskInput,
   CompleteTaskInput,
   CreateTaskInput,
   MutationResult,
@@ -32,6 +33,41 @@ import type {
   TaskRecord,
   UpdateTaskInput,
 } from "./types.js";
+
+function normalizeTaskAdrRefInput(raw: string | null | undefined): string | null | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (raw === null) {
+    return null;
+  }
+  if (typeof raw !== "string") {
+    throw new StoreError("INVALID_TASK", "ADR reference must be a string or null");
+  }
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+function assertSafeAdrRefShape(adrRef: string): void {
+  if (
+    adrRef.includes("\0") ||
+    adrRef.includes("\\") ||
+    adrRef.startsWith("/") ||
+    /^[a-zA-Z]:/.test(adrRef)
+  ) {
+    throw new StoreError(
+      "INVALID_TASK",
+      "ADR reference must be a repository-relative POSIX path without traversal segments",
+    );
+  }
+  const segments = adrRef.split("/");
+  if (segments.some((seg) => seg.length === 0 || seg === "." || seg === "..")) {
+    throw new StoreError(
+      "INVALID_TASK",
+      "ADR reference must be a repository-relative POSIX path without traversal segments",
+    );
+  }
+}
 
 export class TaskRepository {
   readonly #core: StoreCore;
@@ -177,6 +213,10 @@ export class TaskRepository {
             { findings: taskSecrets },
           ),
         };
+      }
+
+      if (adrRef !== null) {
+        assertSafeAdrRefShape(adrRef);
       }
 
       const taskId = input.taskId ?? `task_${randomUUID()}`;
@@ -411,14 +451,16 @@ export class TaskRepository {
     if (
       input.status !== undefined &&
       input.status !== "ready" &&
-      input.status !== "suspended" &&
-      input.status !== "archived"
+      input.status !== "suspended"
     ) {
-      throw new StoreError(
-        "INVALID_STATUS_TRANSITION",
-        `updateTask does not allow status "${String(input.status)}"; completion requires verified transition`,
-      );
+      const guidance =
+        (input.status as string) === "archived"
+          ? 'updateTask does not allow status "archived"; use cancelTask with an explicit reason'
+          : `updateTask does not allow status "${String(input.status)}"; completion requires verified transition`;
+      throw new StoreError("INVALID_STATUS_TRANSITION", guidance);
     }
+
+    const normalizedAdrInput = normalizeTaskAdrRefInput(input.adrRef);
 
     const fingerprint = sha256Hex({
       op: "updateTask",
@@ -428,6 +470,7 @@ export class TaskRepository {
       expectedRevision: input.expectedRevision,
       title: input.title,
       priority: input.priority,
+      ...(normalizedAdrInput !== undefined ? { adrRef: normalizedAdrInput } : {}),
       status: input.status,
       resumeTrigger: input.resumeTrigger,
       actor: actorFingerprint(input.actor),
@@ -453,15 +496,23 @@ export class TaskRepository {
       if (before.revision !== input.expectedRevision) {
         throw new RevisionConflictError(before.taskId, input.expectedRevision, before.revision);
       }
+      if (before.status === "in_progress" && input.status === "ready") {
+        throw new StoreError(
+          "INVALID_STATUS_TRANSITION",
+          `Task ${before.taskId} must be suspended or completed before transitioning from in_progress`,
+        );
+      }
 
       const title = input.title ?? before.title;
       const priority = input.priority ?? before.priority;
+      const adrRef = normalizedAdrInput === undefined ? before.adrRef : normalizedAdrInput;
       const status = input.status ?? before.status;
       const resumeTrigger =
         input.resumeTrigger === undefined ? before.resumeTrigger : input.resumeTrigger;
 
       const taskUpdateSecrets = scanFieldsForSecrets({
         title,
+        ...(adrRef !== null ? { adrRef } : {}),
         ...(resumeTrigger ? { resumeTrigger } : {}),
         actorId: input.actor.actorId,
         sourceOrigin: input.actor.sourceOrigin,
@@ -500,9 +551,15 @@ export class TaskRepository {
         };
       }
 
-      const claimedByActorId = status === "ready" ? null : before.claimedByActorId;
-      const claimedAt = status === "ready" ? null : before.claimedAt;
-      const verificationEvidenceJson = status === "ready" ? null : before.verificationEvidenceJson;
+      if (normalizedAdrInput !== undefined && normalizedAdrInput !== null) {
+        assertSafeAdrRefShape(normalizedAdrInput);
+        input.validateAdrRef?.(normalizedAdrInput);
+      }
+
+      const resuming = before.status === "suspended" && input.status === "ready";
+      const claimedByActorId = resuming ? null : before.claimedByActorId;
+      const claimedAt = resuming ? null : before.claimedAt;
+      const verificationEvidenceJson = resuming ? null : before.verificationEvidenceJson;
 
       const now = new Date().toISOString();
       const nextRevision = before.revision + 1;
@@ -520,7 +577,7 @@ export class TaskRepository {
         verificationEvidenceJson,
         resumeTrigger,
         discoveredFromTaskId: before.discoveredFromTaskId,
-        adrRef: before.adrRef,
+        adrRef,
         revision: nextRevision,
       });
 
@@ -533,6 +590,7 @@ export class TaskRepository {
              claimed_at = ?,
              verification_evidence_json = ?,
              resume_trigger = ?,
+             adr_ref = ?,
              revision = ?,
              content_hash = ?,
              updated_at = ?
@@ -548,6 +606,7 @@ export class TaskRepository {
           claimedAt,
           verificationEvidenceJson,
           resumeTrigger,
+          adrRef,
           nextRevision,
           contentHash,
           now,
@@ -577,7 +636,7 @@ export class TaskRepository {
         requestFingerprint: idempotencyKey ? fingerprint : null,
         before,
         after,
-        payload: { title, priority, status },
+        payload: { title, priority, status, adrRef },
         now,
       });
 
@@ -587,6 +646,79 @@ export class TaskRepository {
     if (outcome.kind === "throw") {
       throw outcome.error;
     }
+    return outcome.value;
+  }
+
+  cancelTask(input: CancelTaskInput): MutationResult<TaskRecord> {
+    if (typeof input.reason !== "string") {
+      throw new StoreError("INVALID_TASK", "Cancellation reason must be a string containing 1..500 characters");
+    }
+    const reason = input.reason.trim();
+    if (!reason || reason.length > 500) {
+      throw new StoreError("INVALID_TASK", "Cancellation reason must contain 1..500 characters");
+    }
+    const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    const fingerprint = sha256Hex({ op: "cancelTask", projectId: input.projectId, scopeId: input.scopeId, taskId: input.taskId, expectedRevision: input.expectedRevision, reason, actor: actorFingerprint(input.actor) });
+    type Outcome = { kind: "result"; value: MutationResult<TaskRecord> } | { kind: "throw"; error: Error };
+    const outcome: Outcome = this.#core.db.transaction(() => {
+      const replay = this.#core.findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
+      if (replay) return { kind: "result", value: replay };
+      const before = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+      if (before.revision !== input.expectedRevision) throw new RevisionConflictError(before.taskId, input.expectedRevision, before.revision);
+      const secrets = scanFieldsForSecrets({ reason, actorId: input.actor.actorId, sourceOrigin: input.actor.sourceOrigin, ...(idempotencyKey ? { idempotencyKey } : {}) });
+      if (secrets.length) {
+        this.#core.appendEvent({
+          workspaceId: before.workspaceId, projectId: before.projectId, scopeId: before.scopeId,
+          entityType: "task", entityId: sanitizeBlockedEntityId(before.taskId, "blocked_task"),
+          entityRevision: before.revision, eventType: "task.write_blocked_secret",
+          actor: sanitizeActorForBlockedAudit(input.actor), idempotencyKey: null, requestFingerprint: null,
+          before: null, after: null,
+          payload: { blocked: true, verdict: "deny", reasonCode: "SECRET_DETECTED", findings: secrets },
+          now: new Date().toISOString(),
+        });
+        return { kind: "throw", error: new SecurityGateError("SECRET_DETECTED", "Task cancellation blocked: high-confidence secret detected.", { findings: secrets }) };
+      }
+      if (before.status === "in_progress") {
+        throw new StoreError(
+          "INVALID_STATUS_TRANSITION",
+          `Cannot cancel task ${before.taskId} while in_progress; suspend it first.`,
+        );
+      }
+      if (before.status !== "ready" && before.status !== "suspended") {
+        throw new StoreError(
+          "INVALID_STATUS_TRANSITION",
+          `Task ${before.taskId} is in terminal state "${before.status}" and cannot be cancelled.`,
+        );
+      }
+      const revision = before.revision + 1;
+      const contentHash = computeTaskContentHash({
+        taskId: before.taskId, workspaceId: before.workspaceId, projectId: before.projectId, scopeId: before.scopeId,
+        title: before.title, status: "archived", priority: before.priority, claimedByActorId: before.claimedByActorId,
+        acceptanceCommand: before.acceptanceCommand,
+        ...(before.maxVerifyAttempts !== null ? { maxVerifyAttempts: before.maxVerifyAttempts } : {}),
+        verificationEvidenceJson: before.verificationEvidenceJson, resumeTrigger: before.resumeTrigger,
+        discoveredFromTaskId: before.discoveredFromTaskId, adrRef: before.adrRef, revision,
+      });
+      const now = new Date().toISOString();
+      const updated = this.#core.db.run(
+        "UPDATE tasks SET status = 'archived', revision = ?, content_hash = ?, updated_at = ? WHERE task_id = ? AND project_id = ? AND scope_id = ? AND revision = ?",
+        [revision, contentHash, now, before.taskId, before.projectId, before.scopeId, input.expectedRevision],
+      );
+      if (updated.changes !== 1) {
+        const latest = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+        throw new RevisionConflictError(latest.taskId, input.expectedRevision, latest.revision);
+      }
+      const after = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+      const eventId = this.#core.appendEvent({
+        workspaceId: after.workspaceId, projectId: after.projectId, scopeId: after.scopeId,
+        entityType: "task", entityId: after.taskId, entityRevision: after.revision,
+        eventType: "task.cancelled", actor: input.actor, idempotencyKey,
+        requestFingerprint: idempotencyKey ? fingerprint : null, before, after,
+        payload: { previousStatus: before.status, status: "archived", reason }, now,
+      });
+      return { kind: "result", value: { record: after, eventId, replayed: false } };
+    });
+    if (outcome.kind === "throw") throw outcome.error;
     return outcome.value;
   }
 

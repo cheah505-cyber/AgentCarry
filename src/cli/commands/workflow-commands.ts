@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import {
   addScopedTask,
   claimScopedTask,
+  cancelScopedTask,
   completeScopedTask,
   listScopedTasks,
   resumeScopedTask,
@@ -10,8 +11,10 @@ import {
   showScopedHandoff,
   showScopedTask,
   suspendScopedTask,
+  updateScopedTask,
   verifyScopedTask,
   type TaskPriority,
+  type TaskStatus,
 } from "../../core/index.js";
 import {
   buildCliActor,
@@ -42,7 +45,10 @@ Save Options:
 
 const TASK_HELP_TEXT = `Usage:
   ac task add <title> [--id <id>] [--priority P0|P1|P2|P3] [--acceptance <cmd> [--max-attempts <n> | --strict-first-pass] --human-approved-policy] [--discovered-from <taskId>] [--adr-ref <path>] [common]
-  ac task list [common]
+  ac task list [--all | --status ready|in_progress|suspended|done|archived] [common]
+                                   (defaults to active tasks: in_progress, ready, suspended; MCP carry_task_list returns all statuses)
+  ac task update <taskId> --expected-revision <n> [--title <text>] [--priority P0|P1|P2|P3] [--adr-ref <path> | --clear-adr-ref] [common]
+  ac task cancel <taskId> --reason <text> [--expected-revision <n>] [common]
   ac task show <taskId> [common]
   ac task claim <taskId> [--expected-revision <n>] [common]
   ac task suspend <taskId> [--resume-trigger <text>] [--expected-revision <n>] [common]
@@ -480,6 +486,8 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
         args: [...rest],
         allowPositionals: false,
         options: {
+          all: { type: "boolean", default: false },
+          status: { type: "string" },
           cwd: { type: "string" },
           home: { type: "string" },
           json: { type: "boolean", default: false },
@@ -494,15 +502,41 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
       io.stdout(TASK_HELP_TEXT);
       return 0;
     }
+    if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "status"], io)) return 2;
+    const status = parsed.values.status as TaskStatus | undefined;
+    const validStatuses: TaskStatus[] = ["ready", "in_progress", "suspended", "done", "archived"];
+    if ((parsed.values.all && status !== undefined) || (status !== undefined && !validStatuses.includes(status))) {
+      io.stderr("Use either --all or a valid --status.\n");
+      return 2;
+    }
     try {
-      const result = listScopedTasks({
+      const fullResult = listScopedTasks({
         ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
         ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
       });
+      const activeStatuses: readonly TaskStatus[] = ["in_progress", "ready", "suspended"];
+      const filteredTasks = parsed.values.all
+        ? fullResult.tasks
+        : status !== undefined
+          ? fullResult.tasks.filter((task) => task.status === status)
+          : fullResult.tasks.filter((task) => activeStatuses.includes(task.status));
+      const hiddenHistoryCount =
+        !parsed.values.all && status === undefined
+          ? fullResult.tasks.length - filteredTasks.length
+          : 0;
+      const result = { scope: fullResult.scope, tasks: filteredTasks };
       if (parsed.values.json) {
         io.stdout(`${JSON.stringify(result, null, 2)}\n`);
       } else if (result.tasks.length === 0) {
-        io.stdout(`No tasks in scope ${result.scope.scopeId}.\n`);
+        if (hiddenHistoryCount > 0) {
+          io.stdout(
+            `No active tasks in scope ${result.scope.scopeId} (${hiddenHistoryCount} done/archived hidden; use --all to view).\n`,
+          );
+        } else if (status !== undefined) {
+          io.stdout(`No ${status} tasks in scope ${result.scope.scopeId}.\n`);
+        } else {
+          io.stdout(`No tasks in scope ${result.scope.scopeId}.\n`);
+        }
       } else {
         for (const t of result.tasks) {
           io.stdout(`[${t.status}][${t.priority}] ${t.taskId} (rev=${t.revision}) ${t.title}\n`);
@@ -511,6 +545,87 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
       return 0;
     } catch (error) {
       io.stderr(`ac task list failed: ${(error as Error).message}\n`);
+      return 1;
+    }
+  }
+
+  if (sub === "update" || sub === "cancel") {
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: [...rest], allowPositionals: true,
+        options: {
+          title: { type: "string" }, priority: { type: "string" },
+          "adr-ref": { type: "string" }, "clear-adr-ref": { type: "boolean", default: false },
+          reason: { type: "string" },
+          "expected-revision": { type: "string" }, "actor-id": { type: "string" },
+          "idempotency-key": { type: "string" }, cwd: { type: "string" }, home: { type: "string" },
+          json: { type: "boolean", default: false }, help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch (error) {
+      io.stderr(`Invalid arguments for "ac task ${sub}": ${(error as Error).message}\n`);
+      return 2;
+    }
+    if (parsed.values.help) { io.stdout(TASK_HELP_TEXT); return 0; }
+    if ((sub === "update" && parsed.values.reason !== undefined) ||
+        (sub === "cancel" && (parsed.values.title !== undefined || parsed.values.priority !== undefined ||
+          parsed.values["adr-ref"] !== undefined || parsed.values["clear-adr-ref"]))) {
+      io.stderr(`Invalid option for "ac task ${sub}".\n`);
+      return 2;
+    }
+    if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "actor-id", "idempotency-key", "expected-revision", "title", "priority", "adr-ref", "reason"], io)) return 2;
+    const taskId = parsed.positionals[0];
+    if (!taskId?.trim() || parsed.positionals.length !== 1) {
+      io.stderr(`"ac task ${sub}" requires exactly one task ID.\n`);
+      return 2;
+    }
+    let expectedRevision: number | undefined;
+    if (typeof parsed.values["expected-revision"] === "string") {
+      const value = parsePositiveIntFlag(parsed.values["expected-revision"], "expected-revision", io);
+      if (value === null) return 2;
+      expectedRevision = value;
+    }
+    const title = typeof parsed.values.title === "string" ? parsed.values.title : undefined;
+    const priority = typeof parsed.values.priority === "string" ? parsed.values.priority : undefined;
+    const adr = typeof parsed.values["adr-ref"] === "string" ? parsed.values["adr-ref"] : undefined;
+    const reason = typeof parsed.values.reason === "string" ? parsed.values.reason : undefined;
+    if (sub === "update" && (expectedRevision === undefined ||
+      (title === undefined && priority === undefined && adr === undefined && !parsed.values["clear-adr-ref"]) ||
+      (adr !== undefined && parsed.values["clear-adr-ref"]) ||
+      (priority !== undefined && !["P0", "P1", "P2", "P3"].includes(priority)))) {
+      io.stderr("Update requires --expected-revision and a valid metadata change; ADR options are exclusive.\n");
+      return 2;
+    }
+    if (sub === "cancel" && (!reason?.trim() || reason.trim().length > 500)) {
+      io.stderr("Cancellation requires --reason with 1..500 characters.\n");
+      return 2;
+    }
+    const actor = buildCliActor({
+      io, ...(typeof parsed.values["actor-id"] === "string" ? { actorId: parsed.values["actor-id"] } : {}),
+      sourceOrigin: `cli:task:${sub}`,
+    });
+    if (!actor) return 1;
+    const common = {
+      taskId, actor,
+      ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+      ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+      ...(typeof parsed.values["idempotency-key"] === "string" ? { idempotencyKey: parsed.values["idempotency-key"] } : {}),
+    };
+    try {
+      const result = sub === "update"
+        ? updateScopedTask({
+          ...common, expectedRevision: expectedRevision!,
+          ...(title !== undefined ? { title } : {}),
+          ...(priority !== undefined ? { priority: priority as TaskPriority } : {}),
+          ...(parsed.values["clear-adr-ref"] ? { adrRef: null } : adr !== undefined ? { adrRef: adr } : {}),
+        })
+        : cancelScopedTask({ ...common, reason: reason!, ...(expectedRevision !== undefined ? { expectedRevision } : {}) });
+      if (parsed.values.json) io.stdout(`${JSON.stringify(result, null, 2)}\n`);
+      else io.stdout(`Task ${result.record.taskId} -> ${result.record.status} (rev=${result.record.revision}, replayed=${result.replayed})\n`);
+      return 0;
+    } catch (error) {
+      io.stderr(`ac task ${sub} failed: ${(error as Error).message}\n`);
       return 1;
     }
   }

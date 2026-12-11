@@ -1,0 +1,30 @@
+# AgentCarry（智续）项目地图
+
+AgentCarry 是本地优先、跨工具中立、安全优先的 AI Agent 项目连续性与治理引擎，提供 CLI、MCP、Hooks 和轻量本地控制台。
+
+## 职责分层
+
+- 动态状态以 SQLite 为准；瞬时交接见 `HANDOFF.md`，待办与验收见 `TASKS.md`。
+- 长期必读规则见 `AGENTS.md` 与 L1；作用域规则按需由 L2 提供。本文件仅存低频静态地图。
+- 历史里程碑见 `docs/reviews/`；当前进度见 `HANDOFF.md`。
+
+## 长期决策与禁区
+
+| 编号 | 决策 | origin_why | trigger_cond |
+| :--- | :--- | :--- | :--- |
+| DEC-01 | CLI 一等入口，MCP 按需查询，Hooks 与轻量面板补充 | 单靠 MCP 容易在长会话遗忘 | 架构与宿主适配 |
+| DEC-02 | SQLite 为动态事实源，Git Markdown 只读投影，不反向授信 | 文件变化不能证明可信状态 | 数据层与 worktree 隔离 |
+| DEC-03 | State-First 与同事务事件日志，保留稳定 ID、作用域、修订和内容哈希 | 避免过早引入分布式复杂度 | Schema 与迁移 |
+| DEC-04 | 代码强制治理边界，验证证据绑定内容与命令版本；治理不是 OS 沙箱 | 同 UID 可绕过 Hook，验后改动会使证据失效 | 写入、验收与审批 |
+| DEC-05 | TypeScript、Node 24 LTS、SQLite 与官方 TS MCP SDK | 避免原生模块编译和过度拆包 | 技术栈与分发 |
+| DEC-06 | 静态前缀确定性稳定，动态现场尾部追加；L1 有证据与预算约束 | 防止缓存失效及规则膨胀 | prime、Hook 与 L1 |
+| NO-01 | 不做通用记忆中间件 | 缺乏差异化 | 需求评审 |
+| NO-02 | Phase 1 不引入向量库、重型 UI、通用 Shell 拦截或云端强依赖 | 单人项目聚焦跨宿主接班 | MVP 选型 |
+| NO-03 | 不向模型暴露自由切换项目、作用域、操作者或审批覆盖 | 防跨项目串味与提权 | MCP 和 CLI 参数 |
+| PROC-01 | 双盲审计由用户手动派单，不自动调用外部 Agent | 用户明确约定审计流程 | 阶段收尾审计 |
+
+## 文档路由与验证
+
+- `AGENTS.md`：仓库规范；`HANDOFF.md`：当前交接；`TASKS.md`：任务与验收。
+- `docs/project_proposal.md`：策划；`docs/research_report.md`：调研；`docs/reviews/`：历史评审。
+- 最小验证：`npm run typecheck`、`npm test`；基准：`npm run evals`。

@@ -40,6 +40,7 @@ import {
   type ActorContext,
   type CreateMemoryEntryInput,
   type ListMemoryEntriesFilter,
+  type SearchMemoryEntriesFilter,
   type MemoryCategory,
   type MemoryEntryRecord,
   type MemoryMutationResult,
@@ -1455,6 +1456,53 @@ export class MemoryRepository {
         params,
       )
       .map(mapMemoryEntryRow);
+  }
+
+  searchMemoryEntries(projectId: string, filter: SearchMemoryEntriesFilter): MemoryEntryRecord[] {
+    if (
+      typeof filter.query !== "string" ||
+      filter.query.includes("\0") ||
+      !filter.query.trim() ||
+      [...filter.query].length > 256
+    ) {
+      throw new StoreError(
+        "INVALID_MEMORY_ENTRY",
+        "Search query must contain 1..256 non-NUL Unicode characters",
+      );
+    }
+    const limit = filter.limit ?? 20;
+    if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
+      throw new StoreError("INVALID_MEMORY_ENTRY", "Search limit must be an integer in 1..100");
+    }
+    if (!this.#core.db.get("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memory_entries'")) {
+      return [];
+    }
+    const pattern = `%${filter.query.replace(/\\/g, "\\\\").replace(/%/g, "\\%").replace(/_/g, "\\_")}%`;
+    const clauses = [
+      "project_id = ?",
+      "(title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\' OR origin_why LIKE ? ESCAPE '\\' OR trigger_cond LIKE ? ESCAPE '\\')",
+    ];
+    const params: (string | number)[] = [projectId, pattern, pattern, pattern, pattern];
+    if (filter.state !== undefined) {
+      clauses.push("state = ?");
+      params.push(filter.state);
+    } else {
+      clauses.push("state IN ('active', 'superseded')");
+    }
+    if (filter.tier !== undefined) {
+      clauses.push("tier = ?");
+      params.push(filter.tier);
+    }
+    if (filter.category !== undefined) {
+      clauses.push("category = ?");
+      params.push(filter.category);
+    }
+    params.push(limit);
+    return this.#core.db.all(
+      `SELECT * FROM memory_entries WHERE ${clauses.join(" AND ")}
+       ORDER BY CASE state WHEN 'active' THEN 0 WHEN 'superseded' THEN 1 ELSE 2 END, tier, category, entry_id LIMIT ?`,
+      params,
+    ).map(mapMemoryEntryRow);
   }
 
   /**

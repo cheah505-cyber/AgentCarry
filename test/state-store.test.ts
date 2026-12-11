@@ -91,6 +91,28 @@ function seedProjectAndScopes(store: InstanceType<typeof AgentCarryStore>) {
 }
 
 describe("AC-003 DbAdapter, idempotent migrations, and State-First store", () => {
+  it("does not permit an active claim to be bypassed by generic updates", () => {
+    const db = openNodeSqliteAdapter(":memory:");
+    try {
+      runMigrations(db);
+      const store = new AgentCarryStore(db);
+      seedProjectAndScopes(store);
+      store.createTask({ taskId: "guard", projectId: "proj-1", scopeId: "scope-main", title: "Guard", actor: HUMAN_ACTOR });
+      const claimed = store.claimTask({ taskId: "guard", projectId: "proj-1", scopeId: "scope-main", expectedRevision: 1, actor: AGENT_CLAUDE }).record;
+      for (const status of ["ready", "archived"] as const) {
+        assert.throws(
+          () => store.updateTask({ taskId: "guard", projectId: "proj-1", scopeId: "scope-main", expectedRevision: claimed.revision, status: status as unknown as "ready", actor: HUMAN_ACTOR }),
+          (error: unknown) => error instanceof StoreError && error.code === "INVALID_STATUS_TRANSITION",
+        );
+      }
+      const updated = store.updateTask({ taskId: "guard", projectId: "proj-1", scopeId: "scope-main", expectedRevision: claimed.revision, title: "Updated", actor: HUMAN_ACTOR }).record;
+      assert.equal(updated.claimedByActorId, claimed.claimedByActorId);
+      assert.equal(updated.claimedAt, claimed.claimedAt);
+      assert.equal(updated.verificationEvidenceJson, claimed.verificationEvidenceJson);
+    } finally {
+      db.close();
+    }
+  });
   it("runs migrations idempotently and enables WAL + recursive_triggers on file-backed SQLite", () => {
     withTempDb((dbPath) => {
       const db = openNodeSqliteAdapter(dbPath);
@@ -617,7 +639,8 @@ describe("AC-003 DbAdapter, idempotent migrations, and State-First store", () =>
         (err: unknown) => err instanceof StoreError && err.code === "INVALID_STATUS_TRANSITION",
       );
 
-      // Terminal state guard: archived task cannot transition back to ready via updateTask (H1).
+      // Terminal state guard: updateTask rejects status="archived" directly (use cancelTask),
+      // and archived task cannot transition back to ready via updateTask (H1 / M-2).
       store.createTask({
         taskId: "AC-TERM-1",
         projectId: "proj-1",
@@ -625,12 +648,24 @@ describe("AC-003 DbAdapter, idempotent migrations, and State-First store", () =>
         title: "To archive",
         actor: HUMAN_ACTOR,
       });
-      store.updateTask({
+      assert.throws(
+        () =>
+          store.updateTask({
+            projectId: "proj-1",
+            scopeId: "scope-main",
+            taskId: "AC-TERM-1",
+            expectedRevision: 1,
+            status: "archived" as unknown as "ready",
+            actor: HUMAN_ACTOR,
+          }),
+        (err: unknown) => err instanceof StoreError && err.code === "INVALID_STATUS_TRANSITION",
+      );
+      store.cancelTask({
         projectId: "proj-1",
         scopeId: "scope-main",
         taskId: "AC-TERM-1",
         expectedRevision: 1,
-        status: "archived",
+        reason: "archive for terminal-state test",
         actor: HUMAN_ACTOR,
       });
       assert.throws(

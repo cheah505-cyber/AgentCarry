@@ -9,12 +9,14 @@ import type {
   AuditEventRecord,
   CapsuleRecord,
   ClaimTaskInput,
+  CancelTaskInput,
   CompleteTaskInput,
   CreateMemoryEntryInput,
   CreateTaskInput,
   HandoffRecord,
   HibernateProjectInput,
   ListMemoryEntriesFilter,
+  SearchMemoryEntriesFilter,
   MemoryEntryRecord,
   MemoryMutationResult,
   MutationResult,
@@ -67,6 +69,7 @@ export {
   type CapsuleRecord,
   type CapsuleState,
   type ClaimTaskInput,
+  type CancelTaskInput,
   type CompleteTaskInput,
   type CreateMemoryEntryInput,
   type CreateTaskInput,
@@ -74,6 +77,7 @@ export {
   type HandoffState,
   type HibernateProjectInput,
   type ListMemoryEntriesFilter,
+  type SearchMemoryEntriesFilter,
   type MemoryCategory,
   type MemoryEntryRecord,
   type MemoryMutationResult,
@@ -151,6 +155,10 @@ export class AgentCarryStore {
     return this.#tasks.updateTask(input);
   }
 
+  cancelTask(input: CancelTaskInput): MutationResult<TaskRecord> {
+    return this.#tasks.cancelTask(input);
+  }
+
   recordTaskVerification(input: RecordTaskVerificationInput): MutationResult<TaskRecord> {
     return this.#tasks.recordTaskVerification(input);
   }
@@ -193,6 +201,10 @@ export class AgentCarryStore {
 
   listMemoryEntries(projectId: string, filter: ListMemoryEntriesFilter = {}): MemoryEntryRecord[] {
     return this.#memories.listMemoryEntries(projectId, filter);
+  }
+
+  searchMemoryEntries(projectId: string, filter: SearchMemoryEntriesFilter): MemoryEntryRecord[] {
+    return this.#memories.searchMemoryEntries(projectId, filter);
   }
 
   listActiveL1Memories(projectId: string): MemoryEntryRecord[] {

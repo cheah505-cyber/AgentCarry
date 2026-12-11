@@ -509,9 +509,59 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
     }
 
     // DOC-04 & DOC-06: Dead relative links, doc bloat, and static secret scan across core docs
-    const coreDocs = ["AGENTS.md", "CLAUDE.md", "HANDOFF.md", "项目摘要.md", "TASKS.md"];
+    const summaryCandidates = ["PROJECT_SUMMARY.md", "项目摘要.md"] as const;
+    const summaryTexts = new Map<string, string>();
+    const presentSummaryDocs: string[] = [];
+    for (const candidate of summaryCandidates) {
+      const candidatePath = join(repoRoot, candidate);
+      try {
+        lstatSync(candidatePath);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        presentSummaryDocs.push(candidate);
+        findings.push({
+          ruleId: "DOC-06",
+          severity: "error",
+          title: `Cannot inspect summary document ${candidate}`,
+          detail: "The summary document could not be inspected safely.",
+          path: candidatePath,
+          remediation: `Remove or repair ${candidate} and re-run ac doctor.`,
+        });
+        continue;
+      }
+      presentSummaryDocs.push(candidate);
+      try {
+        const content = readSmallRegularBytesUnderRoot(
+          repoRoot,
+          candidate,
+          MAX_DOCTOR_READ_BYTES,
+          { allowEmpty: true },
+        ).bytes.toString("utf8");
+        summaryTexts.set(candidate, content);
+      } catch {
+        findings.push({
+          ruleId: "DOC-06",
+          severity: "error",
+          title: `Cannot safely read summary document ${candidate}`,
+          detail: "The summary document is unsafe, unreadable, or exceeds the read limit.",
+          path: candidatePath,
+          remediation: `Replace ${candidate} with a regular in-repo file within the size limit and re-run ac doctor.`,
+        });
+      }
+    }
+    if (presentSummaryDocs.length > 1) {
+      findings.push({
+        ruleId: "DOC-06",
+        severity: "info",
+        title: `Both ${presentSummaryDocs.join(" and ")} exist`,
+        detail: "Keeping both summary files can cause drift; both files are still scanned for secrets, dead links, and bloat.",
+        path: join(repoRoot, "项目摘要.md"),
+        remediation: "Consolidate low-frequency overview content into PROJECT_SUMMARY.md and remove legacy 项目摘要.md.",
+      });
+    }
+    const coreDocs = ["AGENTS.md", "CLAUDE.md", "HANDOFF.md", ...summaryTexts.keys(), "TASKS.md"];
     for (const relDoc of coreDocs) {
-      const text = readRepoFileSafe(repoRoot, relDoc);
+      const text = summaryTexts.has(relDoc) ? summaryTexts.get(relDoc) : readRepoFileSafe(repoRoot, relDoc);
       if (!text) {
         continue;
       }
@@ -533,12 +583,12 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
       // DOC-06b: Doc bloat limits
       const lineCount = text.split(/\r?\n/).length;
       const tokens = estimateBilingualTokens(text);
-      if (relDoc === "项目摘要.md" && lineCount > 120) {
+      if (summaryTexts.has(relDoc) && (lineCount > 120 || tokens > 2500)) {
         findings.push({
           ruleId: "DOC-06",
           severity: "warn",
-          title: `项目摘要.md exceeds 120-line L1 ceiling (${lineCount} lines)`,
-          detail: `Estimated ${tokens} tokens; roll older milestones into docs/reviews/.`,
+          title: `${relDoc} exceeds the 120-line or 2500-token L1 ceiling (${lineCount} lines, ~${tokens} tokens)`,
+          detail: `${relDoc}: ${lineCount} lines, estimated ${tokens} tokens. Keep current progress and tasks in SQLite, HANDOFF.md or TASKS.md; roll older milestones into docs/reviews/.`,
           path: absDoc,
         });
       } else if ((relDoc === "AGENTS.md" || relDoc === "CLAUDE.md") && (lineCount > 300 || tokens > 3000)) {

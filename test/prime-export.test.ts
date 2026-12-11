@@ -205,12 +205,12 @@ describe("AC-005 ac prime compiler and read-only PROJECT_INDEX.md export", () =>
         priority: "P0",
         actor: HUMAN_ACTOR,
       });
-      store.updateTask({
+      store.cancelTask({
         projectId: init.projectId,
         scopeId: init.scopeId,
         taskId: tArchived.record.taskId,
         expectedRevision: tArchived.record.revision,
-        status: "archived",
+        reason: "archived fixture task",
         actor: HUMAN_ACTOR,
       });
 

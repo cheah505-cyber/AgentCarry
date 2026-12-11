@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import {
   addScopedMemory,
   listScopedMemories,
+  searchScopedMemories,
   promoteScopedMemory,
   quarantineScopedMemory,
   sha256Hex,
@@ -15,12 +16,14 @@ import {
   buildCliActor,
   parsePositiveIntFlag,
   rejectEmptyStringFlags,
+  sanitizeTerminalInline,
   type CliIo,
 } from "../shared.js";
 
 const MEMORY_HELP_TEXT = `Usage:
   ac memory add --title <text> --body <text> --origin-why <text> --trigger-cond <text> [options]
   ac memory list [--tier L1_HOT|L2_WARM|L3_COLD] [--state active|proposed|quarantined|superseded|archived] [--category <cat>] [common]
+  ac memory search <query> [--tier <tier>] [--state <state>] [--category <cat>] [--limit <n>] [common]
   ac memory show <entryId> [common]
   ac memory promote <entryId> --human-approved-policy [--origin-why <text>] [--trigger-cond <text>] [--anchor <kind:ref>] [--replace <entryId>] [--allow-from-quarantine] [common]
   ac memory quarantine <entryId> --reason <text> [--human-approved-policy] [--reexport | --no-reexport] [common]
@@ -31,6 +34,7 @@ Manage project memory entries with deterministic write-gate security invariants:
   L4_HUMAN_VERIFIED approval (--human-approved-policy with interactive TTY confirmation),
   and transactional zero-sum replacement (--replace) once L1 slots or tokens reach ceiling.
 - Quarantined or superseded entries are never injected into "ac prime" or PROJECT_INDEX.md.
+- Search matches literal text in title, body, origin_why, and trigger_cond (SQLite LIKE is ASCII case-insensitive); default states are active and superseded. Use "-- <query>" for queries starting with "-".
 
 Add Options:
   --id <entryId>           Optional custom entry ID
@@ -77,6 +81,69 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
   if (!sub || sub === "-h" || sub === "--help" || sub === "help") {
     io.stdout(MEMORY_HELP_TEXT);
     return 0;
+  }
+
+  if (sub === "search") {
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: [...rest], allowPositionals: true,
+        options: {
+          tier: { type: "string" }, state: { type: "string" }, category: { type: "string" },
+          limit: { type: "string" }, cwd: { type: "string" }, home: { type: "string" },
+          json: { type: "boolean", default: false }, help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch (error) {
+      io.stderr(`Invalid arguments for "ac memory search": ${(error as Error).message}\n`);
+      return 2;
+    }
+    if (parsed.values.help) { io.stdout(MEMORY_HELP_TEXT); return 0; }
+    if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "tier", "state", "category", "limit"], io)) return 2;
+    const query = parsed.positionals[0];
+    if (parsed.positionals.length !== 1 || !query?.trim() || query.includes("\0") || [...query].length > 256) {
+      io.stderr("Search requires one nonempty non-NUL query of at most 256 Unicode characters.\n");
+      return 2;
+    }
+    const tier = parsed.values.tier as MemoryTier | undefined;
+    const state = parsed.values.state as MemoryState | undefined;
+    const category = parsed.values.category as MemoryCategory | undefined;
+    if ((tier !== undefined && !VALID_MEMORY_TIERS.has(tier)) ||
+        (state !== undefined && !VALID_MEMORY_STATES.has(state)) ||
+        (category !== undefined && !VALID_MEMORY_CATEGORIES.has(category))) {
+      io.stderr("Invalid memory search filter.\n");
+      return 2;
+    }
+    let limit = 20;
+    if (typeof parsed.values.limit === "string") {
+      const value = parsePositiveIntFlag(parsed.values.limit, "limit", io);
+      if (value === null || value > 100) {
+        if (value !== null) io.stderr("--limit must not exceed 100.\n");
+        return 2;
+      }
+      limit = value;
+    }
+    try {
+      const result = searchScopedMemories({
+        query, limit,
+        ...(tier !== undefined ? { tier } : {}),
+        ...(state !== undefined ? { state } : {}),
+        ...(category !== undefined ? { category } : {}),
+        ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+        ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+      });
+      if (parsed.values.json) io.stdout(`${JSON.stringify(result, null, 2)}\n`);
+      else if (!result.count) io.stdout("No memory entries matched.\n");
+      else {
+        for (const entry of result.entries) {
+          io.stdout(`[${sanitizeTerminalInline(entry.tier)}][${sanitizeTerminalInline(entry.state)}][${sanitizeTerminalInline(entry.category)}] ${sanitizeTerminalInline(entry.entryId)} (rev=${entry.revision}) ${sanitizeTerminalInline(entry.title)} — ${sanitizeTerminalInline(entry.body).slice(0, 200)}\n`);
+        }
+      }
+      return 0;
+    } catch (error) {
+      io.stderr(`ac memory search failed: ${(error as Error).message}\n`);
+      return 1;
+    }
   }
 
   if (sub === "list") {

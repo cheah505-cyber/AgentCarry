@@ -9,6 +9,7 @@ import {
   EntityNotFoundError,
   type ActorContext,
   type ListMemoryEntriesFilter,
+  type SearchMemoryEntriesFilter,
   type MemoryCategory,
   type MemoryEntryRecord,
   type MemoryMutationResult,
@@ -79,6 +80,33 @@ export interface AddScopedMemoryOptions extends ScopedMemoryBaseOptions {
 
 export interface ListScopedMemoriesOptions extends ScopedMemoryBaseOptions {
   readonly filter?: ListMemoryEntriesFilter;
+}
+
+export interface SearchScopedMemoriesOptions extends ScopedMemoryBaseOptions, SearchMemoryEntriesFilter {}
+
+export function searchScopedMemories(options: SearchScopedMemoriesOptions): {
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly query: string;
+  readonly limit: number;
+  readonly count: number;
+  readonly filter: ListMemoryEntriesFilter;
+  readonly entries: readonly MemoryEntryRecord[];
+} {
+  const bound = resolveMemoryBoundScope(options);
+  const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
+  try {
+    const filter = {
+      ...(options.tier !== undefined ? { tier: options.tier } : {}),
+      ...(options.state !== undefined ? { state: options.state } : {}),
+      ...(options.category !== undefined ? { category: options.category } : {}),
+    };
+    const limit = options.limit ?? 20;
+    const entries = new AgentCarryStore(db).searchMemoryEntries(bound.projectId, { query: options.query, limit, ...filter });
+    return { projectId: bound.projectId, scopeId: bound.scopeId, query: options.query, limit, count: entries.length, filter, entries };
+  } finally {
+    db.close();
+  }
 }
 
 export interface ShowScopedMemoryOptions extends ScopedMemoryBaseOptions {

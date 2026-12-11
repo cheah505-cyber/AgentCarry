@@ -1,6 +1,6 @@
 # AgentCarry（智续）结构化待办队列（TASKS）
 
-> **治理规范**：本文件是项目 Forward 执行队列与验收账本（与 `项目摘要.md` 解耦）。
+> **治理规范**：本文件是项目 Forward 执行队列与验收账本（与 `PROJECT_SUMMARY.md` 解耦）。
 > - 状态枚举：`ready` | `in_progress` | `suspended` | `done` | `archived`
 > - **验收铁律**：任务从 `in_progress` → `done` 必须满足对应 `DoD` 并留验证证据。
 > - **防膨胀规则**：已完成超过 14 天或跨阶段的任务统一归档至 `docs/archive/tasks-archive.md`，不长期堆在活跃区。
@@ -12,7 +12,7 @@
 
 - [x] **`AC-001`** | status: `done` | priority: `P0` | depends_on: `-`
   - **目标**：完成 Pre-Phase 0 双盲评审收敛，拍板首版技术栈（`TypeScript + Node 24 LTS + 单包模块化 + 薄 DbAdapter(node:sqlite) + 官方 TS MCP SDK`）、单向事实源边界与两段式 MVP 范围（首次 `git commit` 授权独立确认）。
-  - **DoD**：决策已写入 `项目摘要.md`（`DEC-02` ~ `DEC-06`）与 `docs/reviews/2026-12-08-codex-pre-phase0-review.md`。
+  - **DoD**：决策已写入 `PROJECT_SUMMARY.md`（`DEC-02` ~ `DEC-06`）与 `docs/reviews/2026-12-08-codex-pre-phase0-review.md`。
 
 - [x] **`AC-002`** | status: `done` | priority: `P0` | depends_on: `AC-001`
   - **目标**：初始化单包模块化 TypeScript 骨架（`src/core`, `src/security`, `src/adapters`, `src/mcp`, `src/cli`，不预建空 `web-ui` / `evals` 包）与 `typecheck` / `test` / CLI 可执行入口。
@@ -104,3 +104,5 @@
 - [x] `[VERIFY-02]` **输入闭包扩展（ignored 文件 / 多生态 lockfile / 运行时版本）**：在 `.agentcarry/project.toml` 中支持可选输入闭包清单，将 `.env`、ignored `dist/` 等关键产物、非 Node 生态 lockfile 及运行时版本指纹纳入 `computeWorktreeContentSnapshot` 哈希，并评估可选 `--isolated-worktree`（`git worktree add`）不可变树严格验收模式（已落地 `manifest.ts` `verify_input_paths`/`verify_runtime_probes` 白名单解析 + 13 类非 Node 生态 lockfile 自动摘要 + ignored 文件/目录仅存 SHA-256 闭包 + `ac verify --isolated-worktree` 临时 detached worktree 不可变树验收与自动清理，75/75 全绿） | discovered_from: Dev.to-@autocatsol-2026-12-10
 - [x] `[VERIFY-03]` **Submodule 递归摘要与 `ac wake` 漂移严格门禁**：补齐 Git submodules 递归内容摘要（不再仅依赖 porcelain 目录条目）；为 `ac wake` 增加严格漂移门禁，当工作树 `HEAD` 已相对休眠胶囊移动时拒绝静默唤醒，要求显式确认或 rebase 后继续（已落地 `verifier.ts` `160000` gitlink 递归内容摘要+隐藏索引标记 fail-closed+32MiB 共享预算，与 `wakeScopedProject`/`ac wake --allow-drift` `WakeDriftBlockedError` 严格门禁，74/74 全绿） | discovered_from: Dev.to-@autocatsol-2026-12-10
 - [x] `[MEM-COEXIST-01]` **内置记忆 / 外挂记忆分层共存与治理收编（Part A + Part B）**：经 Codex + GLM 开工前双盲设计复核定稿（`docs/reviews/2026-12-11-memory-coexistence-review-card.md`），统一导出共享 `Memory Boundary` 条款（71 tokens ≤ 80 tokens）接入 `AGENTS.md`/`.cursor/rules/agentcarry.mdc`/`SKILL.md` 与 `ac setup` 识别、补强 MCP `carry_handoff_save`/`carry_memory_propose` 权威渠道提示、`DOC-02` 优先推 `@AGENTS.md`、更新双语 README FAQ #6/#7 与 Known Limits，并落地 `ac doctor` `DOC-07` 纯只读并发记忆源探测（零依赖递归下降 JSON/JSONC 扫描 3 类仓内 MCP 声明 + 显式 `--claude-memory <dir>` 单安全段根隔离有界读 + 严格指针白名单降噪 + 全字段脱敏 + 仅聚合 `info` 不影响 `--strict`，79/79 全绿；Part C 外部记忆单向导入按双盲共识延后至 P3） | discovered_from: Memory-Coexistence-Audit-2026-12-11
+- [x] `[ROADMAP-V1.3]` **v1.3.0 最小高价值闭环（M0-A + M0-B + P1）**：经 Codex + GLM 开工前双盲设计复核（`docs/reviews/2026-12-11-next-roadmap-p1-p3-review-card.md`）收敛，零 Schema 迁移、零 `project.toml` 新键、静态前缀零漂移；落地 `PROJECT_SUMMARY.md` 通用命名去双写瘦身与 `DOC-06` 双文件全量安全/双阈值（>120 行 || >2500 tokens）诊断、只读冷检索 `ac memory search`（参数化 `LIKE ... ESCAPE '\'`、Unicode 码点上限、防 NUL 截断、匹配 `title`/`body`/`origin_why`/`trigger_cond`、默认排除 `quarantined`/`proposed`、共享 `sanitizeTerminalInline` 含 Bidi 剥除）、以及 P1 任务生命周期加固（仓储层封堵 `in_progress → ready/archived` 与直传 `status: "archived"`、`adrRef` 密钥前置阻断与删文件后幂等重放、`ac task list` 默认隐藏 `done`/`archived` 及隐藏数提示、`ac task update`、`ac task cancel --reason` 留存历史证据兼容 `provenance log`）；经 GLM + 冷启动 Codex 双盲代码审计 12/12 项清零（`docs/reviews/2026-12-11-v1.3.0-code-audit-card.md`），85/85 单测 + 6/6 evals + 5 幕 demo + `doctor --strict` 0/0/0 全绿 | discovered_from: Roadmap-Review-2026-12-11
+- [ ] `[DOGFOOD-14D]` **14 天个人 Dogfooding 依从度观察（前 5 天纯基线 + 后 9 天视数据验证 MCP 回执提示）**：第 0 步将本仓核心规则与下阶段任务迁入本机 AC，按仓外本地样本表记录会话级 `primed` / `closed` / `fixups` / `drift`（含失败/断号分母），以真实样本指导 `v1.4.0`（`ac stats` + `completeTask` 拒绝事件脱敏落盘 + L2 扩容/降级） | discovered_from: Roadmap-Review-2026-12-11

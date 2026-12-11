@@ -13,6 +13,7 @@ import {
   type MutationResult,
   type TaskPriority,
   type TaskRecord,
+  type TaskStatus,
 } from "../db/state-store.js";
 import { resolveBoundScope, type BoundScopeResolution } from "../scope/init.js";
 import { assertNoSymlinkSegments } from "../scope/path-safety.js";
@@ -73,15 +74,18 @@ function openWritableStore(bound: BoundScopeResolution): {
   }
 }
 
-function validateAdrRefUnderWorktree(worktreePath: string, rawAdrRef: string): string {
+function normalizeAdrRefString(rawAdrRef: string): string {
   const trimmed = rawAdrRef.trim();
   if (trimmed.length === 0 || isAbsolute(trimmed)) {
     throw new VerificationGateError(
       "INVALID_ADR_REF",
-      `ADR reference must be a non-empty repository-relative file path: "${rawAdrRef}"`,
+      "ADR reference must be a non-empty repository-relative file path",
     );
   }
-  const normalized = normalizePosixRelPath(trimmed);
+  return normalizePosixRelPath(trimmed);
+}
+
+function assertAdrFileExistsUnderWorktree(worktreePath: string, normalized: string): void {
   const checkedAbs = assertNoSymlinkSegments(worktreePath, normalized);
   let stat;
   try {
@@ -101,6 +105,11 @@ function validateAdrRefUnderWorktree(worktreePath: string, rawAdrRef: string): s
       `Referenced ADR path is not a regular file: "${normalized}"`,
     );
   }
+}
+
+function validateAdrRefUnderWorktree(worktreePath: string, rawAdrRef: string): string {
+  const normalized = normalizeAdrRefString(rawAdrRef);
+  assertAdrFileExistsUnderWorktree(worktreePath, normalized);
   return normalized;
 }
 
@@ -170,10 +179,14 @@ export function addScopedTask(
   options: AddScopedTaskOptions,
 ): MutationResult<TaskRecord> & { readonly scope: BoundScopeResolution } {
   const bound = resolveWorkflowBoundScope(options);
+  const adrHasSecret =
+    options.adrRef !== undefined && scanFieldsForSecrets({ adrRef: options.adrRef }).length > 0;
   const validatedAdrRef =
-    options.adrRef !== undefined
-      ? validateAdrRefUnderWorktree(bound.worktreePath, options.adrRef)
-      : undefined;
+    options.adrRef === undefined
+      ? undefined
+      : adrHasSecret
+        ? options.adrRef
+        : validateAdrRefUnderWorktree(bound.worktreePath, options.adrRef);
 
   const { db, store } = openWritableStore(bound);
   try {
@@ -206,15 +219,97 @@ export function listScopedTasks(options: {
   readonly cwd?: string;
   readonly homeDir?: string;
   readonly boundScope?: BoundScopeResolution;
+  readonly statuses?: readonly TaskStatus[];
 } = {}): { readonly scope: BoundScopeResolution; readonly tasks: readonly TaskRecord[] } {
   const bound = resolveWorkflowBoundScope(options);
   const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
   try {
     const store = new AgentCarryStore(db);
-    return { scope: bound, tasks: store.listTasks(bound.projectId, bound.scopeId) };
+    const tasks = store.listTasks(bound.projectId, bound.scopeId);
+    return { scope: bound, tasks: options.statuses === undefined ? tasks : tasks.filter((task) => options.statuses!.includes(task.status)) };
   } finally {
     db.close();
   }
+}
+
+export interface UpdateScopedTaskOptions extends ScopedCommandBaseOptions {
+  readonly taskId: string;
+  readonly expectedRevision: number;
+  readonly title?: string;
+  readonly priority?: TaskPriority;
+  readonly adrRef?: string | null;
+}
+
+export function updateScopedTask(options: UpdateScopedTaskOptions): MutationResult<TaskRecord> & { readonly scope: BoundScopeResolution } {
+  if (options.title === undefined && options.priority === undefined && options.adrRef === undefined) {
+    throw new StoreError("INVALID_TASK", "At least one metadata field is required");
+  }
+  if ("status" in options || "acceptanceCommand" in options || "maxVerifyAttempts" in options) {
+    throw new StoreError("INVALID_TASK", "Task status and acceptance policy cannot be updated here");
+  }
+  const bound = resolveWorkflowBoundScope(options);
+  let normalizedAdrRef: string | null | undefined = options.adrRef;
+  let validateAdrRefHook: ((ref: string) => void) | undefined;
+  if (typeof options.adrRef === "string") {
+    const adrHasSecret = scanFieldsForSecrets({ adrRef: options.adrRef }).length > 0;
+    if (adrHasSecret) {
+      // Forward raw input to repository secret gate so task.write_blocked_secret is audited without echoing plaintext.
+      normalizedAdrRef = options.adrRef;
+    } else if (options.adrRef.trim().length === 0) {
+      normalizedAdrRef = null;
+    } else {
+      normalizedAdrRef = normalizeAdrRefString(options.adrRef);
+      validateAdrRefHook = (ref: string) => assertAdrFileExistsUnderWorktree(bound.worktreePath, ref);
+    }
+  }
+  const { db, store } = openWritableStore(bound);
+  try {
+    const result = store.updateTask({
+      projectId: bound.projectId, scopeId: bound.scopeId, taskId: options.taskId, expectedRevision: options.expectedRevision,
+      ...(options.title !== undefined ? { title: options.title } : {}),
+      ...(options.priority !== undefined ? { priority: options.priority } : {}),
+      ...(normalizedAdrRef !== undefined ? { adrRef: normalizedAdrRef } : {}),
+      ...(validateAdrRefHook !== undefined ? { validateAdrRef: validateAdrRefHook } : {}),
+      actor: options.actor ?? defaultCliActor("cli:task:update"),
+      ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+    });
+    return { ...result, scope: bound };
+  } finally { db.close(); }
+}
+
+export interface CancelScopedTaskOptions extends ScopedCommandBaseOptions {
+  readonly taskId: string;
+  readonly reason: string;
+  readonly expectedRevision?: number;
+}
+
+export function cancelScopedTask(options: CancelScopedTaskOptions): MutationResult<TaskRecord> & { readonly scope: BoundScopeResolution } {
+  const bound = resolveWorkflowBoundScope(options);
+  const { db, store } = openWritableStore(bound);
+  try {
+    const existing = store.getTask(bound.projectId, bound.scopeId, options.taskId);
+    if (!existing) throw new EntityNotFoundError("task", options.taskId);
+    let expectedRevision = options.expectedRevision;
+    if (expectedRevision === undefined && options.idempotencyKey !== undefined) {
+      const prior = store.listScopeAuditEvents(bound.projectId, bound.scopeId, options.taskId)
+        .find((event) => event.eventType === "task.cancelled" && event.idempotencyKey === options.idempotencyKey);
+      if (prior?.beforeJson) {
+        try {
+          const before = JSON.parse(prior.beforeJson) as { revision?: unknown } | null;
+          if (before && typeof before.revision === "number") expectedRevision = before.revision;
+        } catch {
+          // Corrupt historical beforeJson falls back to current revision so store validation handles it safely.
+        }
+      }
+    }
+    const result = store.cancelTask({
+      projectId: bound.projectId, scopeId: bound.scopeId, taskId: options.taskId,
+      expectedRevision: expectedRevision ?? existing.revision, reason: options.reason,
+      actor: options.actor ?? defaultCliActor("cli:task:cancel"),
+      ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+    });
+    return { ...result, scope: bound };
+  } finally { db.close(); }
 }
 
 export function showScopedTask(options: {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -75,6 +75,50 @@ function createCliBuffer(): { io: CliIo; out: () => string; err: () => string } 
 }
 
 describe("AC-011: ac doctor (DOC-01..07 + workspace guardrails WS-01..03), ac distill, and ac import", () => {
+  it("checks the preferred summary with both limits and reports unsafe candidates", () => {
+    const root = createTempDir("agentcarry-summary-");
+    const repoDir = join(root, "repo");
+    const homeDir = join(root, "home");
+    const preferred = join(repoDir, "PROJECT_SUMMARY.md");
+    const legacy = join(repoDir, "项目摘要.md");
+    const findings = () => runDoctor({ cwd: repoDir, homeDir, skipDefaultGlobalConfigs: true })
+      .findings.filter((f) => f.ruleId === "DOC-06");
+    try {
+      initGitRepo(repoDir);
+      writeFileSync(join(repoDir, "ARCHITECTURE.md"), "line\n".repeat(220));
+      assert.equal(findings().length, 0);
+      writeFileSync(legacy, "line\n".repeat(121));
+      assert.ok(findings().some((f) => f.severity === "warn" && f.title.includes("项目摘要.md")));
+      // Coexistence: both files remain scanned (secrets + bloat) and an info notice is emitted (H-1).
+      const fakeSecret = ["ghp", "_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
+      writeFileSync(legacy, `legacy token: ${fakeSecret}\n`);
+      writeFileSync(preferred, "");
+      const coexistEmpty = findings();
+      assert.ok(coexistEmpty.some((f) => f.severity === "info" && f.title.includes("Both PROJECT_SUMMARY.md and 项目摘要.md")));
+      assert.ok(coexistEmpty.some((f) => f.severity === "error" && f.title.includes("secret detected in 项目摘要.md")));
+      writeFileSync(preferred, "short\n");
+      const coexistShort = findings();
+      assert.ok(coexistShort.some((f) => f.severity === "error" && f.title.includes("secret detected in 项目摘要.md")));
+      unlinkSync(legacy);
+      assert.equal(findings().length, 0);
+      writeFileSync(preferred, "line\n".repeat(121));
+      assert.ok(findings().some((f) => f.severity === "warn" && f.title.includes("PROJECT_SUMMARY.md")));
+      writeFileSync(preferred, "汉".repeat(1500));
+      assert.ok(findings().some((f) => f.severity === "warn" && f.detail.includes("tokens")));
+      unlinkSync(preferred);
+      const outside = join(root, "outside.md");
+      writeFileSync(outside, "outside secret content");
+      symlinkSync(outside, preferred);
+      const unsafe = findings();
+      const unsafeFinding = unsafe.find((f) => f.severity === "error" && f.title.includes("PROJECT_SUMMARY.md"));
+      assert.ok(unsafeFinding);
+      assert.ok(Boolean(unsafeFinding.remediation));
+      assert.ok(!JSON.stringify(unsafe).includes("outside secret content"));
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it("detects DOC-01..06 repo hygiene issues and honors repo-declared packageManager deference", () => {
     const root = createTempDir("agentcarry-ac011-doc-");
     const homeDir = join(root, "home");

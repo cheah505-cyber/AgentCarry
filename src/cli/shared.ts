@@ -11,6 +11,16 @@ import { PACKAGE_VERSION } from "../version.js";
 
 export const CLI_VERSION = PACKAGE_VERSION;
 
+/**
+ * Strips C0/C1 control characters, Unicode line separators, and bidirectional
+ * override/isolate controls so untrusted text cannot forge terminal lines.
+ */
+export function sanitizeTerminalInline(text: string): string {
+  return text
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g, " ")
+    .trim();
+}
+
 export interface HumanApprovalRequest {
   readonly action:
     | "task.add.acceptance_command"
