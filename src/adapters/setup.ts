@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   NotAGitRepositoryError,
   ScopeNotInitializedError,
+  hasActiveMemoryBoundaryRule,
   initProject,
   publishFileExclusiveUnderRoot,
   readSmallRegularFileUnderRoot,
@@ -14,7 +15,7 @@ import {
   resolveGitContext,
 } from "../core/index.js";
 import { renderClaudeCodeHookConfig } from "./claude-code.js";
-import { MEMORY_BOUNDARY_RULE_MARKER, renderAgentsRulesBridge } from "./codex-cli.js";
+import { renderAgentsRulesBridge } from "./codex-cli.js";
 import {
   renderCursorMcpConfig,
   renderCursorRulesMdc,
@@ -640,8 +641,7 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
     const state = inspectRepoFileState(
       repoRoot,
       rel,
-      (content) =>
-        /AgentCarry|ac prime/i.test(content) && content.includes(MEMORY_BOUNDARY_RULE_MARKER),
+      (content) => /AgentCarry|ac prime/i.test(content) && hasActiveMemoryBoundaryRule(content),
     );
     const targetPath = join(repoRoot, rel);
     if (state === "missing") {
@@ -781,7 +781,7 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
         repoRoot,
         rulesRel,
         (content) =>
-          /AgentCarry|carry_prime/i.test(content) && content.includes(MEMORY_BOUNDARY_RULE_MARKER),
+          /AgentCarry|carry_prime/i.test(content) && hasActiveMemoryBoundaryRule(content),
       );
       actions.push({
         id: "host-cursor-rules",

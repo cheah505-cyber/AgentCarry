@@ -14,7 +14,7 @@ Use this skill whenever working inside a Git repository initialized with AgentCa
 3. **Human-owned gates**: Never self-approve `--human-approved-policy` or promote L1/scoped-L2 rules yourself. Propose rules into `proposed` and ask the human to approve via CLI or `ac ui`.
 4. **Honest verification**: Never claim a task is complete before `ac verify <id>` passes on the exact final tree and `ac task done <id>` succeeds.
 5. **Zero secrets**: Never pass API keys, tokens, or credentials into `ac handoff`, `ac task`, or `ac memory`.
-6. **Memory boundary**: For project rules and bound task/verify/handoff state, trust authorized repo docs and AgentCarry over host auto-memory or external memory tools (re-run `ac prime` on conflict). Route project rule proposals and handoffs only to `ac` / `carry_*`, never to host/external memory; personal preferences may stay there.
+6. **Memory boundary**: Follow repo docs and approved AgentCarry rules for project conventions, and bound AgentCarry state for tasks/verify/handoffs (re-run `ac prime`). Send rule proposals/handoffs only to `ac` / `carry_memory_propose` / `carry_handoff_save`, never external memory; personal preferences may stay there.
 
 ## Standard Workflow
 

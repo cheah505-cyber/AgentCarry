@@ -74,7 +74,7 @@ function createCliBuffer(): { io: CliIo; out: () => string; err: () => string } 
   };
 }
 
-describe("AC-011: ac doctor (SG-DOC-01..06 + _control WS-01..03), ac distill, and ac import", () => {
+describe("AC-011: ac doctor (DOC-01..07 + workspace guardrails WS-01..03), ac distill, and ac import", () => {
   it("detects DOC-01..06 repo hygiene issues and honors repo-declared packageManager deference", () => {
     const root = createTempDir("agentcarry-ac011-doc-");
     const homeDir = join(root, "home");

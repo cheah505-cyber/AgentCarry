@@ -1,7 +1,11 @@
+import { AGENTS_MEMORY_BOUNDARY_RULE, MEMORY_BOUNDARY_RULE_MARKER } from "../core/index.js";
+
 /**
  * Codex CLI configuration renderer and vendor-neutral AGENTS.md rule bridge (AC-008).
  * Strictly read-only generators: never modify ~/.codex/ or repository files automatically.
  */
+
+export { AGENTS_MEMORY_BOUNDARY_RULE, MEMORY_BOUNDARY_RULE_MARKER };
 
 export interface CodexMcpConfigOptions {
   readonly command?: string;
@@ -58,15 +62,6 @@ export function renderCodexMcpConfig(options: CodexMcpConfigOptions = {}): strin
     "",
   ].join("\n");
 }
-
-/**
- * Stable marker & single-source Memory Boundary clause (MEM-COEXIST-01).
- * Shared across AGENTS.md bridge, Cursor .mdc rules, setup detection, and DOC-07.
- */
-export const MEMORY_BOUNDARY_RULE_MARKER = "Memory Boundary";
-
-export const AGENTS_MEMORY_BOUNDARY_RULE =
-  "6. **Memory Boundary**: For project rules and bound task/verify/handoff state, trust authorized repo docs and AgentCarry over host or external memory (re-run `ac prime`). Route proposals/handoffs only to `ac` / `carry_*`, never external memory; personal preferences may stay there.";
 
 /**
  * Vendor-neutral AGENTS.md rule bridge block usable across Claude Code, Codex CLI,

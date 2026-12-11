@@ -1,8 +1,8 @@
-import { lstatSync, realpathSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-import { readSmallRegularBytesUnderRoot } from "../scope/path-safety.js";
+import { UnsafeFileError, readSmallRegularBytesUnderRoot } from "../scope/path-safety.js";
 import type { DoctorFinding } from "./doctor.js";
 
 /**
@@ -11,13 +11,18 @@ import type { DoctorFinding } from "./doctor.js";
  * - Repo-local scan covers only structured JSON/JSONC MCP config declarations
  *   (`.mcp.json`, `.cursor/mcp.json`, `.gemini/settings.json`).
  * - Host Claude Code MEMORY.md inspection is strictly opt-in via an explicit
- *   single safe project directory segment (`--claude-memory <dir>`), disabled
- *   whenever `skipDefaultGlobalConfigs` is true.
+ *   single safe project directory segment (`--claude-memory=<dir>`), authorized
+ *   once at canonical host home and read via root-pinned `readSmallRegularBytesUnderRoot`
+ *   (no re-authorization via target realpath; disabled whenever `skipDefaultGlobalConfigs` is true).
  * - Never echoes memory prose, env values, raw args, URLs/tokens, host paths,
  *   or raw parse/IO errors into findings.
  */
 
-export const DOC07_MEMORY_BOUNDARY_MARKER = "Memory Boundary";
+export const MEMORY_BOUNDARY_RULE_MARKER = "Memory Boundary";
+export const DOC07_MEMORY_BOUNDARY_MARKER = MEMORY_BOUNDARY_RULE_MARKER;
+
+export const AGENTS_MEMORY_BOUNDARY_RULE =
+  "6. **Memory Boundary**: Follow repo docs and approved AgentCarry rules for project conventions, and bound AgentCarry state for tasks/verify/handoffs (re-run `ac prime`). Send rule proposals/handoffs only to `ac` / `carry_memory_propose` / `carry_handoff_save`, never external memory; personal preferences may stay there.";
 
 export const MAX_MCP_CONFIG_PROBE_BYTES = 128 * 1024;
 export const MAX_CLAUDE_MEMORY_PROBE_BYTES = 64 * 1024;
@@ -27,6 +32,8 @@ export const MAX_POINTER_NON_EMPTY_LINES = 6;
 export const MAX_JSONC_DEPTH = 32;
 export const MAX_JSONC_NODES = 4096;
 export const MAX_MCP_SERVER_ENTRIES = 128;
+
+const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
 
 export type ExternalMemoryCategory =
   | "mem0"
@@ -50,6 +57,8 @@ const REPO_MCP_CONFIG_CANDIDATES: readonly RepoMcpCandidate[] = [
 
 const WINDOWS_RESERVED_BASENAMES = new Set<string>([
   "con",
+  "conin$",
+  "conout$",
   "prn",
   "aux",
   "nul",
@@ -76,7 +85,7 @@ const WINDOWS_RESERVED_BASENAMES = new Set<string>([
 export class InvalidClaudeMemoryDirError extends Error {
   constructor() {
     super(
-      'Invalid "--claude-memory" directory name: must be a single safe directory segment without path separators, ".", "..", colons, control characters, or reserved device names.',
+      'Invalid "--claude-memory" directory name: must be a single safe directory segment without path separators, ".", "..", Windows-forbidden characters, control characters, or reserved device names. Use "--claude-memory=<dir>" when the directory name starts with "-".',
     );
     this.name = "InvalidClaudeMemoryDirError";
   }
@@ -84,8 +93,8 @@ export class InvalidClaudeMemoryDirError extends Error {
 
 /**
  * Validates that a caller-provided Claude project directory name is a single safe
- * path segment (no separators, traversal, drive/UNC markers, control chars, or
- * Windows reserved device names).
+ * path segment across Linux, macOS, and Windows (no separators, traversal, drive/UNC
+ * markers, Windows-forbidden chars, control chars, or NFKC reserved device names).
  */
 export function validateClaudeMemoryProjectDir(rawDir: string): string {
   if (
@@ -99,17 +108,73 @@ export function validateClaudeMemoryProjectDir(rawDir: string): string {
   if (rawDir === "." || rawDir === "..") {
     throw new InvalidClaudeMemoryDirError();
   }
-  if (/[\\/:]/.test(rawDir) || /[\u0000-\u001f\u007f]/.test(rawDir)) {
+  if (/[<>:"/\\|?*]/.test(rawDir) || /[\u0000-\u001f\u007f]/.test(rawDir)) {
     throw new InvalidClaudeMemoryDirError();
   }
   if (rawDir.endsWith(".") || rawDir.endsWith(" ")) {
     throw new InvalidClaudeMemoryDirError();
   }
-  const stem = (rawDir.split(".")[0] ?? rawDir).toLowerCase();
-  if (WINDOWS_RESERVED_BASENAMES.has(stem)) {
+  const normalizedStem = (rawDir.split(".")[0] ?? rawDir).normalize("NFKC").toLowerCase();
+  if (WINDOWS_RESERVED_BASENAMES.has(normalizedStem)) {
     throw new InvalidClaudeMemoryDirError();
   }
   return rawDir;
+}
+
+/**
+ * Strips Markdown fenced code blocks and HTML comments before checking whether
+ * a rule file contains an active Memory Boundary clause (prevents comment or
+ * example-fence false positives).
+ */
+export function stripInactiveMarkdownRegions(markdown: string): string {
+  const lines = markdown.replace(/\r\n/g, "\n").replace(/\r/g, "\n").split("\n");
+  const activeLines: string[] = [];
+  let inFence = false;
+  let fenceChar = "";
+  for (const line of lines) {
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1]![0]!;
+      if (!inFence) {
+        inFence = true;
+        fenceChar = marker;
+      } else if (marker === fenceChar) {
+        inFence = false;
+        fenceChar = "";
+      }
+      continue;
+    }
+    if (!inFence) {
+      activeLines.push(line);
+    }
+  }
+  return activeLines.join("\n").replace(/<!--[\s\S]*?-->/g, "");
+}
+
+/**
+ * Checks whether active (non-fenced, non-commented) Markdown prose contains
+ * either the exact canonical Memory Boundary clause or an active Memory Boundary
+ * rule binding project rules/handoffs away from external memory.
+ */
+export function hasActiveMemoryBoundaryRule(markdown: string): boolean {
+  const active = stripInactiveMarkdownRegions(markdown);
+  if (active.includes(AGENTS_MEMORY_BOUNDARY_RULE)) {
+    return true;
+  }
+  for (const rawLine of active.split("\n")) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#")) {
+      continue;
+    }
+    if (
+      line.includes(MEMORY_BOUNDARY_RULE_MARKER) &&
+      /\b(ac|agentcarry|carry_memory_propose|carry_handoff_save)\b/i.test(line) &&
+      /\b(external|host)\s+memory\b/i.test(line)
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // ---------------------------------------------------------------------------
@@ -129,6 +194,9 @@ class JsoncParseAbort extends Error {
 }
 
 export function parseStrictJsoncObject(rawInput: string): Record<string, JsoncValue> | null {
+  if (typeof rawInput !== "string" || Buffer.byteLength(rawInput, "utf8") > MAX_MCP_CONFIG_PROBE_BYTES) {
+    return null;
+  }
   const input = rawInput.startsWith("\uFEFF") ? rawInput.slice(1) : rawInput;
   const len = input.length;
   let pos = 0;
@@ -150,10 +218,14 @@ export function parseStrictJsoncObject(rawInput: string): Record<string, JsoncVa
       }
       if (ch === 0x2f && pos + 1 < len) {
         const next = input.charCodeAt(pos + 1);
-        // Line comment: //
+        // Line comment: // ends at LF or CR
         if (next === 0x2f) {
           pos += 2;
-          while (pos < len && input.charCodeAt(pos) !== 0x0a) {
+          while (pos < len) {
+            const c = input.charCodeAt(pos);
+            if (c === 0x0a || c === 0x0d) {
+              break;
+            }
             pos += 1;
           }
           continue;
@@ -317,7 +389,6 @@ export function parseStrictJsoncObject(rawInput: string): Record<string, JsoncVa
       skipWsAndComments();
       const key = parseString();
       if (Object.prototype.hasOwnProperty.call(obj, key)) {
-        // Reject duplicate keys across the entire document.
         throw new JsoncParseAbort();
       }
       skipWsAndComments();
@@ -340,7 +411,6 @@ export function parseStrictJsoncObject(rawInput: string): Record<string, JsoncVa
         pos += 1;
         skipWsAndComments();
         if (pos < len && input.charCodeAt(pos) === 0x7d) {
-          // Legal JSONC trailing comma before '}'
           pos += 1;
           return obj;
         }
@@ -379,7 +449,6 @@ export function parseStrictJsoncObject(rawInput: string): Record<string, JsoncVa
         pos += 1;
         skipWsAndComments();
         if (pos < len && input.charCodeAt(pos) === 0x5d) {
-          // Legal JSONC trailing comma before ']'
           pos += 1;
           return arr;
         }
@@ -445,7 +514,7 @@ export function parseStrictJsoncObject(rawInput: string): Record<string, JsoncVa
 }
 
 // ---------------------------------------------------------------------------
-// Whitelisted external memory MCP classification (no env/headers/arbitrary args)
+// Whitelisted external memory MCP classification (strict shape, no env/arbitrary args)
 // ---------------------------------------------------------------------------
 
 function isPlainRecord(value: JsoncValue | undefined): value is Record<string, JsoncValue> {
@@ -461,123 +530,161 @@ function stripExecutablePathAndExt(rawCommand: string): string {
   return base.toLowerCase().replace(/\.(exe|cmd|bat|mjs|cjs|js|py|sh)$/i, "");
 }
 
-function stripPackageVersionSuffix(rawPkg: string): string {
-  const trimmed = rawPkg.trim();
+function stripDockerImageTag(rawImage: string): string {
+  const trimmed = rawImage.trim();
   if (!trimmed) {
     return "";
+  }
+  // Remove optional @sha256:... digest first
+  const withoutDigest = trimmed.split("@")[0] ?? trimmed;
+  const lastSlash = withoutDigest.lastIndexOf("/");
+  const lastColon = withoutDigest.lastIndexOf(":");
+  // Only strip :tag when ':' appears AFTER the final '/' (preserves registry:port/org/img)
+  const withoutTag = lastColon > lastSlash ? withoutDigest.slice(0, lastColon) : withoutDigest;
+  return withoutTag.toLowerCase();
+}
+
+function stripPackageVersionSuffix(rawPkg: string): string | null {
+  const trimmed = rawPkg.trim();
+  if (!trimmed || /\s/.test(trimmed)) {
+    return null;
   }
   // Scoped npm package: @scope/name@1.2.3 -> @scope/name
   if (trimmed.startsWith("@")) {
     const slashIdx = trimmed.indexOf("/");
-    if (slashIdx > 0) {
-      const versionAt = trimmed.indexOf("@", slashIdx + 1);
-      return (versionAt > 0 ? trimmed.slice(0, versionAt) : trimmed).toLowerCase();
+    if (slashIdx <= 1 || slashIdx === trimmed.length - 1) {
+      return null;
     }
+    const versionAt = trimmed.indexOf("@", slashIdx + 1);
+    const cleaned = (versionAt > 0 ? trimmed.slice(0, versionAt) : trimmed).toLowerCase();
+    return cleaned.includes("=") ? null : cleaned;
   }
-  // Docker image: repo/name:tag -> repo/name
-  const withoutColon = trimmed.split(":")[0] ?? trimmed;
-  // Python / npm version specifiers: pkg==1.0, pkg>=1.0, pkg@1.0
-  const withoutSpec = withoutColon.split(/(?:==|>=|<=|~=|!=|@)/)[0] ?? withoutColon;
-  return withoutSpec.toLowerCase();
+  // Python / npm version specifiers: pkg==1.0, pkg>=1.0, pkg<=1.0, pkg~=1.0, pkg!=1.0, pkg@1.0
+  const versionSplit = /^(?<name>[A-Za-z0-9._-]+)(?:(?:==|>=|<=|~=|!=|@).+)?$/.exec(trimmed);
+  if (!versionSplit?.groups?.["name"]) {
+    return null;
+  }
+  return versionSplit.groups["name"].toLowerCase();
 }
 
-function classifyIdentifier(raw: string): ExternalMemoryCategory | null {
+const EXACT_PACKAGE_OR_BIN_MAP: ReadonlyMap<string, ExternalMemoryCategory> = new Map<
+  string,
+  ExternalMemoryCategory
+>(
+  Object.entries({
+    mem0: "mem0",
+    mem0ai: "mem0",
+    "mem0-mcp": "mem0",
+    "mem0_mcp": "mem0",
+    "mcp-mem0": "mem0",
+    "mem0-mcp-server": "mem0",
+    openmemory: "mem0",
+    "openmemory-mcp": "mem0",
+    "openmemory-mcp-server": "mem0",
+    "@mem0/mcp": "mem0",
+    "@mem0/openmemory": "mem0",
+    hindsight: "hindsight",
+    "hindsight-mcp": "hindsight",
+    hindsight_mcp: "hindsight",
+    "mcp-hindsight": "hindsight",
+    "hindsight-mcp-server": "hindsight",
+    "@vectorize-io/hindsight": "hindsight",
+    "@vectorize-io/hindsight-mcp": "hindsight",
+    zep: "zep",
+    "zep-mcp": "zep",
+    "zep_mcp": "zep",
+    "mcp-zep": "zep",
+    "zep-mcp-server": "zep",
+    graphiti: "zep",
+    "graphiti-mcp": "zep",
+    "graphiti-mcp-server": "zep",
+    "@getzep/mcp": "zep",
+    "@getzep/zep-mcp": "zep",
+    supermemory: "supermemory",
+    "supermemory-mcp": "supermemory",
+    "mcp-supermemory": "supermemory",
+    "supermemory-mcp-server": "supermemory",
+    "@supermemory/mcp": "supermemory",
+    "basic-memory": "basic-memory",
+    basic_memory: "basic-memory",
+    basicmemory: "basic-memory",
+    letta: "letta",
+    "letta-mcp": "letta",
+    "letta-mcp-server": "letta",
+    memgpt: "letta",
+    "@letta-ai/mcp": "letta",
+    "@modelcontextprotocol/server-memory": "generic-memory-mcp",
+    "server-memory": "generic-memory-mcp",
+    "mcp-memory-service": "generic-memory-mcp",
+    mcp_memory_service: "generic-memory-mcp",
+    "memory-mcp": "generic-memory-mcp",
+    "mcp-memory": "generic-memory-mcp",
+  }),
+);
+
+function classifyExactPackageOrBinary(raw: string): ExternalMemoryCategory | null {
   const norm = raw.trim().toLowerCase();
   if (!norm) {
     return null;
   }
-
-  // Exact scoped/full package names & known executable/server identifiers
+  const exact = EXACT_PACKAGE_OR_BIN_MAP.get(norm);
+  if (exact) {
+    return exact;
+  }
+  // Python dotted module roots such as `mem0.mcp_server` or `hindsight_mcp.server`
+  if (norm.includes(".") && !norm.includes("/") && !norm.startsWith("@")) {
+    const rootMod = norm.split(".")[0] ?? "";
+    const fromRoot = EXACT_PACKAGE_OR_BIN_MAP.get(rootMod);
+    if (fromRoot) {
+      return fromRoot;
+    }
+  }
+  // Scoped official org packages only
+  if (norm.startsWith("@mem0/")) {
+    return "mem0";
+  }
+  if (norm.startsWith("@getzep/")) {
+    return "zep";
+  }
+  if (norm.startsWith("@supermemory/")) {
+    return "supermemory";
+  }
+  if (norm.startsWith("@letta-ai/")) {
+    return "letta";
+  }
+  // Symmetric known MCP package prefixes (excludes arbitrary UI libraries like @example/supermemory-ui)
   if (
-    norm === "mem0" ||
-    norm === "mem0ai" ||
-    norm === "mem0-mcp" ||
-    norm === "mcp-mem0" ||
-    norm === "openmemory" ||
-    norm.startsWith("@mem0/") ||
-    norm.startsWith("mem0-") ||
-    norm.endsWith("-mem0") ||
-    norm.includes("/mem0-mcp") ||
-    norm.includes("/openmemory")
+    norm.startsWith("mem0-mcp") ||
+    norm.startsWith("openmemory-mcp")
   ) {
     return "mem0";
   }
-
-  if (
-    norm === "hindsight" ||
-    norm === "hindsight-mcp" ||
-    norm === "mcp-hindsight" ||
-    norm === "@vectorize-io/hindsight" ||
-    norm.startsWith("hindsight-") ||
-    norm.endsWith("-hindsight") ||
-    norm.includes("/hindsight")
-  ) {
+  if (norm.startsWith("hindsight-mcp") || norm.startsWith("hindsight_mcp")) {
     return "hindsight";
   }
-
-  if (
-    norm === "zep" ||
-    norm === "zep-mcp" ||
-    norm === "mcp-zep" ||
-    norm === "graphiti" ||
-    norm === "graphiti-mcp" ||
-    norm.startsWith("@getzep/") ||
-    norm.includes("/graphiti")
-  ) {
+  if (norm.startsWith("zep-mcp") || norm.startsWith("graphiti-mcp")) {
     return "zep";
   }
-
-  if (
-    norm === "supermemory" ||
-    norm === "supermemory-mcp" ||
-    norm === "mcp-supermemory" ||
-    norm.startsWith("@supermemory/") ||
-    norm.includes("/supermemory")
-  ) {
+  if (norm.startsWith("supermemory-mcp")) {
     return "supermemory";
   }
-
-  if (
-    norm === "basic-memory" ||
-    norm === "basic_memory" ||
-    norm === "basicmemory" ||
-    norm.includes("/basic-memory")
-  ) {
-    return "basic-memory";
-  }
-
-  if (
-    norm === "letta" ||
-    norm === "letta-mcp" ||
-    norm === "memgpt" ||
-    norm.startsWith("@letta-ai/") ||
-    norm.includes("/letta")
-  ) {
-    return "letta";
-  }
-
-  if (
-    norm === "@modelcontextprotocol/server-memory" ||
-    norm === "server-memory" ||
-    norm === "mcp-memory-service" ||
-    norm === "memory-mcp" ||
-    norm === "mcp-memory" ||
-    norm === "mcp_memory_service" ||
-    norm.includes("/server-memory") ||
-    norm.includes("/mcp-memory-service")
-  ) {
-    return "generic-memory-mcp";
-  }
-
   return null;
 }
 
+function classifyDockerImage(rawImage: string): ExternalMemoryCategory | null {
+  const cleaned = stripDockerImageTag(rawImage);
+  if (!cleaned) {
+    return null;
+  }
+  const imageName = cleaned.split("/").pop() ?? cleaned;
+  return classifyExactPackageOrBinary(imageName);
+}
+
 function classifyServerKey(serverKey: string): ExternalMemoryCategory | null {
-  const direct = classifyIdentifier(serverKey);
+  const direct = classifyExactPackageOrBinary(serverKey);
   if (direct) {
     return direct;
   }
-  // Token-level check for compound server keys like "my-mem0-server" or "local_hindsight"
   const tokens = serverKey
     .toLowerCase()
     .split(/[^a-z0-9]+/)
@@ -602,157 +709,298 @@ function classifyServerKey(serverKey: string): ExternalMemoryCategory | null {
   return null;
 }
 
-const KNOWN_PACKAGE_RUNNERS = new Set<string>([
-  "npx",
-  "npm",
-  "pnpm",
-  "pnpx",
-  "bunx",
-  "uvx",
-  "pipx",
-  "uv",
-  "python",
-  "python3",
-  "node",
-  "deno",
-  "docker",
-]);
-
-function extractRunnerPackageTarget(runner: string, rawArgs: readonly JsoncValue[]): string | null {
+function extractRunnerTargets(runner: string, rawArgs: readonly JsoncValue[]): string[] {
   const args: string[] = [];
   for (const item of rawArgs) {
     if (typeof item !== "string") {
-      return null;
+      return [];
     }
     args.push(item);
   }
   if (args.length === 0) {
-    return null;
+    return [];
   }
 
-  let i = 0;
-
-  // Handle subcommand wrappers like `npm exec`, `pnpm dlx`, `uv tool run`, `uv run`, `docker run`
-  if (runner === "npm" && (args[0] === "exec" || args[0] === "x")) {
-    i = 1;
-  } else if (runner === "pnpm" && (args[0] === "dlx" || args[0] === "exec")) {
-    i = 1;
-  } else if (runner === "uv") {
-    if (args[0] === "tool" && args[1] === "run") {
-      i = 2;
-    } else if (args[0] === "run") {
-      i = 1;
-    } else {
-      return null;
-    }
-  } else if (runner === "pipx" && args[0] === "run") {
-    i = 1;
-  } else if (runner === "docker" && args[0] === "run") {
-    i = 1;
-  } else if (runner === "deno" && args[0] === "run") {
-    i = 1;
-  }
-
-  // Flags that consume a following argument (without being the package target itself)
-  const flagsTakingValue = new Set<string>([
-    "-p",
-    "--package",
-    "--from",
-    "--with",
-    "--python",
-    "-c",
-    "--config",
-    "-e",
-    "--env",
-    "-v",
-    "--volume",
-    "--name",
-    "--network",
-    "-w",
-    "--workdir",
-    "-u",
-    "--user",
-    "--entrypoint",
-    "--platform",
-  ]);
-
-  while (i < args.length) {
-    const token = args[i]!.trim();
-    if (!token) {
-      i += 1;
-      continue;
-    }
-    if (token === "--") {
-      i += 1;
-      break;
-    }
-    // python -m <module>
-    if ((runner === "python" || runner === "python3") && token === "-m") {
-      const mod = args[i + 1]?.trim();
-      return mod && !mod.includes("=") ? stripPackageVersionSuffix(mod) : null;
-    }
-    // npx -p <pkg> or uvx --from <pkg>
-    if (
-      (runner === "npx" || runner === "pnpx" || runner === "bunx" || runner === "uvx" || runner === "uv") &&
-      (token === "-p" || token === "--package" || token === "--from")
-    ) {
-      const pkg = args[i + 1]?.trim();
-      return pkg && !pkg.includes("=") ? stripPackageVersionSuffix(pkg) : null;
-    }
-    if (token.startsWith("-")) {
-      if (!token.includes("=") && flagsTakingValue.has(token)) {
-        i += 2;
-      } else {
-        i += 1;
+  // 1) python / python3: ONLY accept `-m <module>` (never `-c` scripts or script business args)
+  if (runner === "python" || runner === "python3") {
+    let i = 0;
+    const pyBoolFlags = new Set(["-u", "-B", "-E", "-s", "-S", "-O", "-OO", "-I"]);
+    while (i < args.length) {
+      const tok = args[i]!.trim();
+      if (tok === "-m") {
+        const mod = args[i + 1]?.trim();
+        const pkg = mod ? stripPackageVersionSuffix(mod) : null;
+        return pkg ? [pkg] : [];
       }
-      continue;
+      if (pyBoolFlags.has(tok)) {
+        i += 1;
+        continue;
+      }
+      return [];
     }
-    // First positional target only — never scan subsequent arbitrary business args
-    if (token.includes("=") || /\s/.test(token)) {
-      return null;
-    }
-    if (runner === "node") {
-      return stripExecutablePathAndExt(token);
-    }
-    return stripPackageVersionSuffix(token);
+    return [];
   }
 
-  if (i < args.length) {
-    const postSep = args[i]!.trim();
-    if (!postSep || postSep.includes("=") || /\s/.test(postSep)) {
-      return null;
+  // 2) npx / pnpx / bunx / npm exec / pnpm dlx
+  if (
+    runner === "npx" ||
+    runner === "pnpx" ||
+    runner === "bunx" ||
+    runner === "npm" ||
+    runner === "pnpm"
+  ) {
+    let i = 0;
+    if (runner === "npm") {
+      if (args[0] === "exec" || args[0] === "x") {
+        i = 1;
+      } else {
+        return [];
+      }
+    } else if (runner === "pnpm") {
+      if (args[0] === "dlx" || args[0] === "exec") {
+        i = 1;
+      } else {
+        return [];
+      }
     }
-    return stripPackageVersionSuffix(postSep);
+    const boolFlags = new Set([
+      "-y",
+      "--yes",
+      "-q",
+      "--quiet",
+      "--no-install",
+      "--prefer-offline",
+      "--ignore-existing",
+    ]);
+    while (i < args.length) {
+      const tok = args[i]!.trim();
+      if (!tok) {
+        i += 1;
+        continue;
+      }
+      if (tok === "--") {
+        const next = args[i + 1]?.trim();
+        const pkg = next ? stripPackageVersionSuffix(next) : null;
+        return pkg ? [pkg] : [];
+      }
+      if (boolFlags.has(tok)) {
+        i += 1;
+        continue;
+      }
+      if (tok.startsWith("-")) {
+        // Unknown or ambiguous flag (e.g. `-p` / `--package` alters executed command): skip conservatively
+        return [];
+      }
+      const pkg = stripPackageVersionSuffix(tok);
+      return pkg ? [pkg] : [];
+    }
+    return [];
   }
-  return null;
+
+  // 3) uvx / uv (tool run | run) / pipx run
+  if (runner === "uvx" || runner === "uv" || runner === "pipx") {
+    let i = 0;
+    if (runner === "uv") {
+      if (args[0] === "tool" && args[1] === "run") {
+        i = 2;
+      } else if (args[0] === "run") {
+        i = 1;
+      } else {
+        return [];
+      }
+    } else if (runner === "pipx") {
+      if (args[0] === "run") {
+        i = 1;
+      } else {
+        return [];
+      }
+    }
+    const targets: string[] = [];
+    const uvBoolFlags = new Set(["-q", "--quiet", "--no-cache", "--refresh", "--isolated", "--no-project"]);
+    const uvValueSkipFlags = new Set(["-p", "--python", "--directory", "--project", "--index-url"]);
+    const uvPkgFlags = new Set(["--from", "--with"]);
+    while (i < args.length) {
+      const tok = args[i]!.trim();
+      if (!tok) {
+        i += 1;
+        continue;
+      }
+      if (tok === "--") {
+        const next = args[i + 1]?.trim();
+        const pkg = next ? stripPackageVersionSuffix(next) : null;
+        if (pkg) {
+          targets.push(pkg);
+        }
+        return targets;
+      }
+      if (uvBoolFlags.has(tok)) {
+        i += 1;
+        continue;
+      }
+      if (tok.startsWith("--from=") || tok.startsWith("--with=")) {
+        const val = tok.slice(tok.indexOf("=") + 1);
+        const pkg = stripPackageVersionSuffix(val);
+        if (pkg) {
+          targets.push(pkg);
+        }
+        i += 1;
+        continue;
+      }
+      if (uvPkgFlags.has(tok)) {
+        const val = args[i + 1];
+        if (val === undefined) {
+          return targets;
+        }
+        const pkg = stripPackageVersionSuffix(val);
+        if (pkg) {
+          targets.push(pkg);
+        }
+        i += 2;
+        continue;
+      }
+      if (uvValueSkipFlags.has(tok)) {
+        i += 2;
+        continue;
+      }
+      if (tok.startsWith("--python=") || tok.startsWith("--directory=") || tok.startsWith("--project=")) {
+        i += 1;
+        continue;
+      }
+      if (tok.startsWith("-")) {
+        // Unknown flag: stop scanning positional args conservatively, return already-collected --from/--with targets
+        return targets;
+      }
+      const pkg = stripPackageVersionSuffix(tok);
+      if (pkg) {
+        targets.push(pkg);
+      }
+      return targets;
+    }
+    return targets;
+  }
+
+  // 4) docker run
+  if (runner === "docker") {
+    if (args[0] !== "run") {
+      return [];
+    }
+    const dockerBoolFlags = new Set(["-i", "-t", "-it", "-ti", "--rm", "-d", "--detach", "--init"]);
+    const dockerValueFlags = new Set([
+      "-e",
+      "--env",
+      "--env-file",
+      "-v",
+      "--volume",
+      "-p",
+      "--publish",
+      "--name",
+      "--network",
+      "-w",
+      "--workdir",
+      "-u",
+      "--user",
+      "--entrypoint",
+      "--platform",
+      "--restart",
+      "--label",
+      "-l",
+      "--memory",
+      "-m",
+      "--cpus",
+    ]);
+    let i = 1;
+    while (i < args.length) {
+      const tok = args[i]!.trim();
+      if (!tok) {
+        i += 1;
+        continue;
+      }
+      if (dockerBoolFlags.has(tok)) {
+        i += 1;
+        continue;
+      }
+      if (dockerValueFlags.has(tok)) {
+        i += 2;
+        continue;
+      }
+      if (tok.startsWith("--") && tok.includes("=")) {
+        const flagName = tok.slice(0, tok.indexOf("="));
+        if (dockerValueFlags.has(flagName)) {
+          i += 1;
+          continue;
+        }
+        return [];
+      }
+      if (tok.startsWith("-")) {
+        return [];
+      }
+      return [tok];
+    }
+    return [];
+  }
+
+  // 5) node / deno run: only inspect first positional script basename
+  if (runner === "node" || runner === "deno") {
+    let i = 0;
+    if (runner === "deno") {
+      if (args[0] !== "run") {
+        return [];
+      }
+      i = 1;
+    }
+    while (i < args.length) {
+      const tok = args[i]!.trim();
+      if (!tok) {
+        i += 1;
+        continue;
+      }
+      if (tok.startsWith("-")) {
+        return [];
+      }
+      const base = stripExecutablePathAndExt(tok);
+      return base ? [base] : [];
+    }
+    return [];
+  }
+
+  return [];
 }
 
-function classifyUrlHost(rawUrl: string): ExternalMemoryCategory | null {
+function parseStrictHttpUrl(rawUrl: string): URL | null {
+  const trimmed = rawUrl.trim();
+  // Require explicit `http://` or `https://` authority prefix (reject malformed `https:mem0.ai`)
+  if (!/^https?:\/\//i.test(trimmed)) {
+    return null;
+  }
   try {
-    const parsed = new URL(rawUrl.trim());
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    const parsed = new URL(trimmed);
+    if ((parsed.protocol !== "http:" && parsed.protocol !== "https:") || !parsed.hostname) {
       return null;
     }
-    const host = parsed.hostname.toLowerCase();
-    if (host === "mem0.ai" || host.endsWith(".mem0.ai")) {
-      return "mem0";
-    }
-    if (host === "supermemory.ai" || host.endsWith(".supermemory.ai")) {
-      return "supermemory";
-    }
-    if (host === "getzep.com" || host.endsWith(".getzep.com")) {
-      return "zep";
-    }
-    if (host === "hindsight.vectorize.io" || host.endsWith(".hindsight.ai")) {
-      return "hindsight";
-    }
-    if (host === "letta.com" || host.endsWith(".letta.com")) {
-      return "letta";
-    }
-    return null;
+    return parsed;
   } catch {
     return null;
   }
+}
+
+function classifyUrlHost(parsedUrl: URL): ExternalMemoryCategory | null {
+  const host = parsedUrl.hostname.toLowerCase();
+  if (host === "mem0.ai" || host.endsWith(".mem0.ai")) {
+    return "mem0";
+  }
+  if (host === "supermemory.ai" || host.endsWith(".supermemory.ai")) {
+    return "supermemory";
+  }
+  if (host === "getzep.com" || host.endsWith(".getzep.com")) {
+    return "zep";
+  }
+  if (host === "hindsight.vectorize.io" || host.endsWith(".hindsight.ai")) {
+    return "hindsight";
+  }
+  if (host === "letta.com" || host.endsWith(".letta.com")) {
+    return "letta";
+  }
+  return null;
 }
 
 export function classifyExternalMemoryServer(
@@ -767,36 +1015,53 @@ export function classifyExternalMemoryServer(
     return null;
   }
 
+  // Validate recognizable transport declaration shape BEFORE classifying by key or package
+  const commandStr =
+    typeof entry["command"] === "string" && entry["command"].trim().length > 0
+      ? entry["command"].trim()
+      : null;
+
+  const rawUrlVal =
+    typeof entry["url"] === "string"
+      ? entry["url"]
+      : typeof entry["serverUrl"] === "string"
+        ? entry["serverUrl"]
+        : typeof entry["httpUrl"] === "string"
+          ? entry["httpUrl"]
+          : null;
+  const parsedUrl = rawUrlVal !== null ? parseStrictHttpUrl(rawUrlVal) : null;
+
+  if (commandStr === null && parsedUrl === null) {
+    return null;
+  }
+
   const fromKey = classifyServerKey(serverKey);
   if (fromKey) {
     return fromKey;
   }
 
-  const commandVal = entry["command"];
-  if (typeof commandVal === "string") {
-    const cmdBase = stripExecutablePathAndExt(commandVal);
-    const fromCmd = classifyIdentifier(cmdBase);
+  if (commandStr !== null) {
+    const cmdBase = stripExecutablePathAndExt(commandStr);
+    const fromCmd = classifyExactPackageOrBinary(cmdBase);
     if (fromCmd) {
       return fromCmd;
     }
-    if (KNOWN_PACKAGE_RUNNERS.has(cmdBase) && Array.isArray(entry["args"])) {
-      const target = extractRunnerPackageTarget(cmdBase, entry["args"]);
-      if (target) {
-        const fromPkg = classifyIdentifier(target);
-        if (fromPkg) {
-          return fromPkg;
+    if (Array.isArray(entry["args"])) {
+      const targets = extractRunnerTargets(cmdBase, entry["args"]);
+      for (const target of targets) {
+        const matched =
+          cmdBase === "docker"
+            ? classifyDockerImage(target)
+            : classifyExactPackageOrBinary(target);
+        if (matched) {
+          return matched;
         }
       }
     }
   }
 
-  const urlVal = typeof entry["url"] === "string"
-    ? entry["url"]
-    : typeof entry["serverUrl"] === "string"
-      ? entry["serverUrl"]
-      : null;
-  if (urlVal) {
-    const fromHost = classifyUrlHost(urlVal);
+  if (parsedUrl !== null) {
+    const fromHost = classifyUrlHost(parsedUrl);
     if (fromHost) {
       return fromHost;
     }
@@ -806,11 +1071,11 @@ export function classifyExternalMemoryServer(
 }
 
 // ---------------------------------------------------------------------------
-// Strict whole-file Claude MEMORY.md pointer whitelist
+// Strict whole-line Claude MEMORY.md pointer whitelist
 // ---------------------------------------------------------------------------
 
 export interface ClaudeMemoryAnalysis {
-  readonly status: "empty" | "pointer_only" | "substantive";
+  readonly status: "empty" | "empty_within_window" | "pointer_only" | "substantive";
   readonly inspectedNonEmptyLines: number;
 }
 
@@ -825,32 +1090,36 @@ function isAllowedAgentCarryPointerLine(line: string): boolean {
   if (line.length > 220) {
     return false;
   }
-  const stripped = line.replace(/^[-*]\s+/, "").trim();
-  const mentionsAc = /\bac\s+prime\b|agentcarry/i.test(stripped);
-  if (!mentionsAc) {
-    return false;
-  }
-  const isGuidance =
-    /\b(project\s+rules|task\s+state|verification|handoff|win\s+over|live\s+in|managed\s+by|source\s+of\s+truth|run\s+`?ac\s+prime`?)\b/i.test(
-      stripped,
-    ) || /(?:项目规范|项目规则|任务状态|验收|交接|统一由|权威|以\s*AgentCarry\s*为准)/.test(stripped);
-  return isGuidance;
+  return (
+    /^(?:[-*]\s+)?project\s+rules(?:,\s*task\s+state(?:,\s*verification)?)?:\s*run\s+`?ac\s+prime(?:\s+--changed)?`?(?:;\s*the\s+repo\s+and\s+`?ac`?\s+win\s+over\s+anything\s+recalled\s+here)?\.?$/i.test(
+      line,
+    ) ||
+    /^(?:[-*]\s+)?project\s+rules(?:,\s*tasks?(?:,?\s*(?:and\s+)?handoffs?)?)?\s+(?:live\s+in|are\s+managed\s+by)\s+agentcarry\s*\(\s*(?:run\s+)?`?ac\s+prime(?:\s+--changed)?`?\s*\)\.?$/i.test(
+      line,
+    ) ||
+    /^(?:[-*]\s+)?本项目(?:规则|规范)(?:、任务)?(?:[与和]交接)?统一由\s*AgentCarry\s*管理(?:[（(](?:执行\s*)?`?ac\s+prime(?:\s+--changed)?`?[）)])?[。.]?$/.test(
+      line,
+    )
+  );
 }
 
 function isAllowedPersonalBoundaryLine(line: string): boolean {
   if (line.length > 220) {
     return false;
   }
-  const stripped = line.replace(/^[-*]\s+/, "").trim();
-  return (
-    /\b(keep\s+this\s+file\s+to\s+personal\s+preferences?|personal\s+preferences?\s+only)\b/i.test(
-      stripped,
-    ) ||
-    /\b(do\s+not|don't|never)\s+(save|store|write|record)\s+project\b/i.test(stripped) ||
-    /(?:仅保留个人偏好|只留个人偏好|勿在此(?:记录|保存|写入)项目|不要在此(?:记录|保存|写入)项目)/.test(
-      stripped,
-    )
+  const nounGroup =
+    "(?:rules|tasks?|task\\s+state|verification|handoffs?|credentials?)(?:,\\s*(?:rules|tasks?|task\\s+state|verification|handoffs?|credentials?))*(?:,?\\s*(?:or|and)\\s+(?:rules|tasks?|task\\s+state|verification|handoffs?|credentials?))?";
+  const keepRe = new RegExp(
+    `^(?:[-*]\\s+)?keep\\s+this\\s+file\\s+to\\s+personal\\s+preferences?(?:;\\s*(?:do\\s+not|don't|never)\\s+(?:save|store|write|record)\\s+project\\s+${nounGroup}\\s+here)?\\.?$`,
+    "i",
   );
+  const forbidRe = new RegExp(
+    `^(?:[-*]\\s+)?(?:do\\s+not|don't|never)\\s+(?:save|store|write|record)\\s+project\\s+${nounGroup}\\s+here\\.?$`,
+    "i",
+  );
+  const zhRe =
+    /^(?:[-*]\s+)?(?:仅|只)保留个人偏好(?:[；;，,]\s*(?:(?:勿|不要)在此(?:记录|保存|写入)项目(?:规范|规则|任务|状态|进度|凭据)(?:[、,，与和或]+(?:规范|规则|任务|状态|进度|凭据))*))?[。.]?$/;
+  return keepRe.test(line) || forbidRe.test(line) || zhRe.test(line);
 }
 
 export function analyzeClaudeMemoryContent(rawText: string): ClaudeMemoryAnalysis {
@@ -860,7 +1129,10 @@ export function analyzeClaudeMemoryContent(rawText: string): ClaudeMemoryAnalysi
   const nonEmptyLines = inspectedLines.map((l) => l.trim()).filter((l) => l.length > 0);
 
   if (nonEmptyLines.length === 0) {
-    return { status: "empty", inspectedNonEmptyLines: 0 };
+    return {
+      status: allLines.length > MAX_CLAUDE_MEMORY_INSPECTED_LINES ? "empty_within_window" : "empty",
+      inspectedNonEmptyLines: 0,
+    };
   }
 
   const byteLen = Buffer.byteLength(withoutBom, "utf8");
@@ -871,20 +1143,39 @@ export function analyzeClaudeMemoryContent(rawText: string): ClaudeMemoryAnalysi
     allLines.length <= MAX_CLAUDE_MEMORY_INSPECTED_LINES &&
     nonEmptyLines.length <= MAX_POINTER_NON_EMPTY_LINES
   ) {
-    let hasPointerLine = false;
+    let headingCount = 0;
+    let pointerCount = 0;
+    let boundaryCount = 0;
     let allAllowed = true;
     for (const line of nonEmptyLines) {
-      if (isAllowedAgentCarryPointerLine(line)) {
-        hasPointerLine = true;
+      if (isAllowedPointerHeading(line)) {
+        headingCount += 1;
+        if (headingCount > 1) {
+          allAllowed = false;
+          break;
+        }
         continue;
       }
-      if (isAllowedPointerHeading(line) || isAllowedPersonalBoundaryLine(line)) {
+      if (isAllowedAgentCarryPointerLine(line)) {
+        pointerCount += 1;
+        if (pointerCount > 2) {
+          allAllowed = false;
+          break;
+        }
+        continue;
+      }
+      if (isAllowedPersonalBoundaryLine(line)) {
+        boundaryCount += 1;
+        if (boundaryCount > 2) {
+          allAllowed = false;
+          break;
+        }
         continue;
       }
       allAllowed = false;
       break;
     }
-    if (allAllowed && hasPointerLine) {
+    if (allAllowed && pointerCount >= 1) {
       return { status: "pointer_only", inspectedNonEmptyLines: nonEmptyLines.length };
     }
   }
@@ -896,28 +1187,32 @@ export function analyzeClaudeMemoryContent(rawText: string): ClaudeMemoryAnalysi
 // DOC-07 orchestrator
 // ---------------------------------------------------------------------------
 
-function readSelectedClaudeMemorySafe(hostHome: string, projectDirName: string): string | null {
+type SelectedClaudeMemoryProbeResult =
+  | { readonly kind: "absent" }
+  | { readonly kind: "oversize" }
+  | { readonly kind: "content"; readonly text: string };
+
+function readSelectedClaudeMemorySafe(
+  hostHome: string,
+  projectDirName: string,
+): SelectedClaudeMemoryProbeResult {
   try {
-    const claudeDir = join(hostHome, ".claude");
-    const claudeStat = lstatSync(claudeDir);
-    if (claudeStat.isSymbolicLink() || !claudeStat.isDirectory()) {
-      return null;
-    }
-    const projectsDir = join(claudeDir, "projects");
-    const projectsStat = lstatSync(projectsDir);
-    if (projectsStat.isSymbolicLink() || !projectsStat.isDirectory()) {
-      return null;
-    }
-    const canonicalProjectsRoot = realpathSync.native(projectsDir);
+    // Authorize canonical host home ONCE; pin every segment under it via readSmallRegularBytesUnderRoot
+    // so `.claude`, `projects`, `<dir>`, `memory`, and `MEMORY.md` cannot escape via symlink or swap.
+    const canonicalHostHome = realpathSync.native(hostHome);
     const result = readSmallRegularBytesUnderRoot(
-      canonicalProjectsRoot,
-      `${projectDirName}/memory/MEMORY.md`,
+      canonicalHostHome,
+      `.claude/projects/${projectDirName}/memory/MEMORY.md`,
       MAX_CLAUDE_MEMORY_PROBE_BYTES,
       { allowEmpty: true },
     );
-    return result.bytes.toString("utf8");
-  } catch {
-    return null;
+    const text = STRICT_UTF8_DECODER.decode(result.bytes);
+    return { kind: "content", text };
+  } catch (error) {
+    if (error instanceof UnsafeFileError && error.code === "FILE_TOO_LARGE") {
+      return { kind: "oversize" };
+    }
+    return { kind: "absent" };
   }
 }
 
@@ -927,11 +1222,12 @@ function hasMemoryBoundaryRuleInRepo(repoRoot: string): boolean {
       const res = readSmallRegularBytesUnderRoot(repoRoot, rel, MAX_MCP_CONFIG_PROBE_BYTES, {
         allowEmpty: true,
       });
-      if (res.bytes.toString("utf8").includes(DOC07_MEMORY_BOUNDARY_MARKER)) {
+      const text = STRICT_UTF8_DECODER.decode(res.bytes);
+      if (hasActiveMemoryBoundaryRule(text)) {
         return true;
       }
     } catch {
-      // Ignore missing, symlinked, oversized, or unreadable files
+      // Ignore missing, symlinked, invalid UTF-8, oversized, or unreadable files
     }
   }
   return false;
@@ -948,8 +1244,6 @@ export interface InspectConcurrentMemoryOptions {
 export function inspectConcurrentMemorySources(
   options: InspectConcurrentMemoryOptions,
 ): DoctorFinding | null {
-  // Always validate caller-supplied --claude-memory eagerly even when skipped,
-  // so invalid flags fail deterministically instead of being silently ignored.
   const validatedClaudeDir =
     options.claudeMemoryProjectDir !== undefined
       ? validateClaudeMemoryProjectDir(options.claudeMemoryProjectDir)
@@ -968,7 +1262,7 @@ export function inspectConcurrentMemorySources(
         MAX_MCP_CONFIG_PROBE_BYTES,
         { allowEmpty: true },
       );
-      rawText = res.bytes.toString("utf8");
+      rawText = STRICT_UTF8_DECODER.decode(res.bytes);
     } catch {
       continue;
     }
@@ -1000,19 +1294,21 @@ export function inspectConcurrentMemorySources(
     }
   }
 
-  let claudeMemorySubstantiveLines: number | null = null;
+  let claudeMemoryFindingDetail: string | null = null;
   if (validatedClaudeDir !== undefined && !options.skipDefaultGlobalConfigs) {
     const hostHome = options.memoryHostHome ?? homedir();
-    const rawMemory = readSelectedClaudeMemorySafe(hostHome, validatedClaudeDir);
-    if (rawMemory !== null) {
-      const analysis = analyzeClaudeMemoryContent(rawMemory);
+    const probe = readSelectedClaudeMemorySafe(hostHome, validatedClaudeDir);
+    if (probe.kind === "oversize") {
+      claudeMemoryFindingDetail = `claude_memory=selected(oversize=true, max_bytes=${MAX_CLAUDE_MEMORY_PROBE_BYTES})`;
+    } else if (probe.kind === "content") {
+      const analysis = analyzeClaudeMemoryContent(probe.text);
       if (analysis.status === "substantive") {
-        claudeMemorySubstantiveLines = analysis.inspectedNonEmptyLines;
+        claudeMemoryFindingDetail = `claude_memory=selected(inspected_non_empty_lines=${analysis.inspectedNonEmptyLines}, max_inspected=${MAX_CLAUDE_MEMORY_INSPECTED_LINES})`;
       }
     }
   }
 
-  if (matchedRepoSources.length === 0 && claudeMemorySubstantiveLines === null) {
+  if (matchedRepoSources.length === 0 && claudeMemoryFindingDetail === null) {
     return null;
   }
 
@@ -1024,20 +1320,17 @@ export function inspectConcurrentMemorySources(
       `repo_mcp_declarations=[${matchedRepoSources.join(", ")}] categories=[${sortedCategories.join(", ")}]`,
     );
   }
-  if (claudeMemorySubstantiveLines !== null) {
-    detailParts.push(
-      `claude_memory=selected(non_pointer_lines=${claudeMemorySubstantiveLines}, max_inspected=${MAX_CLAUDE_MEMORY_INSPECTED_LINES})`,
-    );
+  if (claudeMemoryFindingDetail !== null) {
+    detailParts.push(claudeMemoryFindingDetail);
   }
   detailParts.push(`memory_boundary_rule=${boundaryRulePresent ? "present" : "missing"}`);
 
   const remediation = boundaryRulePresent
-    ? 'Keep host/external memory scoped to personal preferences; AgentCarry and repo docs own project rules, tasks, verification, and handoffs. (DOC-07 scans repo JSON/JSONC MCP declarations and explicitly selected --claude-memory only; global/user-scope MCP configs and .codex/config.toml are not scanned.)'
-    : 'Add the Memory Boundary rule via "ac adapter agents-bridge" or "ac adapter cursor-rules" (and import @AGENTS.md from CLAUDE.md if present), and keep host/external memory scoped to personal preferences only. (DOC-07 scans repo JSON/JSONC MCP declarations and explicitly selected --claude-memory only.)';
+    ? 'Keep host/external memory scoped to personal preferences; AgentCarry and repo docs own project rules, tasks, verification, and handoffs. (DOC-07 scans .mcp.json, .cursor/mcp.json, .gemini/settings.json, and explicitly selected --claude-memory=<dir> only; global/user-scope MCP configs, .codex/config.toml, and symlinked host dirs are not scanned.)'
+    : 'Add the Memory Boundary rule via "ac adapter agents-bridge" or "ac adapter cursor-rules" (and import @AGENTS.md from CLAUDE.md if present), and keep host/external memory scoped to personal preferences only. (DOC-07 scans .mcp.json, .cursor/mcp.json, .gemini/settings.json, and explicitly selected --claude-memory=<dir> only.)';
 
-  // Only populate `path` with a single whitelisted relative repo path when no host file is involved.
   const safePath =
-    claudeMemorySubstantiveLines === null && matchedRepoRelPaths.length === 1
+    claudeMemoryFindingDetail === null && matchedRepoRelPaths.length === 1
       ? matchedRepoRelPaths[0]
       : undefined;
 

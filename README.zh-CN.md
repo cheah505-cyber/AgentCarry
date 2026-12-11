@@ -232,7 +232,7 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
    不需要卸载或清空个人记忆，按双平面切清职责即可：**跨项目个人偏好与泛背景回忆**留在宿主/外挂记忆，**项目硬规范、任务状态、版本化验收与跨宿主交接**由仓库文档与 AgentCarry 独占。三步完成：
    1. **一次性提纯**：把确属当前项目的规范手工摘录进仓库 `AGENTS.md`（或用 `ac import --file <仓内相对路径>` / `ac memory add --propose` 提议并经人工审批），再从原有记忆中清理过时的项目规则与任务进度。
    2. **启用 `Memory Boundary` 仲裁条款**：确保仓库包含 `ac adapter agents-bridge`（或 `.cursor/rules/agentcarry.mdc`）。若仓库同时存在 `CLAUDE.md` 与 `AGENTS.md`，请在 `CLAUDE.md` 中通过 `@AGENTS.md` 引入，确保 Claude Code 加载该边界条款。
-   3. **外挂与内置限域**：Claude Code 可把当前项目的 `MEMORY.md` 精简为 2 行指针（`Project rules, task state, verification: run \`ac prime\`; the repo and \`ac\` win over anything recalled here.` / `Keep this file to personal preferences; do not save project rules, task state, or credentials here.`）；Mem0 / Hindsight 在代码仓库内建议仅保留个人偏好桶或以只读检索为主。可用 `ac doctor`（可选加 `--claude-memory <目录名>`）运行纯只读 `DOC-07` 共存体检（仅扫描仓内 JSON/JSONC MCP 配置与用户显式选定的 Claude 记忆目录，不扫描全局/user-scope MCP 注册表或 `.codex/config.toml`）。
+   3. **外挂与内置限域**：Claude Code 可把当前项目的 `MEMORY.md` 精简为 2 行指针（`Project rules, task state, verification: run \`ac prime\`; the repo and \`ac\` win over anything recalled here.` / `Keep this file to personal preferences; do not save project rules, task state, or credentials here.`）；Mem0 / Hindsight 在代码仓库内建议仅保留个人偏好桶或以只读检索为主。可用 `ac doctor`（可选加 `--claude-memory=<目录名>`，目录名可在同项目 Claude Code 会话中通过 `/memory` 查看）运行纯只读 `DOC-07` 共存体检。`DOC-07` 仅扫描仓内 `.mcp.json`、`.cursor/mcp.json`、`.gemini/settings.json` 及用户显式选定的 Claude 记忆目录（启用 `--skip-global-configs` 时跳过宿主记忆；不扫描全局/user-scope MCP 注册表、`.codex/config.toml` 或软链化的 `~/.claude` 布局）。
 
 ---
 

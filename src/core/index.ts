@@ -229,11 +229,11 @@ export {
   type WorkspaceRepoStatus,
 } from "./doctor/doctor.js";
 export {
+  AGENTS_MEMORY_BOUNDARY_RULE,
   DOC07_MEMORY_BOUNDARY_MARKER,
   InvalidClaudeMemoryDirError,
-  analyzeClaudeMemoryContent,
-  classifyExternalMemoryServer,
-  parseStrictJsoncObject,
+  MEMORY_BOUNDARY_RULE_MARKER,
+  hasActiveMemoryBoundaryRule,
   validateClaudeMemoryProjectDir,
   type ClaudeMemoryAnalysis,
   type ExternalMemoryCategory,

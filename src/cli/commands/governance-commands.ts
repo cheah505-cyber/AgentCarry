@@ -13,16 +13,21 @@ const DOCTOR_HELP_TEXT = `Usage: ac doctor [options]
 Run read-only repository & workspace governance hygiene diagnostics
 (DOC-01..07 single-repo rules + workspace guardrails WS-01..03).
 
+DOC-07 scans repo-local JSON/JSONC MCP configs (.mcp.json, .cursor/mcp.json,
+.gemini/settings.json) and an optional explicitly selected Claude memory dir
+(check the dir name via /memory in your Claude Code session). Symlinked host
+directories and global/user-scope MCP registries are not scanned.
+
 Options:
-  --cwd <path>             Target repository directory (default: current directory)
-  --home <path>            Override AgentCarry home directory
-  --workspace <dir>        Inspect sibling Git repos under a shared workspace directory (dirty tree, 0/0 remote sync, L0 bleed)
-  --global-config <path>   Override L0 global config path(s) to scan (repeatable)
-  --claude-memory <dir>    Opt-in single safe project dir name under ~/.claude/projects/<dir>/memory/MEMORY.md for DOC-07
-  --skip-global-configs    Skip scanning default ~/.claude, ~/.codex, ~/.gemini files and host memory dirs
-  --strict                 Exit non-zero on warnings as well as errors
-  --json                   Emit machine-readable JSON output
-  -h, --help               Show doctor help
+  --cwd <path>              Target repository directory (default: current directory)
+  --home <path>             Override AgentCarry home directory
+  --workspace <dir>         Inspect sibling Git repos under a shared workspace directory (dirty tree, 0/0 remote sync, L0 bleed)
+  --global-config <path>    Override L0 global config path(s) to scan (repeatable)
+  --claude-memory=<dir>     Opt-in single safe project dir name under ~/.claude/projects/<dir>/memory/MEMORY.md for DOC-07 (use = when <dir> starts with "-")
+  --skip-global-configs     Skip scanning default ~/.claude, ~/.codex, ~/.gemini files and host memory dirs (overrides --claude-memory)
+  --strict                  Exit non-zero on warnings as well as errors
+  --json                    Emit machine-readable JSON output
+  -h, --help                Show doctor help
 `;
 
 const DISTILL_HELP_TEXT = `Usage: ac distill [options]
@@ -57,11 +62,47 @@ Options:
   -h, --help               Show import help
 `;
 
+const DOCTOR_KNOWN_FLAGS = new Set<string>([
+  "-h",
+  "--help",
+  "--cwd",
+  "--home",
+  "--workspace",
+  "--global-config",
+  "--claude-memory",
+  "--skip-global-configs",
+  "--strict",
+  "--json",
+]);
+
+/**
+ * Normalizes `--claude-memory -project-dir` to `--claude-memory=-project-dir` so
+ * legitimate Claude project dir names starting with `-` are not misparsed by
+ * `node:util` parseArgs as unknown short flags.
+ */
+function normalizeDoctorArgs(args: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--claude-memory" && i + 1 < args.length) {
+      const next = args[i + 1]!;
+      const nextFlagName = next.includes("=") ? next.slice(0, next.indexOf("=")) : next;
+      if (next.startsWith("-") && !DOCTOR_KNOWN_FLAGS.has(nextFlagName)) {
+        out.push(`--claude-memory=${next}`);
+        i += 1;
+        continue;
+      }
+    }
+    out.push(arg);
+  }
+  return out;
+}
+
 export function handleDoctorCommand(args: readonly string[], io: CliIo): number {
   let parsed: ReturnType<typeof parseArgs>;
   try {
     parsed = parseArgs({
-      args: [...args],
+      args: normalizeDoctorArgs(args),
       options: {
         cwd: { type: "string" },
         home: { type: "string" },
@@ -219,7 +260,7 @@ export function handleDistillCommand(args: readonly string[], io: CliIo): number
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     io.stderr(`${message}\n`);
-    return error instanceof InvalidClaudeMemoryDirError ? 2 : 1;
+    return 1;
   }
 }
 
@@ -301,6 +342,6 @@ export function handleImportCommand(args: readonly string[], io: CliIo): number 
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     io.stderr(`${message}\n`);
-    return error instanceof InvalidClaudeMemoryDirError ? 2 : 1;
+    return 1;
   }
 }
