@@ -144,7 +144,7 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
   {
     name: "carry_handoff_save",
     description:
-      "Save a concise <=500-token handoff in the bound scope. Pre-write secret scanning is enforced.",
+      "Authoritative channel for bound-scope project handoffs (<=500 tokens); do not store project handoffs in host or external memory. Pre-write secret scanning is enforced.",
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -205,7 +205,7 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
   {
     name: "carry_memory_propose",
     description:
-      "Propose an L1_HOT candidate or path-scoped L2_WARM rule (staged as proposed for human TTY approval), or record an unscoped L2_WARM note. Secrets and MemoryTrap payloads are deterministically blocked/quarantined.",
+      "Authoritative channel to propose an L1_HOT candidate or path-scoped L2_WARM project rule (staged as proposed for human TTY approval), or record an unscoped L2_WARM note; do not store project rules in host or external memory. Secrets and MemoryTrap payloads are deterministically blocked/quarantined.",
     inputSchema: {
       type: "object",
       additionalProperties: false,

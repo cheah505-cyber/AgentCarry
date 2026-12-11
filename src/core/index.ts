@@ -229,6 +229,16 @@ export {
   type WorkspaceRepoStatus,
 } from "./doctor/doctor.js";
 export {
+  DOC07_MEMORY_BOUNDARY_MARKER,
+  InvalidClaudeMemoryDirError,
+  analyzeClaudeMemoryContent,
+  classifyExternalMemoryServer,
+  parseStrictJsoncObject,
+  validateClaudeMemoryProjectDir,
+  type ClaudeMemoryAnalysis,
+  type ExternalMemoryCategory,
+} from "./doctor/memory-coexistence.js";
+export {
   distillScopedMemory,
   importRulesToMemory,
   type CandidateMemoryProposal,

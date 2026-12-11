@@ -58,7 +58,7 @@ Commands:
   export-index     One-way read-only export of .agentcarry/PROJECT_INDEX.md from SQLite state
   hibernate        Hibernate bound project into a <=500-token cold-start capsule
   wake             Wake hibernated project, report drift/stale exports, and emit fresh prime context
-  doctor           Run read-only repo hygiene (SG-DOC-01..06) and workspace guardrails (WS-01..03)
+  doctor           Run read-only repo hygiene (DOC-01..07) and workspace guardrails (WS-01..03)
   distill          Distill verified task/capsule history into proposed L1 candidates (never auto-promotes)
   import           Safely import rules from CLAUDE.md / AGENTS.md / .claude/rules/*.md into proposed candidates
   ui               Start local-only Web governance console on 127.0.0.1 (overview, approvals, audit)

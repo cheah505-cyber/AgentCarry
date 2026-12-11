@@ -60,6 +60,15 @@ export function renderCodexMcpConfig(options: CodexMcpConfigOptions = {}): strin
 }
 
 /**
+ * Stable marker & single-source Memory Boundary clause (MEM-COEXIST-01).
+ * Shared across AGENTS.md bridge, Cursor .mdc rules, setup detection, and DOC-07.
+ */
+export const MEMORY_BOUNDARY_RULE_MARKER = "Memory Boundary";
+
+export const AGENTS_MEMORY_BOUNDARY_RULE =
+  "6. **Memory Boundary**: For project rules and bound task/verify/handoff state, trust authorized repo docs and AgentCarry over host or external memory (re-run `ac prime`). Route proposals/handoffs only to `ac` / `carry_*`, never external memory; personal preferences may stay there.";
+
+/**
  * Vendor-neutral AGENTS.md rule bridge block usable across Claude Code, Codex CLI,
  * Cursor, Antigravity, Gemini CLI, and generic terminal agents.
  */
@@ -72,6 +81,7 @@ export function renderAgentsRulesBridge(): string {
     "3. **Task & Verification Discipline**: Claim active work via `ac task claim <id>`. Before claiming completion, run `ac verify <id>` and close via `ac task done <id>` (verification evidence invalidates automatically if source/tests change).",
     "4. **L1 Memory Hygiene**: Agents may propose L1 rules via `ac memory add --tier L1_HOT --propose ...` (or `carry_memory_propose`) with a structured evidence anchor (`task:`, `adr:`, `commit:`, `file:<path>:<line>`), never self-promoting to active L1 or bypassing secrets/write-gate checks.",
     "5. **Session Handoff**: Before pausing or switching hosts/models, save a concise `<=500`-token handoff via `ac handoff save --done \"...\" --next \"...\"`.",
+    AGENTS_MEMORY_BOUNDARY_RULE,
     "",
   ].join("\n");
 }

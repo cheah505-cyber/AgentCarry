@@ -14,6 +14,10 @@ import {
   readSmallRegularBytesUnderRoot,
   readSmallRegularFileNoFollow,
 } from "../scope/path-safety.js";
+import {
+  inspectConcurrentMemorySources,
+  validateClaudeMemoryProjectDir,
+} from "./memory-coexistence.js";
 
 const MAX_DOCTOR_READ_BYTES = 512 * 1024;
 const GIT_DOCTOR_TIMEOUT_MS = 5000;
@@ -67,8 +71,12 @@ export interface RunDoctorOptions {
   readonly workspaceDir?: string;
   /** Optional override for L0 global host config files scanned by DOC-01 / WS-03. */
   readonly globalConfigPaths?: readonly string[];
-  /** Set true to skip scanning default ~/.claude, ~/.codex, ~/.gemini files. */
+  /** Set true to skip scanning default ~/.claude, ~/.codex, ~/.gemini files and host memory dirs. */
   readonly skipDefaultGlobalConfigs?: boolean;
+  /** Opt-in single safe Claude project directory segment under ~/.claude/projects/<dir>/memory/MEMORY.md for DOC-07. */
+  readonly claudeMemoryProjectDir?: string;
+  /** Internal/test-only host home directory override for DOC-07 Claude memory probing (never a CLI flag). */
+  readonly memoryHostHome?: string;
 }
 
 function readSmallExternalFileSafe(filePath: string): string | null {
@@ -243,6 +251,10 @@ function escapeRegExp(value: string): string {
  * - Workspace guardrails WS-01..WS-03 (absorbing _control cross-repo dirty check, remote 0/0 sync gate, L0 bleed scan)
  */
 export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
+  const validatedClaudeMemoryDir =
+    options.claudeMemoryProjectDir !== undefined
+      ? validateClaudeMemoryProjectDir(options.claudeMemoryProjectDir)
+      : undefined;
   const cwd = resolve(options.cwd ?? process.cwd());
   const findings: DoctorFinding[] = [];
   let repoRoot: string | null = null;
@@ -423,7 +435,8 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
           title: "Dual instruction entrypoints (AGENTS.md + CLAUDE.md) without bridge pointer",
           detail: "CLAUDE.md does not reference AGENTS.md or ac prime, risking cross-host rule drift.",
           path: join(repoRoot, "CLAUDE.md"),
-          remediation: 'Point CLAUDE.md to AGENTS.md or insert "ac adapter agents-bridge".',
+          remediation:
+            'Import AGENTS.md from CLAUDE.md (prefer "@AGENTS.md") or insert "ac adapter agents-bridge".',
         });
       }
     }
@@ -604,6 +617,21 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
             path: absDoc,
           });
         }
+      }
+    }
+
+    // DOC-07: Read-only concurrent memory coexistence diagnostics (initialized repos only, info-only).
+    if (initialized) {
+      const memoryFinding = inspectConcurrentMemorySources({
+        repoRoot,
+        ...(validatedClaudeMemoryDir !== undefined
+          ? { claudeMemoryProjectDir: validatedClaudeMemoryDir }
+          : {}),
+        ...(options.skipDefaultGlobalConfigs ? { skipDefaultGlobalConfigs: true } : {}),
+        ...(options.memoryHostHome !== undefined ? { memoryHostHome: options.memoryHostHome } : {}),
+      });
+      if (memoryFinding) {
+        findings.push(memoryFinding);
       }
     }
   }

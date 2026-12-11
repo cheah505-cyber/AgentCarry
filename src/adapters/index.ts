@@ -187,6 +187,8 @@ export {
   type ClaudeSessionStartProtocolOutput,
 } from "./claude-code.js";
 export {
+  AGENTS_MEMORY_BOUNDARY_RULE,
+  MEMORY_BOUNDARY_RULE_MARKER,
   renderAgentsRulesBridge,
   renderCodexMcpConfig,
   type CodexMcpConfigOptions,

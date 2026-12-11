@@ -1,6 +1,7 @@
 import { parseArgs } from "node:util";
 
 import {
+  InvalidClaudeMemoryDirError,
   distillScopedMemory,
   importRulesToMemory,
   runDoctor,
@@ -10,14 +11,15 @@ import { buildCliActor, parsePositiveIntFlag, rejectEmptyStringFlags, type CliIo
 const DOCTOR_HELP_TEXT = `Usage: ac doctor [options]
 
 Run read-only repository & workspace governance hygiene diagnostics
-(SG-DOC-01..06 single-repo rules + _control workspace guardrails WS-01..03).
+(DOC-01..07 single-repo rules + workspace guardrails WS-01..03).
 
 Options:
   --cwd <path>             Target repository directory (default: current directory)
   --home <path>            Override AgentCarry home directory
   --workspace <dir>        Inspect sibling Git repos under a shared workspace directory (dirty tree, 0/0 remote sync, L0 bleed)
   --global-config <path>   Override L0 global config path(s) to scan (repeatable)
-  --skip-global-configs    Skip scanning default ~/.claude, ~/.codex, ~/.gemini files
+  --claude-memory <dir>    Opt-in single safe project dir name under ~/.claude/projects/<dir>/memory/MEMORY.md for DOC-07
+  --skip-global-configs    Skip scanning default ~/.claude, ~/.codex, ~/.gemini files and host memory dirs
   --strict                 Exit non-zero on warnings as well as errors
   --json                   Emit machine-readable JSON output
   -h, --help               Show doctor help
@@ -65,6 +67,7 @@ export function handleDoctorCommand(args: readonly string[], io: CliIo): number 
         home: { type: "string" },
         workspace: { type: "string" },
         "global-config": { type: "string", multiple: true },
+        "claude-memory": { type: "string" },
         "skip-global-configs": { type: "boolean", default: false },
         strict: { type: "boolean", default: false },
         json: { type: "boolean", default: false },
@@ -83,7 +86,7 @@ export function handleDoctorCommand(args: readonly string[], io: CliIo): number 
     io.stdout(DOCTOR_HELP_TEXT);
     return 0;
   }
-  if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "workspace"], io)) {
+  if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "workspace", "claude-memory"], io)) {
     return 2;
   }
 
@@ -96,6 +99,9 @@ export function handleDoctorCommand(args: readonly string[], io: CliIo): number 
         ? { workspaceDir: String(parsed.values.workspace) }
         : {}),
       ...(globalConfigs && globalConfigs.length > 0 ? { globalConfigPaths: globalConfigs } : {}),
+      ...(parsed.values["claude-memory"] !== undefined
+        ? { claudeMemoryProjectDir: String(parsed.values["claude-memory"]) }
+        : {}),
       ...(parsed.values["skip-global-configs"] ? { skipDefaultGlobalConfigs: true } : {}),
     });
 
@@ -132,7 +138,7 @@ export function handleDoctorCommand(args: readonly string[], io: CliIo): number 
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     io.stderr(`${message}\n`);
-    return 1;
+    return error instanceof InvalidClaudeMemoryDirError ? 2 : 1;
   }
 }
 
@@ -213,7 +219,7 @@ export function handleDistillCommand(args: readonly string[], io: CliIo): number
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     io.stderr(`${message}\n`);
-    return 1;
+    return error instanceof InvalidClaudeMemoryDirError ? 2 : 1;
   }
 }
 
@@ -295,6 +301,6 @@ export function handleImportCommand(args: readonly string[], io: CliIo): number 
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     io.stderr(`${message}\n`);
-    return 1;
+    return error instanceof InvalidClaudeMemoryDirError ? 2 : 1;
   }
 }

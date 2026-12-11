@@ -227,13 +227,18 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 5. **如何检查更新并升级到最新版？**
    因为 AgentCarry 零后台联网，不会自动更新。随时可通过 `npm outdated -g @agentcarry/cli` 查看最新版本，并用 `npm install -g @agentcarry/cli@latest` 升级（或在 GitHub 点击 **Watch → Releases** 接收发版通知）。
 6. **会和 RTK 或已有的全局 Hooks（`SessionStart` / `PreToolUse` / `PostToolUse` / `Stop`）冲突吗？**
-   绝大多数场景兼容。`ac setup` 绝不修改全局宿主配置（`~/.claude/settings.json`、`~/.claude/CLAUDE.md`），仅注册 1 个只读且 fail-open 的项目级 `SessionStart` Hook，且 `ac verify` 由 Node 直接执行、不经过宿主 Bash Hook。RTK 这类命令输出压缩插件可与 AgentCarry 互补共存（保持 `ac` 命令透传或改走 `ac mcp`）。需注意：若 `PostToolUse` 自动格式化在 `ac verify` 之后改了文件，快照门禁会按设计要求重验；同时建议勿在同一仓库混用另一套竞争型记忆/交接插件。
+   绝大多数场景兼容。`ac setup` 绝不修改全局宿主配置（`~/.claude/settings.json`、`~/.claude/CLAUDE.md`），仅注册 1 个只读且 fail-open 的项目级 `SessionStart` Hook，且 `ac verify` 由 Node 直接执行、不经过宿主 Bash Hook。RTK 这类命令输出压缩插件可与 AgentCarry 互补共存（保持 `ac` 命令透传或改走 `ac mcp`）。需注意：若 `PostToolUse` 自动格式化在 `ac verify` 之后改了文件，快照门禁会按设计要求重验；关于与内置记忆或外挂记忆 MCP 的分层共存方式，请见下方 FAQ #7。
+7. **如果我已经重度依赖宿主内置记忆（Claude Auto-Memory / Cursor Memories）或外挂记忆（Mem0 / Hindsight），怎么和 AgentCarry 共存？**
+   不需要卸载或清空个人记忆，按双平面切清职责即可：**跨项目个人偏好与泛背景回忆**留在宿主/外挂记忆，**项目硬规范、任务状态、版本化验收与跨宿主交接**由仓库文档与 AgentCarry 独占。三步完成：
+   1. **一次性提纯**：把确属当前项目的规范手工摘录进仓库 `AGENTS.md`（或用 `ac import --file <仓内相对路径>` / `ac memory add --propose` 提议并经人工审批），再从原有记忆中清理过时的项目规则与任务进度。
+   2. **启用 `Memory Boundary` 仲裁条款**：确保仓库包含 `ac adapter agents-bridge`（或 `.cursor/rules/agentcarry.mdc`）。若仓库同时存在 `CLAUDE.md` 与 `AGENTS.md`，请在 `CLAUDE.md` 中通过 `@AGENTS.md` 引入，确保 Claude Code 加载该边界条款。
+   3. **外挂与内置限域**：Claude Code 可把当前项目的 `MEMORY.md` 精简为 2 行指针（`Project rules, task state, verification: run \`ac prime\`; the repo and \`ac\` win over anything recalled here.` / `Keep this file to personal preferences; do not save project rules, task state, or credentials here.`）；Mem0 / Hindsight 在代码仓库内建议仅保留个人偏好桶或以只读检索为主。可用 `ac doctor`（可选加 `--claude-memory <目录名>`）运行纯只读 `DOC-07` 共存体检（仅扫描仓内 JSON/JSONC MCP 配置与用户显式选定的 Claude 记忆目录，不扫描全局/user-scope MCP 注册表或 `.codex/config.toml`）。
 
 ---
 
 ## 已知边界（Known Limits）
 
-- **治理护栏 ≠ OS 沙箱**：仅在受控的 `ac` CLI / MCP / UI 入口强制执行检查，不宣称能隔离同 UID 下的任意 Shell 命令。
+- **治理护栏 ≠ OS 沙箱**：仅在受控的 `ac` CLI / MCP / UI 入口强制执行检查，不宣称能隔离同 UID 下的任意 Shell 命令。`AGENTS.md` / `.cursor/rules/agentcarry.mdc` 中的 `Memory Boundary` 条款属于 Prompt 侧软约束，AgentCarry 不会拦截宿主向内置或外部记忆库的写入。
 - **按分支初始化**：新分支或新 worktree 需运行 `ac init`（带上下文迁移走 `ac hibernate` → `ac wake`）。
 - **平台与宿主覆盖**：已在 CI 完成 Linux / macOS / Windows 三平台实测（Node 24）；Cursor 桌面版 IDE、独立 Gemini CLI 尚未实机验证。
 - **暂不含云同步**：跨机器同步归入后续阶段，v1.x 为纯单机本地优先。

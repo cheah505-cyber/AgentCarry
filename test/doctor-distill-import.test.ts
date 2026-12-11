@@ -113,6 +113,7 @@ describe("AC-011: ac doctor (SG-DOC-01..06 + _control WS-01..03), ac distill, an
         cwd: repoDir,
         homeDir,
         globalConfigPaths: [fakeGlobalCfg],
+        skipDefaultGlobalConfigs: true,
       });
 
       assert.equal(report.ok, false);
@@ -136,6 +137,7 @@ describe("AC-011: ac doctor (SG-DOC-01..06 + _control WS-01..03), ac distill, an
         cwd: repoDir,
         homeDir,
         globalConfigPaths: [fakeGlobalCfg],
+        skipDefaultGlobalConfigs: true,
       });
       assert.ok(reportWithPm.findings.some((f) => f.ruleId === "DOC-03" && f.severity === "info"));
 
@@ -186,6 +188,7 @@ describe("AC-011: ac doctor (SG-DOC-01..06 + _control WS-01..03), ac distill, an
         cwd: repoClean,
         workspaceDir: wsDir,
         globalConfigPaths: [fakeGlobalCfg],
+        skipDefaultGlobalConfigs: true,
       });
 
       assert.equal(report.workspaceRepos.length, 2);

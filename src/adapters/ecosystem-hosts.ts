@@ -1,3 +1,5 @@
+import { AGENTS_MEMORY_BOUNDARY_RULE } from "./codex-cli.js";
+
 /**
  * Read-only configuration & rule-bridge renderers for Cursor, Antigravity,
  * and Gemini CLI (AC-012). Never mutates global host config directories.
@@ -77,6 +79,7 @@ export function renderCursorRulesMdc(): string {
     "3. Claim work with `ac task claim <id>`, verify with `ac verify <id>`, and close via `ac task done <id>` only after verification passes on the exact tested tree.",
     "4. Propose L1 rules via `carry_memory_propose` / `ac memory add --tier L1_HOT --propose` with a structured evidence anchor (`task:`, `adr:`, `commit:`, `file:<path>:<line>`).",
     "5. Before pausing or switching tools, save a `<=500`-token handoff via `carry_handoff_save` or `ac handoff save`.",
+    AGENTS_MEMORY_BOUNDARY_RULE,
     "",
   ].join("\n");
 }
