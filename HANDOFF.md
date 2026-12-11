@@ -1,8 +1,8 @@
 # HANDOFF — AgentCarry（智续）
 
-- **Updated**: 2026-12-11 09:10 (+08:00)
-- **Stage**: **`v1.2.0` 社区观察期 + `[VERIFY-01..03]` 与 `[MEM-COEXIST-01]` 均已通过实现后双盲代码审计并全部闭环修复，准备择机打包发布 `v1.2.1`**
-- **Branch / Commit**: `main`（`0a0b93a` 过 3-OS CI `#48682936251` + 本次双盲代码审计闭环修复提交）
+- **Updated**: 2026-12-11 09:26 (+08:00)
+- **Stage**: **`@agentcarry/cli@1.2.1` 双端正式发布完成（npmjs `latest: 1.2.1` + GitHub Release `v1.2.1` + 3-OS CI `#48688405891` 全绿），进入社区巡检与观察期**
+- **Branch / Commit**: `main`（tag `v1.2.1` @ `c2d1c49` + 本次发版交接同步）
 - **Workspace**: `<repo-root>`
 
 ## 本次交接快照（2026-12-11 完成）
@@ -19,11 +19,13 @@
 5. **`[MEM-COEXIST-01]` 内置/外挂记忆分层共存与 `DOC-07` 纯只读诊断落地（2026-12-11 早）**：
    - 完成 Codex + GLM 开工前双盲设计评审与交叉裁决（`docs/reviews/2026-12-11-memory-coexistence-review-card.md`），Part C 外部记忆单向导入按共识延后 P3；
    - **Part A**：新增共享 `Memory Boundary` 条款（71 tokens ≤ 80 tokens）接入 `AGENTS.md`/`.cursor/rules/agentcarry.mdc`/`SKILL.md` 与 `ac setup` 识别；补强 MCP `carry_handoff_save`/`carry_memory_propose` 权威渠道提示；`DOC-02` 优先推荐 `@AGENTS.md`；双语 README 补齐 FAQ #6/#7 与 Known Limits；
-   - **Part B**：新增 `src/core/doctor/memory-coexistence.ts` 接入 `DOC-07`（零依赖递归下降 JSON/JSONC 扫描 3 类仓内 MCP 配置 + 显式 `--claude-memory=<dir>` 单安全段根固定有界读 + 严格整行指针白名单降噪 + 全字段脱敏 + 仅聚合 `info` 不影响 `--strict`）；已完成 Codex + GLM 实现后双盲代码审计并 100% 关闭全部 B1/H1–H3/M1–M4/L1 与 M-1/L-1..L-9 项（归档 `docs/reviews/2026-12-11-mem-coexist-01-code-audit-card.md`），同步刷新本机 `SKILL.md` 与 `node@24.24.0` 全局 `ac`。
+   - **Part B**：新增 `src/core/doctor/memory-coexistence.ts` 接入 `DOC-07`（零依赖递归下降 JSON/JSONC 扫描 3 类仓内 MCP 配置 + 显式 `--claude-memory=<dir>` 单安全段根固定有界读 + 严格整行指针白名单降噪 + 全字段脱敏 + 仅聚合 `info` 不影响 `--strict`）；已完成 Codex + GLM 实现后双盲代码审计并 100% 关闭全部 B1/H1–H3/M1–M4/L1 与 M-1/L-1..L-9 项（归档 `docs/reviews/2026-12-11-mem-coexist-01-code-audit-card.md`），同步刷新本机 `SKILL.md` 与 `node@24.24.0` 全局 `ac@1.2.1`。
+6. **`v1.2.1` 双端正式上线（2026-12-11）**：
+   - `npm view @agentcarry/cli dist-tags` → `{ latest: '1.2.1' }`；GitHub Release `v1.2.1`（`https://github.com/cheah505-cyber/AgentCarry/releases/tag/v1.2.1`）已发布，整合 Hermes / Pi / OpenClaw 实机适配、`[VERIFY-01..03]` 与 `[MEM-COEXIST-01]`。
 
 ## 最近验证
-- `npm view @agentcarry/cli dist-tags` → `{ latest: '1.2.0' }`；本机全局 `ac` 已重装至当前最新构建
-- **3-OS GitHub Actions CI（Run `#48682936251` / `0a0b93a`）**：`ubuntu-latest` / `macos-latest` / `windows-latest` **全部 PASS**（本轮审计修复推送后将触发新一轮 3-OS CI 复验）
+- `npm view @agentcarry/cli dist-tags` → `{ latest: '1.2.1' }`；本机全局 `ac --version` → `1.2.1`
+- **3-OS GitHub Actions CI（Run `#48688405891` / `c2d1c49`）**：`ubuntu-latest` / `macos-latest` / `windows-latest` **全部 PASS**
 - `npm run typecheck && npm test` → exit 0（**79/79 全绿**，14 suites，含双盲代码审计全套回归与 `/api/doctor` HTTP 实测）
 - `npm run evals` → exit 0（**6/6 PASS**，11/11 静态前缀稳定，`ac prime` 835 vs 1033 tokens 省 19.2%）
 - `npm run demo` → exit 0；`ac doctor --skip-global-configs --json` → exit 0（0/0/0）
@@ -35,5 +37,5 @@
 - `AC-014`（Pro E2EE 云同步）继续保持 `suspended`。
 
 ## 下一步第一动作（Next First Action）
-1. 确认本轮审计闭环修复的 GitHub Actions 3-OS CI 全绿后，择机打包发布 `v1.2.1`（更新 `package.json`/`package-lock.json` 版本号，含 Hermes / Pi / OpenClaw 接入、双语 README FAQ、`[VERIFY-01..03]` 与 `[MEM-COEXIST-01]`），发版后在 Dev.to 补发链接。
-2. 按用户指令手动巡检 5 平台；约 1 周观察期后确认 `~/Projects/_control` 只读归档。
+1. 按需在 Dev.to 评论串补发 `v1.2.1` Release 链接，并按用户指令手动巡检 5 平台与跟踪 GitHub Stars / npm 自然下载趋势。
+2. 约 1 周观察期后确认 `~/Projects/_control` 只读归档。
