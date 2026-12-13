@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=7340d604bd4003eb926120ac8bba262f092636df45b10daf93745567ede136a0 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=3d9618e8afa08bdc986fd88d09411d8b857d6f868cbdd671a8765e43160b8979 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -15,16 +15,19 @@
 - source_revision: `project:1, scope:1`
 
 ## 2. Active Focus
-- [ready][P0] `DOGFOOD-14D` 14-day personal Dogfooding baseline (5d clean baseline + 9d review)
+- [in_progress][P0] `DOGFOOD-14D` 14-day personal Dogfooding baseline (5d clean baseline + 9d review)
 - [ready][P1] `V14-STATS-AUDIT` Record sanitized completeTask rejection events and build read-only ac stats CLI
+- [ready][P1] `WS-M2-SHIFTGATE` Onboard shiftgate to AgentCarry (clean 2 dirty paths, ac init, replace ../_control refs)
+- [ready][P1] `WS-M2-NETSEC` Onboard 网安 to AgentCarry (ac init, replace ../_control tool refs in AGENTS/HANDOFF)
 - [ready][P2] `V14-L2-SCALE` Replace UUID L2 tie-breaker with deterministic key and benchmark L2 scaling
+- [ready][P2] `WS-M3-CONTROL-RETIRE` Retire ~/Projects/_control to read-only archive after 1-week clean ac workspace patrol
 
 ## 3. Suspended Watchlist
 - (none)
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_d9a71190-d9e4-4f7c-89e8-112530d42c60` (from: `antigravity`)
-- next_first_action: Confirm 3-OS CI green for v1.3.0, publish @agentcarry/cli@1.3.0 to npm & GitHub Release upon approval, approve the 4 proposed L1/L2 rules via interactive TTY, and run 5-day clean Dogfooding baseline.
+- handoff_id: `hoff_bcbbbb80-83b9-4674-aa82-30b691de037f` (from: `cli:local`)
+- next_first_action: Approve the 4 proposed L1/L2 rules via interactive TTY (ac memory promote <id> --human-approved-policy or ac ui), refresh PROJECT_INDEX.md via ac export-index if desired, and run 5-day clean Dogfood baseline logging to ~/.agentcarry/dogfood-14d.md.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
