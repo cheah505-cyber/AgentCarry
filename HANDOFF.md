@@ -1,8 +1,8 @@
 # HANDOFF — AgentCarry（智续）
 
-- **Updated**: 2026-12-13 12:45 (+08:00)
-- **Stage**: **`@agentcarry/cli@1.3.0` 双端正式发布完成（npmjs `latest: 1.3.0` + GitHub Release `v1.3.0` + 3-OS CI 全绿）；同步推进 `[DOGFOOD-14D]` 与社区平台巡检**
-- **Branch / Commit**: `main`（`c18fd5a` / tag `v1.3.0` @ `1dd8bc5`；前序正式发布 `v1.2.1` @ `c2d1c49`）
+- **Updated**: 2026-12-13 14:31 (+08:00)
+- **Stage**: **`@agentcarry/cli@1.3.0` 双端正式发布（3-OS CI 全绿）；`2026-12-13` 社区巡检收口；本机 `[DOGFOOD-14D]` 已重开并批准 4 条 L1/L2 规则**
+- **Branch / Commit**: `main`（`2f53e46` / tag `v1.3.0` @ `1dd8bc5`）
 - **Workspace**: `<repo-root>`
 
 ## 本次交接快照（2026-12-11 完成）
@@ -36,5 +36,6 @@
 - `AC-014`（Pro E2EE 云同步）继续保持 `suspended`。
 
 ## 下一步第一动作（Next First Action）
-1. 推进 `[DOGFOOD-14D]` 前 5 天纯基线观察，5 天后复盘真实摩擦再定 `v1.4.0`（`ac stats` + 拒绝审计落盘 + 可选 MCP 回执提示）。
-2. 按 [monitor-targets.json](docs/launch/monitor-targets.json) 持续开展社区平台巡检（含登录态私信/评论核查，及按需在 Dev.to 补发 `[VERIFY-02]` 落地进展）。
+1. 推进 `[DOGFOOD-14D]` 前 5 天纯基线观察（记录仓外本地样本表），5 天后复盘真实摩擦再推进 `V14-STATS-AUDIT` 与 `V14-L2-SCALE`。
+2. 跟进 Reddit `r/ClaudeAI` 版主对 `1yh3fbt` Modmail 的审核回应，并按 [monitor-targets.json](docs/launch/monitor-targets.json) 定期巡检各平台。
+3. 待 `[DOGFOOD-14D]` 跑稳后，按 [2026-12-09-workspace-migration-plan.md](docs/reviews/2026-12-09-workspace-migration-plan.md) 依次执行 `WS-M2-SHIFTGATE`、`WS-M2-NETSEC` 与 `WS-M3-CONTROL-RETIRE`。

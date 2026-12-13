@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=3d9618e8afa08bdc986fd88d09411d8b857d6f868cbdd671a8765e43160b8979 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=3c5695121261b9267d082552331d31275bbc5299e081a40415b4547572a3fcdc -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -26,8 +26,8 @@
 - (none)
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_bcbbbb80-83b9-4674-aa82-30b691de037f` (from: `cli:local`)
-- next_first_action: Approve the 4 proposed L1/L2 rules via interactive TTY (ac memory promote <id> --human-approved-policy or ac ui), refresh PROJECT_INDEX.md via ac export-index if desired, and run 5-day clean Dogfood baseline logging to ~/.agentcarry/dogfood-14d.md.
+- handoff_id: `hoff_7dc806dc-f94f-49e1-a709-21cabd0e3b59` (from: `cli:local`)
+- next_first_action: Check r/ClaudeAI Modmail reply for post 1yh3fbt, continue Day 1-5 Dogfooding baseline logging, then onboard sibling repos before retiring legacy control repo.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
