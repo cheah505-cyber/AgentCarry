@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=3c5695121261b9267d082552331d31275bbc5299e081a40415b4547572a3fcdc -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=251b54275433393f447a8a6224c82d46eb5bca9c91c5cbe8befde02b0144c968 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -26,8 +26,8 @@
 - (none)
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_7dc806dc-f94f-49e1-a709-21cabd0e3b59` (from: `cli:local`)
-- next_first_action: Check r/ClaudeAI Modmail reply for post 1yh3fbt, continue Day 1-5 Dogfooding baseline logging, then onboard sibling repos before retiring legacy control repo.
+- handoff_id: `hoff_4b8865d3-2754-4db8-9fef-bad0786daa50` (from: `cli:local`)
+- next_first_action: Daily X outreach (2-3 zero-link value-first replies on fresh Claude Code/Codex/Cursor/AGENTS.md threads via browse, confirm before sending), continue Day 1-5 [DOGFOOD-14D] baseline logging, and re-check Reddit 1yh3fbt on Day 7.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
