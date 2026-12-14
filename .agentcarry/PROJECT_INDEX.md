@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=251b54275433393f447a8a6224c82d46eb5bca9c91c5cbe8befde02b0144c968 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=71af6401750440877d9c6d94fb207e567eea7c5f390f3a08ec4bffe06656a31a -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -17,17 +17,14 @@
 ## 2. Active Focus
 - [in_progress][P0] `DOGFOOD-14D` 14-day personal Dogfooding baseline (5d clean baseline + 9d review)
 - [ready][P1] `V14-STATS-AUDIT` Record sanitized completeTask rejection events and build read-only ac stats CLI
-- [ready][P1] `WS-M2-SHIFTGATE` Onboard shiftgate to AgentCarry (clean 2 dirty paths, ac init, replace ../_control refs)
-- [ready][P1] `WS-M2-NETSEC` Onboard 网安 to AgentCarry (ac init, replace ../_control tool refs in AGENTS/HANDOFF)
 - [ready][P2] `V14-L2-SCALE` Replace UUID L2 tie-breaker with deterministic key and benchmark L2 scaling
-- [ready][P2] `WS-M3-CONTROL-RETIRE` Retire ~/Projects/_control to read-only archive after 1-week clean ac workspace patrol
 
 ## 3. Suspended Watchlist
 - (none)
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_4b8865d3-2754-4db8-9fef-bad0786daa50` (from: `cli:local`)
-- next_first_action: Daily X outreach (2-3 zero-link value-first replies on fresh Claude Code/Codex/Cursor/AGENTS.md threads via browse, confirm before sending), continue Day 1-5 [DOGFOOD-14D] baseline logging, and re-check Reddit 1yh3fbt on Day 7.
+- handoff_id: `hoff_5fb71db2-204d-4523-8ead-51af79c41970` (from: `cli:local`)
+- next_first_action: Close or archive WS-M2-SHIFTGATE/WS-M2-NETSEC/WS-M3-CONTROL-RETIRE in terminal, continue Day 1-5 [DOGFOOD-14D] baseline logging, run daily multi-platform patrol + X outreach (2-3 zero-link replies via browse), and re-evaluate Reddit 1yh3fbt on Day 7.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
