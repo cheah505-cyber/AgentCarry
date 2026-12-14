@@ -257,7 +257,7 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 ## CLI Reference & Benchmarks
 
 <details>
-<summary><strong>Click to expand all 19 CLI commands</strong></summary>
+<summary><strong>Click to expand all 20 CLI commands</strong></summary>
 
 | Group | Command | Purpose |
 | :--- | :--- | :--- |
@@ -266,13 +266,14 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 | | `ac prime [--path\|--changed]` | Compile cache-friendly static prefix + dynamic scope tail & matched path-scoped L2 rules within token budget |
 | | `ac export-index` | Write a one-way snapshot to `.agentcarry/PROJECT_INDEX.md` (never reverse-synced) |
 | | `ac handoff <save\|show>` | Save or inspect scoped ≤500-token handoffs |
-| **Verification & Memory** | `ac task <add\|list\|show\|claim\|suspend\|resume\|verify\|done>` | Scoped task state machine with snapshot-bound verification gate |
+| **Verification & Memory** | `ac task <add\|list\|show\|update\|set-policy\|cancel\|claim\|suspend\|resume\|verify\|done>` | Scoped task state machine with snapshot-bound verification gate and human-only `set-policy` |
 | | `ac verify <taskId>` | Run trusted acceptance command bound to current worktree snapshot & command digest |
 | | `ac provenance <trailer\|log>` | Generate RFC 822 commit trailers (`AgentCarry-Task` / `AgentCarry-Verify`) or cross-check Git history read-only |
-| | `ac memory <add\|list\|show\|promote\|quarantine>` | L1/L2 memory governance (including `--path-glob` scoped L2 rules, evidence anchors, and zero-sum replacement) |
+| | `ac memory <add\|list\|show\|search\|promote\|quarantine>` | L1/L2 memory governance (including `--path-glob` scoped L2 rules, read-only cold search, evidence anchors, and zero-sum replacement) |
 | | `ac distill` / `ac import` | Distill verified history or import `CLAUDE.md`/`AGENTS.md`/`.claude/rules/*.md` into the pending proposal queue |
 | **Multi-Project & Hygiene** | `ac hibernate` / `ac wake` | Project-level pause snapshots, Git drift detection, and cross-worktree export staleness check |
 | | `ac doctor` | Read-only repo hygiene checks + optional `--workspace` multi-repo checks |
+| | `ac stats [--all-scopes] [--days <n>]` | Read-only local SQLite governance, verification pass-rate, rejection breakdown, and memory/security statistics |
 | **Hosts & Console** | `ac mcp` | Strictly scope-bound stdio MCP server (`7` tools) |
 | | `ac hook <claude-session-start\|delta>` | Claude Code `SessionStart` injection + fingerprint-based delta reminder (`0` prompt tokens when unchanged) |
 | | `ac adapter <subcommand>` | Capability matrix & stdout host config/rule snippets |

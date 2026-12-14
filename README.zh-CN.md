@@ -257,7 +257,7 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 ## CLI 命令速查与基准验证
 
 <details>
-<summary><strong>点击展开全部 19 个 CLI 命令</strong></summary>
+<summary><strong>点击展开全部 20 个 CLI 命令</strong></summary>
 
 | 分组 | 命令 | 用途 |
 | :--- | :--- | :--- |
@@ -266,13 +266,14 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 | | `ac prime [--path\|--changed]` | 在预算内输出缓存友好的固定规则前缀 + 当前分支 / 任务 / 交接及命中的路径作用域 L2 规则 |
 | | `ac export-index` | 单向导出只读快照至 `.agentcarry/PROJECT_INDEX.md`（不反向写回 SQLite） |
 | | `ac handoff <save\|show>` | 保存或查看作用域隔离的 ≤500 tokens 交接记录 |
-| **验收与记忆** | `ac task <add\|list\|show\|claim\|suspend\|resume\|verify\|done>` | 作用域任务状态机与快照绑定的强验收门禁 |
+| **验收与记忆** | `ac task <add\|list\|show\|update\|set-policy\|cancel\|claim\|suspend\|resume\|verify\|done>` | 作用域任务状态机、快照绑定强验收门禁与独立人类审批 `set-policy` |
 | | `ac verify <taskId>` | 执行受信任验收命令并绑定当前工作树快照与命令摘要 |
 | | `ac provenance <trailer\|log>` | 生成标准 Git 提交 trailer（`AgentCarry-Task` / `AgentCarry-Verify`）或只读核对提交历史 |
-| | `ac memory <add\|list\|show\|promote\|quarantine>` | L1/L2 记忆治理（含 `--path-glob` 路径作用域 L2 规则、证据锚点、名额满零和置换） |
+| | `ac memory <add\|list\|show\|search\|promote\|quarantine>` | L1/L2 记忆治理（含 `--path-glob` 路径作用域 L2 规则、只读冷检索、证据锚点、名额满零和置换） |
 | | `ac distill` / `ac import` | 从已验收历史提炼或从 `CLAUDE.md`/`AGENTS.md`/`.claude/rules/*.md` 导入候选规则至待审提案队列 |
 | **多仓与体检** | `ac hibernate` / `ac wake` | 项目级挂起快照、唤醒 Git 漂移检测与跨 worktree 导出陈旧检测 |
 | | `ac doctor` | 只读单仓卫生体检与可选 `--workspace` 多仓检查 |
+| | `ac stats [--all-scopes] [--days <n>]` | 只读本地 SQLite 治理统计（验证通过率、拒绝原因分布、记忆与安全拦截汇总） |
 | **工具与面板** | `ac mcp` | 严格作用域绑定的 stdio MCP 服务（7 工具） |
 | | `ac hook <claude-session-start\|delta>` | Claude Code `SessionStart` 注入 + 基于指纹的增量提醒（指纹未变时注入 `0` tokens） |
 | | `ac adapter <subcommand>` | 查看能力矩阵与向终端打印各工具配置/规则片段 |
