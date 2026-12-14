@@ -1,4 +1,5 @@
 import type { DbAdapter } from "../index.js";
+import type { VerificationGateErrorCode } from "../verify/policy.js";
 import { StoreCore } from "./audit-repo.js";
 import { CapsuleRepository } from "./capsule-repo.js";
 import { HandoffRepository } from "./handoff-repo.js";
@@ -6,6 +7,7 @@ import { MemoryRepository } from "./memory-repo.js";
 import { ProjectRepository } from "./project-repo.js";
 import { TaskRepository } from "./task-repo.js";
 import type {
+  ActorContext,
   AuditEventRecord,
   CapsuleRecord,
   ClaimTaskInput,
@@ -28,6 +30,7 @@ import type {
   RegisterScopeInput,
   SaveHandoffInput,
   ScopeRecord,
+  SetTaskAcceptancePolicyInput,
   TaskRecord,
   UpdateTaskInput,
   WakeProjectInput,
@@ -93,6 +96,7 @@ export {
   type RegisterScopeInput,
   type SaveHandoffInput,
   type ScopeRecord,
+  type SetTaskAcceptancePolicyInput,
   type TaskPriority,
   type TaskRecord,
   type TaskStatus,
@@ -159,12 +163,27 @@ export class AgentCarryStore {
     return this.#tasks.cancelTask(input);
   }
 
+  setTaskAcceptancePolicy(input: SetTaskAcceptancePolicyInput): MutationResult<TaskRecord> {
+    return this.#tasks.setTaskAcceptancePolicy(input);
+  }
+
   recordTaskVerification(input: RecordTaskVerificationInput): MutationResult<TaskRecord> {
     return this.#tasks.recordTaskVerification(input);
   }
 
   completeTask(input: CompleteTaskInput): MutationResult<TaskRecord> {
     return this.#tasks.completeTask(input);
+  }
+
+  recordTaskCompleteRejection(input: {
+    readonly projectId: string;
+    readonly scopeId: string;
+    readonly taskId: string;
+    readonly expectedRevision: number;
+    readonly reasonCode: VerificationGateErrorCode;
+    readonly actor: ActorContext;
+  }): { readonly recorded: true } | { readonly recorded: false; readonly reason: "STATUS_MISMATCH" | "REVISION_CONFLICT" } {
+    return this.#tasks.recordTaskCompleteRejection(input);
   }
 
   getTask(projectId: string, scopeId: string, taskId: string): TaskRecord | undefined {

@@ -272,6 +272,28 @@ export interface CancelTaskInput {
   readonly idempotencyKey?: string;
 }
 
+/**
+ * Dedicated human-verified policy mutation for attaching or updating a task's
+ * trusted acceptance command and attempt cap. Kept strictly separate from
+ * generic `UpdateTaskInput` so metadata updates can never touch policy fields.
+ */
+export interface SetTaskAcceptancePolicyInput {
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly taskId: string;
+  readonly expectedRevision: number;
+  /**
+   * Optional revision observed before interactive human approval.
+   * Not included in the idempotency fingerprint so historical replays succeed,
+   * while any fresh (non-replayed) write must match BOTH expectedRevision and approvalRevision.
+   */
+  readonly approvalRevision?: number;
+  readonly acceptanceCommand: string;
+  readonly maxVerifyAttempts?: number | null;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
 export interface SaveHandoffInput {
   readonly handoffId?: string;
   readonly workspaceId?: string;

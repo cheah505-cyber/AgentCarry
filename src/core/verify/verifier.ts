@@ -159,8 +159,8 @@ function assertNoHiddenGitIndexFlags(worktreePath: string): void {
   if (flagged.length > 0) {
     throw new VerificationGateError(
       "GIT_INDEX_FLAGGED_PATHS",
-      `Refusing snapshot: Git index has assume-unchanged or skip-worktree flagged path(s): ${flagged.slice(0, 5).join(", ")}`,
-      { flaggedPaths: flagged },
+      `Refusing snapshot: Git index has ${flagged.length} assume-unchanged or skip-worktree flagged path(s). Clear hidden index flags before retrying.`,
+      { flaggedPathCount: flagged.length, flaggedPaths: flagged },
     );
   }
 }

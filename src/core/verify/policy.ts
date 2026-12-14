@@ -15,11 +15,14 @@ const ISO_TIMESTAMP_WITH_TZ_RE =
  * plus content-tree evidence binding (DEC-04).
  */
 const LIFECYCLE_CLI_PATTERNS: readonly RegExp[] = [
-  /(?:^|[\s;&|("'`/])['"`]?(?:ac|agentcarry|shiftgate(?:\.mjs)?|ahp(?:\.mjs)?|\S*handoff\.py)['"`]?\s+(?:--\s+)?['"`]?(?:init|prime|export-index|handoff|task|claim|add|suspend|resume|verify|done|coldread|provenance|doctor|memory|adapter|hook|mcp|ui|distill|import|hibernate|wake|start|pause|complete|block|monitor|stop|help|-h|--help|-v|--version)['"`]?(?:\b|['"`]|$)/i,
+  /(?:^|[\s;&|("'`/])['"`]?(?:ac|agentcarry|shiftgate(?:\.mjs)?|ahp(?:\.mjs)?|\S*handoff\.py)['"`]?\s+(?:--\s+)?['"`]?(?:init|prime|export-index|handoff|task|claim|add|suspend|resume|verify|done|stats|setup|coldread|provenance|doctor|memory|adapter|hook|mcp|ui|distill|import|hibernate|wake|start|pause|complete|block|monitor|stop|help|-h|--help|-v|--version)['"`]?(?:\b|['"`]|$)/i,
   /(?:^|[\s;&|(])['"`]?(?:ac|agentcarry)['"`]?(?:\s*(?:$|[;&|)]))/,
   /\b(?:npm|pnpm|yarn|bun)\s+run\s+ac\b/i,
   /\bdist\/cli\/index\.js\b/i,
 ];
+
+const UNSAFE_COMMAND_CONTROL_OR_BIDI_RE =
+  /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/;
 
 /**
  * Speed-bump blacklist rejecting trivial no-op segments (evaluated per shell segment
@@ -47,6 +50,172 @@ export type VerificationGateErrorCode =
   | "INVALID_VERIFY_SEED"
   | "INVALID_MAX_VERIFY_ATTEMPTS"
   | "INVALID_ADR_REF";
+
+export const VERIFICATION_GATE_ERROR_CODES: ReadonlySet<VerificationGateErrorCode> = new Set([
+  "INVALID_ENTITY_ID",
+  "INVALID_ACCEPTANCE_COMMAND",
+  "MISSING_ACCEPTANCE_COMMAND",
+  "HUMAN_APPROVAL_REQUIRES_TTY",
+  "VERIFICATION_REQUIRED",
+  "VERIFICATION_FAILED",
+  "VERIFICATION_ATTEMPTS_EXCEEDED",
+  "VERIFICATION_MUTATED_CONTENT",
+  "ISOLATED_WORKTREE_REQUIRES_CLEAN_TREE",
+  "GIT_INDEX_FLAGGED_PATHS",
+  "PROTECTED_PATH_DIRTY",
+  "VERIFICATION_EVIDENCE_STALE",
+  "INVALID_VERIFICATION_TIMESTAMP",
+  "INVALID_VERIFICATION_EVIDENCE",
+  "INVALID_VERIFY_SEED",
+  "INVALID_MAX_VERIFY_ATTEMPTS",
+  "INVALID_ADR_REF",
+]);
+
+function isStringArray(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every((item) => typeof item === "string");
+}
+
+const VALID_VERIFICATION_SIGNALS: ReadonlySet<string> = new Set([
+  "SIGABRT",
+  "SIGALRM",
+  "SIGBREAK",
+  "SIGBUS",
+  "SIGCHLD",
+  "SIGCONT",
+  "SIGFPE",
+  "SIGHUP",
+  "SIGILL",
+  "SIGINFO",
+  "SIGINT",
+  "SIGIO",
+  "SIGIOT",
+  "SIGKILL",
+  "SIGLOST",
+  "SIGPIPE",
+  "SIGPOLL",
+  "SIGPROF",
+  "SIGPWR",
+  "SIGQUIT",
+  "SIGSEGV",
+  "SIGSTKFLT",
+  "SIGSTOP",
+  "SIGSYS",
+  "SIGTERM",
+  "SIGTRAP",
+  "SIGTSTP",
+  "SIGTTIN",
+  "SIGTTOU",
+  "SIGUNUSED",
+  "SIGURG",
+  "SIGUSR1",
+  "SIGUSR2",
+  "SIGVTALRM",
+  "SIGWINCH",
+  "SIGXCPU",
+  "SIGXFSZ",
+]);
+
+export type AuditFailureReason = "AUDIT_WRITE_FAILED" | "STATUS_MISMATCH" | "REVISION_CONFLICT";
+
+const VALID_AUDIT_FAILURE_REASONS: ReadonlySet<string> = new Set([
+  "AUDIT_WRITE_FAILED",
+  "STATUS_MISMATCH",
+  "REVISION_CONFLICT",
+]);
+
+/**
+ * Extracts only the controlled audit visibility fields from a VerificationGateError
+ * without exposing raw untrusted details to CLI or MCP surfaces.
+ */
+export function extractControlledAuditDetails(
+  error: unknown,
+): { readonly auditRecorded: boolean; readonly auditFailureReason?: AuditFailureReason } | undefined {
+  if (!(error instanceof VerificationGateError) || !error.details) {
+    return undefined;
+  }
+  if (typeof error.details.auditRecorded !== "boolean") {
+    return undefined;
+  }
+  const rawReason = error.details.auditFailureReason;
+  const auditFailureReason =
+    typeof rawReason === "string" && VALID_AUDIT_FAILURE_REASONS.has(rawReason)
+      ? (rawReason as AuditFailureReason)
+      : undefined;
+  return {
+    auditRecorded: error.details.auditRecorded,
+    ...(auditFailureReason !== undefined ? { auditFailureReason } : {}),
+  };
+}
+
+/**
+ * Runtime structural validator for stored `verification_evidence_json`.
+ * Rejects JSON primitives/null, stringified booleans (`passed: "false"`),
+ * non-integer exit codes, unrecognized signals, missing arrays, or malformed optional fields.
+ */
+export function parseVerificationEvidenceStrict(rawJson: string): VerificationEvidence | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawJson);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return null;
+  }
+  const obj = parsed as Record<string, unknown>;
+  if (
+    obj.schemaVersion !== 1 ||
+    typeof obj.taskId !== "string" ||
+    typeof obj.projectId !== "string" ||
+    typeof obj.scopeId !== "string" ||
+    typeof obj.acceptanceCommand !== "string" ||
+    typeof obj.commandVersionDigest !== "string" ||
+    typeof obj.gitHeadSha !== "string" ||
+    typeof obj.gitRef !== "string" ||
+    typeof obj.contentTreeDigest !== "string" ||
+    !isStringArray(obj.allowDirtyProtectedPaths) ||
+    !isStringArray(obj.unexpectedDirtyProtectedPaths) ||
+    typeof obj.mutatedDuringVerify !== "boolean" ||
+    typeof obj.passed !== "boolean" ||
+    typeof obj.exitCode !== "number" ||
+    !Number.isSafeInteger(obj.exitCode) ||
+    (obj.signal !== null &&
+      (typeof obj.signal !== "string" || !VALID_VERIFICATION_SIGNALS.has(obj.signal))) ||
+    typeof obj.durationMs !== "number" ||
+    !Number.isFinite(obj.durationMs) ||
+    obj.durationMs < 0 ||
+    typeof obj.stdoutSha256 !== "string" ||
+    typeof obj.stderrSha256 !== "string" ||
+    typeof obj.outputSnippet !== "string" ||
+    typeof obj.verifiedAt !== "string"
+  ) {
+    return null;
+  }
+  if (
+    obj.attempts !== undefined &&
+    (typeof obj.attempts !== "number" || !Number.isSafeInteger(obj.attempts) || obj.attempts < 1)
+  ) {
+    return null;
+  }
+  if (obj.seed !== undefined && obj.seed !== null && typeof obj.seed !== "string") {
+    return null;
+  }
+  if (obj.isolatedWorktree !== undefined && typeof obj.isolatedWorktree !== "boolean") {
+    return null;
+  }
+  // Contradictory passing evidence (e.g. passed=true with non-zero exitCode, non-null signal,
+  // content mutation, or dirty protected paths) cannot be produced by the real verifier.
+  if (
+    obj.passed === true &&
+    (obj.exitCode !== 0 ||
+      obj.signal !== null ||
+      obj.mutatedDuringVerify === true ||
+      (obj.unexpectedDirtyProtectedPaths as readonly string[]).length > 0)
+  ) {
+    return null;
+  }
+  return obj as unknown as VerificationEvidence;
+}
 
 export class VerificationGateError extends Error {
   readonly code: VerificationGateErrorCode;
@@ -179,10 +348,10 @@ export function validateAcceptanceCommand(rawCommand: string): string {
       `Acceptance command exceeds ${MAX_ACCEPTANCE_COMMAND_LENGTH} characters`,
     );
   }
-  if (/[\r\n\0]/.test(command)) {
+  if (UNSAFE_COMMAND_CONTROL_OR_BIDI_RE.test(command)) {
     throw new VerificationGateError(
       "INVALID_ACCEPTANCE_COMMAND",
-      "Acceptance command must be a single line without NUL or newline characters",
+      "Acceptance command must be a single line without control, newline, NUL, or bidirectional override characters",
     );
   }
 

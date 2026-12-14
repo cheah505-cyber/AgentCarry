@@ -26,6 +26,7 @@ import {
 import { handleMemoryCommand } from "./commands/memory-command.js";
 import { handleProvenanceCommand } from "./commands/provenance-command.js";
 import { handleSetupCommand } from "./commands/setup-command.js";
+import { handleStatsCommand } from "./commands/stats-command.js";
 import { parseUiCliArgs, runUiCliAsync } from "./commands/ui-command.js";
 import { handleHandoffCommand, handleTaskCommand, handleTaskVerifySubcommand } from "./commands/workflow-commands.js";
 import { CLI_VERSION, DEFAULT_IO, type CliIo, type HumanApprovalRequest } from "./shared.js";
@@ -64,8 +65,9 @@ Commands:
   ui               Start local-only Web governance console on 127.0.0.1 (overview, approvals, audit)
   handoff          Save or inspect scoped <=500-token handoff (save | show)
   memory           Manage L1/L2 memory entries with write-gate, zero-sum replacement, and quarantine (add | list | show | promote | quarantine)
-  task             Manage scoped tasks and version-bound verification (add | list | show | claim | suspend | resume | verify | done)
+  task             Manage scoped tasks and version-bound verification (add | list | show | update | set-policy | cancel | claim | suspend | resume | verify | done)
   verify           Run trusted acceptance verification for a task (alias for "ac task verify")
+  stats            Show strictly read-only governance, verification, and continuity statistics
   provenance       Generate or inspect read-only Git commit provenance trailers (trailer | log)
   mcp              Start strictly scope-bound stdio MCP server (7 tools, no project_id param)
   hook             Run host lifecycle hook or event-driven delta reminder (claude-session-start | delta)
@@ -136,6 +138,10 @@ export function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): number 
 
   if (first === "verify") {
     return handleTaskVerifySubcommand(rest, io);
+  }
+
+  if (first === "stats") {
+    return handleStatsCommand(rest, io);
   }
 
   if (first === "provenance") {

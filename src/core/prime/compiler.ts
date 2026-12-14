@@ -261,6 +261,46 @@ function filterVerifiedActiveL1Memories(
   return sortL1MemoriesDeterministically(verified);
 }
 
+export function compareScopedL2Candidates(
+  a: { readonly entry: MemoryEntryRecord; readonly specificity: number },
+  b: { readonly entry: MemoryEntryRecord; readonly specificity: number },
+): number {
+  if (a.specificity !== b.specificity) {
+    return b.specificity - a.specificity;
+  }
+  const catDiff = MEMORY_CATEGORY_RANK[a.entry.category] - MEMORY_CATEGORY_RANK[b.entry.category];
+  if (catDiff !== 0) {
+    return catDiff;
+  }
+  // Pure semantic tie-breakers (independent of random entryId, clone-bound scopeId, and revision)
+  // so rule selection stays identical across clones, imports, and machines.
+  const titleDiff = compareCodePoint(a.entry.title, b.entry.title);
+  if (titleDiff !== 0) {
+    return titleDiff;
+  }
+  const bodyDiff = compareCodePoint(a.entry.body, b.entry.body);
+  if (bodyDiff !== 0) {
+    return bodyDiff;
+  }
+  const globsDiff = compareCodePoint(a.entry.pathGlobs.join("\0"), b.entry.pathGlobs.join("\0"));
+  if (globsDiff !== 0) {
+    return globsDiff;
+  }
+  const triggerDiff = compareCodePoint(a.entry.triggerCond, b.entry.triggerCond);
+  if (triggerDiff !== 0) {
+    return triggerDiff;
+  }
+  const whyDiff = compareCodePoint(a.entry.originWhy, b.entry.originWhy);
+  if (whyDiff !== 0) {
+    return whyDiff;
+  }
+  const hashDiff = compareCodePoint(a.entry.contentHash, b.entry.contentHash);
+  if (hashDiff !== 0) {
+    return hashDiff;
+  }
+  return compareCodePoint(a.entry.entryId, b.entry.entryId);
+}
+
 function filterVerifiedActiveScopedL2Memories(
   projectId: string,
   memories: readonly MemoryEntryRecord[] | undefined,
@@ -288,16 +328,7 @@ function filterVerifiedActiveScopedL2Memories(
       }
     }
   }
-  scored.sort((a, b) => {
-    if (a.specificity !== b.specificity) {
-      return b.specificity - a.specificity;
-    }
-    const catDiff = MEMORY_CATEGORY_RANK[a.entry.category] - MEMORY_CATEGORY_RANK[b.entry.category];
-    if (catDiff !== 0) {
-      return catDiff;
-    }
-    return compareCodePoint(a.entry.entryId, b.entry.entryId);
-  });
+  scored.sort(compareScopedL2Candidates);
   return scored.map((s) => s.entry);
 }
 

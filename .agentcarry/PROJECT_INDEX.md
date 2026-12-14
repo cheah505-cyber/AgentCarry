@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=71af6401750440877d9c6d94fb207e567eea7c5f390f3a08ec4bffe06656a31a -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=84a6ffd9f05e4cd8ed130c3ac3fae4ebad464f9651a055be064a1dbaf282966a -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -23,8 +23,8 @@
 - (none)
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_5fb71db2-204d-4523-8ead-51af79c41970` (from: `cli:local`)
-- next_first_action: Close or archive WS-M2-SHIFTGATE/WS-M2-NETSEC/WS-M3-CONTROL-RETIRE in terminal, continue Day 1-5 [DOGFOOD-14D] baseline logging, run daily multi-platform patrol + X outreach (2-3 zero-link replies via browse), and re-evaluate Reddit 1yh3fbt on Day 7.
+- handoff_id: `hoff_93fc79d2-ad95-4f8f-9e28-c71d646ff8ce` (from: `cli:local`)
+- next_first_action: Continue [DOGFOOD-14D] baseline/acceleration, run daily multi-platform patrol + X outreach (2-3 zero-link replies via browse), and re-evaluate Reddit 1yh3fbt on Day 7 (Show HN and V2EX removed due to posting permission limits).
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`

@@ -2,13 +2,16 @@ import { randomUUID } from "node:crypto";
 
 import { SecurityGateError, scanFieldsForSecrets } from "../../security/index.js";
 import {
+  VERIFICATION_GATE_ERROR_CODES,
   VerificationGateError,
+  parseVerificationEvidenceStrict,
   validateAcceptanceCommand,
   validateEntityId,
   validateMaxVerifyAttempts,
   validateVerificationTimestamp,
   validateVerifySeed,
   type VerificationEvidence,
+  type VerificationGateErrorCode,
 } from "../verify/policy.js";
 import type { StoreCore } from "./audit-repo.js";
 import { RevisionConflictError, StoreError, TaskClaimConflictError } from "./errors.js";
@@ -24,12 +27,14 @@ import {
   stableJson,
 } from "./store-helpers.js";
 import type {
+  ActorContext,
   ClaimTaskInput,
   CancelTaskInput,
   CompleteTaskInput,
   CreateTaskInput,
   MutationResult,
   RecordTaskVerificationInput,
+  SetTaskAcceptancePolicyInput,
   TaskRecord,
   UpdateTaskInput,
 } from "./types.js";
@@ -932,9 +937,192 @@ export class TaskRepository {
   }
 
   /**
+   * Dedicated human-verified policy path for attaching or updating a task's
+   * trusted acceptance command (and optional maxVerifyAttempts). Always clears
+   * any stale verification evidence and keeps `updateTask` strictly metadata-only.
+   */
+  setTaskAcceptancePolicy(input: SetTaskAcceptancePolicyInput): MutationResult<TaskRecord> {
+    if (input.actor.actorType !== "human") {
+      throw new StoreError(
+        "UNTRUSTED_ACCEPTANCE_POLICY",
+        `Only human-verified policy may set acceptanceCommand or maxVerifyAttempts (actorType=${input.actor.actorType})`,
+      );
+    }
+
+    const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    const rawAcceptanceCommand = input.acceptanceCommand;
+    const rawMaxVerifyAttempts = input.maxVerifyAttempts;
+
+    const fingerprint = sha256Hex({
+      op: "setTaskAcceptancePolicy",
+      projectId: input.projectId,
+      scopeId: input.scopeId,
+      taskId: input.taskId,
+      expectedRevision: input.expectedRevision,
+      acceptanceCommand: rawAcceptanceCommand,
+      ...(rawMaxVerifyAttempts !== undefined ? { maxVerifyAttempts: rawMaxVerifyAttempts } : {}),
+      actor: actorFingerprint(input.actor),
+    });
+
+    type PolicyUpdateOutcome =
+      | { readonly kind: "result"; readonly value: MutationResult<TaskRecord> }
+      | { readonly kind: "throw"; readonly error: Error };
+
+    const outcome: PolicyUpdateOutcome = this.#core.db.transaction(() => {
+      const replay = this.#core.findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
+      if (replay) {
+        return { kind: "result", value: replay };
+      }
+
+      const before = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+      if (before.status === "done" || before.status === "archived") {
+        throw new StoreError(
+          "INVALID_STATUS_TRANSITION",
+          `Task ${before.taskId} is in terminal state "${before.status}" and cannot change acceptance policy`,
+        );
+      }
+      if (before.revision !== input.expectedRevision) {
+        throw new RevisionConflictError(before.taskId, input.expectedRevision, before.revision);
+      }
+      if (input.approvalRevision !== undefined && before.revision !== input.approvalRevision) {
+        throw new RevisionConflictError(before.taskId, input.approvalRevision, before.revision);
+      }
+
+      // Scan secrets before command validation so untrusted input is never echoed in errors.
+      const policySecrets = scanFieldsForSecrets({
+        acceptanceCommand: rawAcceptanceCommand,
+        actorId: input.actor.actorId,
+        sourceOrigin: input.actor.sourceOrigin,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+      if (policySecrets.length > 0) {
+        const blockedNow = new Date().toISOString();
+        this.#core.appendEvent({
+          workspaceId: before.workspaceId,
+          projectId: before.projectId,
+          scopeId: before.scopeId,
+          entityType: "task",
+          entityId: sanitizeBlockedEntityId(before.taskId, "blocked_task"),
+          entityRevision: before.revision,
+          eventType: "task.write_blocked_secret",
+          actor: sanitizeActorForBlockedAudit(input.actor),
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before: null,
+          after: null,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "SECRET_DETECTED",
+            findings: policySecrets,
+          },
+          now: blockedNow,
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "SECRET_DETECTED",
+            `Task acceptance policy blocked: high-confidence secret pattern detected (${policySecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never stored.`,
+            { findings: policySecrets },
+          ),
+        };
+      }
+
+      const acceptanceCommand = validateAcceptanceCommand(rawAcceptanceCommand);
+      const maxVerifyAttempts =
+        rawMaxVerifyAttempts === undefined
+          ? before.maxVerifyAttempts
+          : rawMaxVerifyAttempts === null
+            ? null
+            : validateMaxVerifyAttempts(rawMaxVerifyAttempts);
+
+      const now = new Date().toISOString();
+      const nextRevision = before.revision + 1;
+      const hadEvidence = before.verificationEvidenceJson !== null;
+      const contentHash = computeTaskContentHash({
+        taskId: before.taskId,
+        workspaceId: before.workspaceId,
+        projectId: before.projectId,
+        scopeId: before.scopeId,
+        title: before.title,
+        status: before.status,
+        priority: before.priority,
+        claimedByActorId: before.claimedByActorId,
+        acceptanceCommand,
+        ...(maxVerifyAttempts !== null ? { maxVerifyAttempts } : {}),
+        verificationEvidenceJson: null,
+        resumeTrigger: before.resumeTrigger,
+        discoveredFromTaskId: before.discoveredFromTaskId,
+        adrRef: before.adrRef,
+        revision: nextRevision,
+      });
+
+      const updated = this.#core.db.run(
+        `UPDATE tasks
+         SET acceptance_command = ?,
+             max_verify_attempts = ?,
+             verification_evidence_json = NULL,
+             revision = ?,
+             content_hash = ?,
+             updated_at = ?
+         WHERE task_id = ?
+           AND project_id = ?
+           AND scope_id = ?
+           AND revision = ?`,
+        [
+          acceptanceCommand,
+          maxVerifyAttempts,
+          nextRevision,
+          contentHash,
+          now,
+          before.taskId,
+          before.projectId,
+          before.scopeId,
+          input.expectedRevision,
+        ],
+      );
+
+      if (updated.changes !== 1) {
+        const latest = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+        throw new RevisionConflictError(latest.taskId, input.expectedRevision, latest.revision);
+      }
+
+      const after = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+      const eventId = this.#core.appendEvent({
+        workspaceId: after.workspaceId,
+        projectId: after.projectId,
+        scopeId: after.scopeId,
+        entityType: "task",
+        entityId: after.taskId,
+        entityRevision: after.revision,
+        eventType: "task.acceptance_policy_updated",
+        actor: input.actor,
+        idempotencyKey,
+        requestFingerprint: idempotencyKey ? fingerprint : null,
+        before,
+        after,
+        payload: {
+          hadPreviousAcceptanceCommand: before.acceptanceCommand !== null,
+          clearedVerificationEvidence: hadEvidence,
+          ...(maxVerifyAttempts !== null ? { maxVerifyAttempts } : {}),
+        },
+        now,
+      });
+
+      return { kind: "result", value: { record: after, eventId, replayed: false } };
+    });
+
+    if (outcome.kind === "throw") {
+      throw outcome.error;
+    }
+    return outcome.value;
+  }
+
+  /**
    * Transitions an `in_progress` task to `done` ONLY when stored verification evidence
    * passed, matches the live worktree content tree + HEAD + command version digest,
    * has zero unexpected dirty protected paths, and passes timestamp ordering checks.
+   * All verification-gate rejections record a sanitized `task.complete_rejected` audit event.
    */
   completeTask(input: CompleteTaskInput): MutationResult<TaskRecord> {
     const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
@@ -952,10 +1140,44 @@ export class TaskRepository {
       actor: actorFingerprint(input.actor),
     });
 
-    return this.#core.db.transaction(() => {
+    type CompleteTaskOutcome =
+      | { readonly kind: "result"; readonly value: MutationResult<TaskRecord> }
+      | { readonly kind: "throw"; readonly error: Error };
+
+    const rejectWithAudit = (
+      before: TaskRecord,
+      error: VerificationGateError,
+      extraPayload: Record<string, unknown> = {},
+    ): CompleteTaskOutcome => {
+      const rejectedNow = new Date().toISOString();
+      this.#core.appendEvent({
+        workspaceId: before.workspaceId,
+        projectId: before.projectId,
+        scopeId: before.scopeId,
+        entityType: "task",
+        entityId: sanitizeBlockedEntityId(before.taskId, "blocked_task"),
+        entityRevision: before.revision,
+        eventType: "task.complete_rejected",
+        actor: sanitizeActorForBlockedAudit(input.actor),
+        idempotencyKey: null,
+        requestFingerprint: null,
+        before: null,
+        after: null,
+        payload: {
+          rejected: true,
+          verdict: "deny",
+          reasonCode: error.code,
+          ...extraPayload,
+        },
+        now: rejectedNow,
+      });
+      return { kind: "throw", error };
+    };
+
+    const outcome: CompleteTaskOutcome = this.#core.db.transaction(() => {
       const replay = this.#core.findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
       if (replay) {
-        return replay;
+        return { kind: "result", value: replay };
       }
 
       const before = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
@@ -969,32 +1191,48 @@ export class TaskRepository {
         throw new RevisionConflictError(before.taskId, input.expectedRevision, before.revision);
       }
       if (!before.acceptanceCommand) {
-        throw new VerificationGateError(
-          "MISSING_ACCEPTANCE_COMMAND",
-          `Task ${before.taskId} cannot be completed without a trusted acceptanceCommand`,
+        return rejectWithAudit(
+          before,
+          new VerificationGateError(
+            "MISSING_ACCEPTANCE_COMMAND",
+            `Task ${before.taskId} cannot be completed without a trusted acceptanceCommand`,
+          ),
         );
+      }
+      // When verification evidence is non-NULL (including empty/whitespace TEXT),
+      // validate its structure before checking evidence-dependent dirty protected
+      // paths so any malformed/tainted evidence always reports INVALID_VERIFICATION_EVIDENCE.
+      let ev: ReturnType<typeof parseVerificationEvidenceStrict> = null;
+      if (before.verificationEvidenceJson !== null) {
+        ev = parseVerificationEvidenceStrict(before.verificationEvidenceJson);
+        if (!ev) {
+          return rejectWithAudit(
+            before,
+            new VerificationGateError(
+              "INVALID_VERIFICATION_EVIDENCE",
+              `Task ${before.taskId} has corrupted or invalid verification_evidence_json`,
+            ),
+          );
+        }
       }
       if (input.unexpectedDirtyProtectedPaths.length > 0) {
-        throw new VerificationGateError(
-          "PROTECTED_PATH_DIRTY",
-          `Cannot complete task ${before.taskId}: unexpected dirty test/config path(s): ${input.unexpectedDirtyProtectedPaths.join(", ")}`,
-          { unexpectedDirtyProtectedPaths: [...input.unexpectedDirtyProtectedPaths] },
+        return rejectWithAudit(
+          before,
+          new VerificationGateError(
+            "PROTECTED_PATH_DIRTY",
+            `Cannot complete task ${before.taskId}: unexpected dirty test/config path(s): ${input.unexpectedDirtyProtectedPaths.join(", ")}`,
+            { unexpectedDirtyProtectedPaths: [...input.unexpectedDirtyProtectedPaths] },
+          ),
+          { dirtyProtectedPathCount: input.unexpectedDirtyProtectedPaths.length },
         );
       }
-      if (!before.verificationEvidenceJson) {
-        throw new VerificationGateError(
-          "VERIFICATION_REQUIRED",
-          `Task ${before.taskId} has no recorded verification evidence. Run "ac verify ${before.taskId}" first.`,
-        );
-      }
-
-      let ev: VerificationEvidence;
-      try {
-        ev = JSON.parse(before.verificationEvidenceJson) as VerificationEvidence;
-      } catch {
-        throw new VerificationGateError(
-          "INVALID_VERIFICATION_EVIDENCE",
-          `Task ${before.taskId} has corrupted verification_evidence_json`,
+      if (before.verificationEvidenceJson === null || !ev) {
+        return rejectWithAudit(
+          before,
+          new VerificationGateError(
+            "VERIFICATION_REQUIRED",
+            `Task ${before.taskId} has no recorded verification evidence. Run "ac verify ${before.taskId}" first.`,
+          ),
         );
       }
 
@@ -1005,38 +1243,62 @@ export class TaskRepository {
         ev.scopeId !== before.scopeId ||
         ev.acceptanceCommand !== before.acceptanceCommand
       ) {
-        throw new VerificationGateError(
-          "INVALID_VERIFICATION_EVIDENCE",
-          `Stored verification evidence does not match task ${before.taskId}`,
+        return rejectWithAudit(
+          before,
+          new VerificationGateError(
+            "INVALID_VERIFICATION_EVIDENCE",
+            `Stored verification evidence does not match task ${before.taskId}`,
+          ),
         );
       }
 
-      validateAcceptanceCommand(ev.acceptanceCommand);
+      try {
+        validateAcceptanceCommand(ev.acceptanceCommand);
+      } catch (error) {
+        if (error instanceof VerificationGateError) {
+          return rejectWithAudit(before, error);
+        }
+        throw error;
+      }
 
       if (ev.mutatedDuringVerify) {
-        throw new VerificationGateError(
-          "VERIFICATION_MUTATED_CONTENT",
-          `Task ${before.taskId} cannot be completed because repository content mutated during verification. Re-run "ac verify ${before.taskId}" on stable code.`,
+        return rejectWithAudit(
+          before,
+          new VerificationGateError(
+            "VERIFICATION_MUTATED_CONTENT",
+            `Task ${before.taskId} cannot be completed because repository content mutated during verification. Re-run "ac verify ${before.taskId}" on stable code.`,
+          ),
         );
       }
-      if (!ev.passed || ev.exitCode !== 0) {
-        throw new VerificationGateError(
-          "VERIFICATION_FAILED",
-          `Task ${before.taskId} cannot be completed because the latest verification failed (exitCode=${ev.exitCode})`,
-          { exitCode: ev.exitCode, verifiedAt: ev.verifiedAt },
+      if (!ev.passed || ev.exitCode !== 0 || ev.signal !== null) {
+        return rejectWithAudit(
+          before,
+          new VerificationGateError(
+            "VERIFICATION_FAILED",
+            `Task ${before.taskId} cannot be completed because the latest verification failed (exitCode=${ev.exitCode}${ev.signal ? `, signal=${ev.signal}` : ""})`,
+            { exitCode: ev.exitCode, ...(ev.signal ? { signal: ev.signal } : {}) },
+          ),
+          { exitCode: ev.exitCode },
         );
       }
       if (ev.unexpectedDirtyProtectedPaths.length > 0) {
-        throw new VerificationGateError(
-          "PROTECTED_PATH_DIRTY",
-          `Stored verification evidence recorded unexpected dirty protected paths: ${ev.unexpectedDirtyProtectedPaths.join(", ")}`,
+        return rejectWithAudit(
+          before,
+          new VerificationGateError(
+            "PROTECTED_PATH_DIRTY",
+            `Stored verification evidence recorded unexpected dirty protected paths: ${ev.unexpectedDirtyProtectedPaths.join(", ")}`,
+          ),
+          { dirtyProtectedPathCount: ev.unexpectedDirtyProtectedPaths.length },
         );
       }
 
       if (ev.attempts !== undefined && (!Number.isSafeInteger(ev.attempts) || ev.attempts < 1)) {
-        throw new VerificationGateError(
-          "INVALID_VERIFICATION_EVIDENCE",
-          `Stored verification evidence has invalid attempts count for task ${before.taskId}`,
+        return rejectWithAudit(
+          before,
+          new VerificationGateError(
+            "INVALID_VERIFICATION_EVIDENCE",
+            `Stored verification evidence has invalid attempts count for task ${before.taskId}`,
+          ),
         );
       }
       if (before.maxVerifyAttempts !== null) {
@@ -1048,51 +1310,78 @@ export class TaskRepository {
         );
         const effectiveAttempts = Math.max(ev.attempts ?? 0, auditAttempts);
         if (effectiveAttempts < 1) {
-          throw new VerificationGateError(
-            "INVALID_VERIFICATION_EVIDENCE",
-            `Task ${before.taskId} enforces maxVerifyAttempts=${before.maxVerifyAttempts} but lacks attempt audit records`,
+          return rejectWithAudit(
+            before,
+            new VerificationGateError(
+              "INVALID_VERIFICATION_EVIDENCE",
+              `Task ${before.taskId} enforces maxVerifyAttempts=${before.maxVerifyAttempts} but lacks attempt audit records`,
+            ),
           );
         }
         if (effectiveAttempts > before.maxVerifyAttempts) {
-          throw new VerificationGateError(
-            "VERIFICATION_ATTEMPTS_EXCEEDED",
-            `Task ${before.taskId} cannot be completed: verification required ${effectiveAttempts} attempts on snapshot ${ev.contentTreeDigest.slice(0, 16)} (max allowed: ${before.maxVerifyAttempts}). Fix the code so the content tree changes and pass within the limit.`,
+          return rejectWithAudit(
+            before,
+            new VerificationGateError(
+              "VERIFICATION_ATTEMPTS_EXCEEDED",
+              `Task ${before.taskId} cannot be completed: verification required ${effectiveAttempts} attempts on snapshot ${ev.contentTreeDigest.slice(0, 16)} (max allowed: ${before.maxVerifyAttempts}). Fix the code so the content tree changes and pass within the limit.`,
+              {
+                attempts: effectiveAttempts,
+                maxVerifyAttempts: before.maxVerifyAttempts,
+                contentTreeDigest: ev.contentTreeDigest,
+              },
+            ),
             {
               attempts: effectiveAttempts,
               maxVerifyAttempts: before.maxVerifyAttempts,
-              contentTreeDigest: ev.contentTreeDigest,
             },
           );
         }
       }
 
       const nowMs = Date.now();
-      const verifiedMs = validateVerificationTimestamp({
-        verifiedAt: ev.verifiedAt,
-        nowMs,
-        notBeforeIso: before.claimedAt ?? before.createdAt,
-      });
+      let verifiedMs: number;
+      try {
+        verifiedMs = validateVerificationTimestamp({
+          verifiedAt: ev.verifiedAt,
+          nowMs,
+          notBeforeIso: before.claimedAt ?? before.createdAt,
+        });
+      } catch (error) {
+        if (error instanceof VerificationGateError) {
+          return rejectWithAudit(before, error);
+        }
+        throw error;
+      }
       // Enforce verifiedAt <= completedAt (SG-03 last_verified_at <= updated_at invariant).
       const completedMs = Math.max(nowMs, verifiedMs);
 
       const staleReasons: string[] = [];
+      const staleReasonCodes: string[] = [];
       if (ev.commandVersionDigest !== input.currentCommandVersionDigest) {
         staleReasons.push("acceptance command or project/package config changed");
+        staleReasonCodes.push("COMMAND_VERSION_CHANGED");
       }
       if (ev.gitHeadSha !== input.currentGitHeadSha) {
         staleReasons.push(`Git HEAD changed (${ev.gitHeadSha} -> ${input.currentGitHeadSha})`);
+        staleReasonCodes.push("GIT_HEAD_CHANGED");
       }
       if (ev.gitRef !== input.currentGitRef) {
         staleReasons.push(`Git ref changed (${ev.gitRef} -> ${input.currentGitRef})`);
+        staleReasonCodes.push("GIT_REF_CHANGED");
       }
       if (ev.contentTreeDigest !== input.currentContentTreeDigest) {
         staleReasons.push("working tree content changed after verification");
+        staleReasonCodes.push("CONTENT_TREE_CHANGED");
       }
       if (staleReasons.length > 0) {
-        throw new VerificationGateError(
-          "VERIFICATION_EVIDENCE_STALE",
-          `Verification evidence for task ${before.taskId} is stale (${staleReasons.join("; ")}). Re-run "ac verify ${before.taskId}".`,
-          { staleReasons },
+        return rejectWithAudit(
+          before,
+          new VerificationGateError(
+            "VERIFICATION_EVIDENCE_STALE",
+            `Verification evidence for task ${before.taskId} is stale (${staleReasons.join("; ")}). Re-run "ac verify ${before.taskId}".`,
+            { staleReasons },
+          ),
+          { staleReasonCodes },
         );
       }
 
@@ -1169,7 +1458,64 @@ export class TaskRepository {
         now,
       });
 
-      return { record: after, eventId, replayed: false };
+      return { kind: "result", value: { record: after, eventId, replayed: false } };
+    });
+
+    if (outcome.kind === "throw") {
+      throw outcome.error;
+    }
+    return outcome.value;
+  }
+
+  /**
+   * Records a sanitized `task.complete_rejected` event when a pre-store verification
+   * gate (such as worktree snapshot collection tripping `GIT_INDEX_FLAGGED_PATHS`)
+   * rejects completion before `completeTask` can run. Only writes when the task is
+   * confirmed in scope, `in_progress`, and at `expectedRevision`.
+   */
+  recordTaskCompleteRejection(input: {
+    readonly projectId: string;
+    readonly scopeId: string;
+    readonly taskId: string;
+    readonly expectedRevision: number;
+    readonly reasonCode: VerificationGateErrorCode;
+    readonly actor: ActorContext;
+  }): { readonly recorded: true } | { readonly recorded: false; readonly reason: "STATUS_MISMATCH" | "REVISION_CONFLICT" } {
+    if (!VERIFICATION_GATE_ERROR_CODES.has(input.reasonCode)) {
+      throw new StoreError(
+        "INVALID_REJECTION_REASON",
+        "Unknown verification gate rejection reasonCode",
+      );
+    }
+    return this.#core.db.transaction(() => {
+      const before = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+      if (before.status !== "in_progress") {
+        return { recorded: false as const, reason: "STATUS_MISMATCH" as const };
+      }
+      if (before.revision !== input.expectedRevision) {
+        return { recorded: false as const, reason: "REVISION_CONFLICT" as const };
+      }
+      this.#core.appendEvent({
+        workspaceId: before.workspaceId,
+        projectId: before.projectId,
+        scopeId: before.scopeId,
+        entityType: "task",
+        entityId: sanitizeBlockedEntityId(before.taskId, "blocked_task"),
+        entityRevision: before.revision,
+        eventType: "task.complete_rejected",
+        actor: sanitizeActorForBlockedAudit(input.actor),
+        idempotencyKey: null,
+        requestFingerprint: null,
+        before: null,
+        after: null,
+        payload: {
+          rejected: true,
+          verdict: "deny",
+          reasonCode: input.reasonCode,
+        },
+        now: new Date().toISOString(),
+      });
+      return { recorded: true as const };
     });
   }
 

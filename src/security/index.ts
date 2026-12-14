@@ -1,5 +1,7 @@
 export {
   SECRET_PATTERNS,
+  sanitizeSafeErrorMessage,
+  sanitizeTerminalInline,
   scanFieldsForSecrets,
   scanTextForSecrets,
   type SecretFinding,

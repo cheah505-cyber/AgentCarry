@@ -1,27 +1,121 @@
 import { parseArgs } from "node:util";
 
 import {
+  MAX_VERIFY_ATTEMPTS_LIMIT,
   addScopedTask,
   claimScopedTask,
   cancelScopedTask,
   completeScopedTask,
+  extractControlledAuditDetails,
   listScopedTasks,
+  resolveBoundScope,
   resumeScopedTask,
   saveScopedHandoff,
+  setScopedTaskPolicy,
   showScopedHandoff,
   showScopedTask,
   suspendScopedTask,
   updateScopedTask,
+  validateAcceptanceCommand,
   verifyScopedTask,
+  type BoundScopeResolution,
   type TaskPriority,
   type TaskStatus,
 } from "../../core/index.js";
+import { scanFieldsForSecrets } from "../../security/index.js";
 import {
   buildCliActor,
+  emitInvalidArgsError,
   parsePositiveIntFlag,
   rejectEmptyStringFlags,
+  sanitizeCliErrorMessage,
+  sanitizeTerminalInline,
   type CliIo,
 } from "../shared.js";
+
+function formatScopeApprovalDetails(scope: BoundScopeResolution): readonly string[] {
+  return [
+    `project=${sanitizeTerminalInline(scope.slug)} (${sanitizeTerminalInline(scope.projectId)})`,
+    `scope=${sanitizeTerminalInline(scope.scopeId)} (${sanitizeTerminalInline(scope.gitRef)})`,
+  ];
+}
+
+function verifyPostApprovalScopeUnchanged(args: {
+  readonly commandLabel: string;
+  readonly expected: BoundScopeResolution;
+  readonly cwd?: string;
+  readonly homeDir?: string;
+  readonly io: CliIo;
+}): boolean {
+  try {
+    const postApprovalScope = resolveBoundScope({
+      ...(args.cwd !== undefined ? { cwd: args.cwd } : {}),
+      ...(args.homeDir !== undefined ? { homeDir: args.homeDir } : {}),
+    });
+    if (
+      postApprovalScope.projectId !== args.expected.projectId ||
+      postApprovalScope.scopeId !== args.expected.scopeId ||
+      postApprovalScope.cloneInstanceId !== args.expected.cloneInstanceId ||
+      postApprovalScope.worktreeInstanceId !== args.expected.worktreeInstanceId ||
+      postApprovalScope.dbPath !== args.expected.dbPath
+    ) {
+      args.io.stderr(
+        `${args.commandLabel} failed: Bound target scope changed during human approval (expected ${sanitizeTerminalInline(args.expected.projectId)}/${sanitizeTerminalInline(args.expected.scopeId)}, observed ${sanitizeTerminalInline(postApprovalScope.projectId)}/${sanitizeTerminalInline(postApprovalScope.scopeId)}); aborting.\n`,
+      );
+      return false;
+    }
+    return true;
+  } catch (error) {
+    args.io.stderr(
+      `${args.commandLabel} failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`,
+    );
+    return false;
+  }
+}
+
+function parseRetryPolicyFlags(args: {
+  readonly commandLabel: string;
+  readonly rawMaxAttempts?: string;
+  readonly strictFirstPass: boolean;
+  readonly clearMaxAttempts?: boolean;
+  readonly allowClear: boolean;
+  readonly io: CliIo;
+}):
+  | { readonly ok: true; readonly maxVerifyAttempts: number | null | undefined }
+  | { readonly ok: false } {
+  const clearMax = args.allowClear && args.clearMaxAttempts === true;
+  const hasMaxFlag = args.rawMaxAttempts !== undefined;
+  let maxVerifyAttempts: number | null | undefined;
+  if (hasMaxFlag) {
+    const val = parsePositiveIntFlag(args.rawMaxAttempts!, "max-attempts", args.io);
+    if (val === null) return { ok: false };
+    if (val > MAX_VERIFY_ATTEMPTS_LIMIT) {
+      args.io.stderr(
+        `Invalid --max-attempts value (must be an integer between 1 and ${MAX_VERIFY_ATTEMPTS_LIMIT})\n`,
+      );
+      return { ok: false };
+    }
+    maxVerifyAttempts = val;
+  }
+  if (clearMax && (args.strictFirstPass || hasMaxFlag)) {
+    args.io.stderr(
+      `Conflicting flags for "${args.commandLabel}": --clear-max-attempts cannot be combined with --max-attempts or --strict-first-pass\n`,
+    );
+    return { ok: false };
+  }
+  if (args.strictFirstPass) {
+    if (maxVerifyAttempts !== undefined && maxVerifyAttempts !== 1) {
+      args.io.stderr(
+        `Conflicting flags for "${args.commandLabel}": --strict-first-pass cannot be combined with --max-attempts ${maxVerifyAttempts}\n`,
+      );
+      return { ok: false };
+    }
+    maxVerifyAttempts = 1;
+  } else if (clearMax) {
+    maxVerifyAttempts = null;
+  }
+  return { ok: true, maxVerifyAttempts };
+}
 
 const HANDOFF_HELP_TEXT = `Usage:
   ac handoff save --done <summary> --next <action> [options]
@@ -48,6 +142,7 @@ const TASK_HELP_TEXT = `Usage:
   ac task list [--all | --status ready|in_progress|suspended|done|archived] [common]
                                    (defaults to active tasks: in_progress, ready, suspended; MCP carry_task_list returns all statuses)
   ac task update <taskId> --expected-revision <n> [--title <text>] [--priority P0|P1|P2|P3] [--adr-ref <path> | --clear-adr-ref] [common]
+  ac task set-policy <taskId> --acceptance <cmd> [--max-attempts <n> | --strict-first-pass | --clear-max-attempts] --human-approved-policy [--expected-revision <n>] [common]
   ac task cancel <taskId> --reason <text> [--expected-revision <n>] [common]
   ac task show <taskId> [common]
   ac task claim <taskId> [--expected-revision <n>] [common]
@@ -85,9 +180,8 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
           help: { type: "boolean", short: "h", default: false },
         },
       });
-    } catch (error) {
-      io.stderr(`Invalid arguments for "ac handoff show": ${(error as Error).message}\n`);
-      return 2;
+    } catch {
+      return emitInvalidArgsError("ac handoff show", io);
     }
     if (parsed.values.help) {
       io.stdout(HANDOFF_HELP_TEXT);
@@ -123,7 +217,7 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
       }
       return 0;
     } catch (error) {
-      io.stderr(`ac handoff show failed: ${(error as Error).message}\n`);
+      io.stderr(`ac handoff show failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
       return 1;
     }
   }
@@ -148,9 +242,8 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
           help: { type: "boolean", short: "h", default: false },
         },
       });
-    } catch (error) {
-      io.stderr(`Invalid arguments for "ac handoff save": ${(error as Error).message}\n`);
-      return 2;
+    } catch {
+      return emitInvalidArgsError("ac handoff save", io);
     }
     if (parsed.values.help) {
       io.stdout(HANDOFF_HELP_TEXT);
@@ -213,12 +306,14 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
       }
       return 0;
     } catch (error) {
-      io.stderr(`ac handoff save failed: ${(error as Error).message}\n`);
+      io.stderr(`ac handoff save failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
       return 1;
     }
   }
 
-  io.stderr(`Unknown handoff subcommand: ${sub}\nRun "ac handoff --help" for usage.\n`);
+  io.stderr(
+    `Unknown handoff subcommand: ${sanitizeCliErrorMessage(sub)}\nRun "ac handoff --help" for usage.\n`,
+  );
   return 2;
 }
 
@@ -243,9 +338,8 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
         help: { type: "boolean", short: "h", default: false },
       },
     });
-  } catch (error) {
-    io.stderr(`Invalid arguments for "ac verify": ${(error as Error).message}\n`);
-    return 2;
+  } catch {
+    return emitInvalidArgsError("ac verify", io);
   }
 
   if (parsed.values.help) {
@@ -347,7 +441,7 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
     }
     return result.evidence.passed ? 0 : 1;
   } catch (error) {
-    io.stderr(`ac verify failed: ${(error as Error).message}\n`);
+    io.stderr(`ac verify failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
     return 1;
   }
 }
@@ -386,9 +480,8 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
           help: { type: "boolean", short: "h", default: false },
         },
       });
-    } catch (error) {
-      io.stderr(`Invalid arguments for "ac task add": ${(error as Error).message}\n`);
-      return 2;
+    } catch {
+      return emitInvalidArgsError("ac task add", io);
     }
     if (parsed.values.help) {
       io.stdout(TASK_HELP_TEXT);
@@ -402,26 +495,67 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
     let priority: TaskPriority | undefined;
     if (typeof parsed.values.priority === "string") {
       if (!["P0", "P1", "P2", "P3"].includes(parsed.values.priority)) {
-        io.stderr(`Invalid --priority value: "${parsed.values.priority}" (expected P0..P3)\n`);
+        io.stderr(`Invalid --priority value (expected P0, P1, P2, or P3)\n`);
         return 2;
       }
       priority = parsed.values.priority as TaskPriority;
     }
 
-    let maxVerifyAttempts: number | undefined;
-    if (typeof parsed.values["max-attempts"] === "string") {
-      const val = parsePositiveIntFlag(parsed.values["max-attempts"], "max-attempts", io);
-      if (val === null) return 2;
-      maxVerifyAttempts = val;
+    const parsedRetryPolicy = parseRetryPolicyFlags({
+      commandLabel: "ac task add",
+      ...(typeof parsed.values["max-attempts"] === "string"
+        ? { rawMaxAttempts: parsed.values["max-attempts"] }
+        : {}),
+      strictFirstPass: parsed.values["strict-first-pass"] === true,
+      allowClear: false,
+      io,
+    });
+    if (!parsedRetryPolicy.ok) {
+      return 2;
     }
-    if (parsed.values["strict-first-pass"] === true) {
-      if (maxVerifyAttempts !== undefined && maxVerifyAttempts !== 1) {
+    const maxVerifyAttempts =
+      typeof parsedRetryPolicy.maxVerifyAttempts === "number"
+        ? parsedRetryPolicy.maxVerifyAttempts
+        : undefined;
+
+    let preloadedAddScope: BoundScopeResolution | undefined;
+    if (parsed.values["human-approved-policy"] === true) {
+      const addPreSecrets = scanFieldsForSecrets({
+        title,
+        ...(typeof parsed.values.acceptance === "string" ? { acceptance: parsed.values.acceptance } : {}),
+        ...(typeof parsed.values.id === "string" ? { taskId: parsed.values.id } : {}),
+        ...(typeof parsed.values["discovered-from"] === "string"
+          ? { discoveredFrom: parsed.values["discovered-from"] }
+          : {}),
+        ...(typeof parsed.values["adr-ref"] === "string" ? { adrRef: parsed.values["adr-ref"] } : {}),
+        ...(typeof parsed.values["actor-id"] === "string" ? { actorId: parsed.values["actor-id"] } : {}),
+        ...(typeof parsed.values["idempotency-key"] === "string"
+          ? { idempotencyKey: parsed.values["idempotency-key"] }
+          : {}),
+      });
+      if (addPreSecrets.length > 0) {
         io.stderr(
-          `Conflicting flags for "ac task add": --strict-first-pass cannot be combined with --max-attempts ${maxVerifyAttempts}\n`,
+          `ac task add blocked: high-confidence secret pattern detected (${addPreSecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never displayed or stored.\n`,
         );
-        return 2;
+        return 1;
       }
-      maxVerifyAttempts = 1;
+      if (typeof parsed.values.acceptance === "string") {
+        try {
+          validateAcceptanceCommand(parsed.values.acceptance);
+        } catch (error) {
+          io.stderr(`ac task add failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
+          return 1;
+        }
+      }
+      try {
+        preloadedAddScope = resolveBoundScope({
+          ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+          ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+        });
+      } catch (error) {
+        io.stderr(`ac task add failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
+        return 1;
+      }
     }
 
     const actor = buildCliActor({
@@ -429,11 +563,14 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
       humanApprovedPolicy: parsed.values["human-approved-policy"] === true,
       approvalRequest: {
         action: "task.add.acceptance_command",
-        summary: `Approve trusted acceptance command for task "${title}"`,
+        summary: preloadedAddScope
+          ? `Approve trusted acceptance command for task "${sanitizeTerminalInline(title)}" in project "${sanitizeTerminalInline(preloadedAddScope.slug)}"`
+          : `Approve trusted acceptance command for task "${sanitizeTerminalInline(title)}"`,
         details: [
-          `acceptance_command=${typeof parsed.values.acceptance === "string" ? parsed.values.acceptance : "(none)"}`,
+          ...(preloadedAddScope ? formatScopeApprovalDetails(preloadedAddScope) : []),
+          `acceptance_command=${typeof parsed.values.acceptance === "string" ? sanitizeTerminalInline(parsed.values.acceptance) : "(none)"}`,
           ...(maxVerifyAttempts !== undefined ? [`max_verify_attempts=${maxVerifyAttempts}`] : []),
-          ...(typeof parsed.values.id === "string" ? [`task_id=${parsed.values.id}`] : []),
+          ...(typeof parsed.values.id === "string" ? [`task_id=${sanitizeTerminalInline(parsed.values.id)}`] : []),
         ],
       },
       ...(typeof parsed.values["actor-id"] === "string"
@@ -445,8 +582,22 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
       return 1;
     }
 
+    if (
+      preloadedAddScope !== undefined &&
+      !verifyPostApprovalScopeUnchanged({
+        commandLabel: "ac task add",
+        expected: preloadedAddScope,
+        ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+        ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+        io,
+      })
+    ) {
+      return 1;
+    }
+
     try {
       const result = addScopedTask({
+        ...(preloadedAddScope !== undefined ? { boundScope: preloadedAddScope } : {}),
         ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
         ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
         ...(typeof parsed.values.id === "string" ? { taskId: parsed.values.id } : {}),
@@ -474,7 +625,7 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
       }
       return 0;
     } catch (error) {
-      io.stderr(`ac task add failed: ${(error as Error).message}\n`);
+      io.stderr(`ac task add failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
       return 1;
     }
   }
@@ -494,9 +645,8 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
           help: { type: "boolean", short: "h", default: false },
         },
       });
-    } catch (error) {
-      io.stderr(`Invalid arguments for "ac task list": ${(error as Error).message}\n`);
-      return 2;
+    } catch {
+      return emitInvalidArgsError("ac task list", io);
     }
     if (parsed.values.help) {
       io.stdout(TASK_HELP_TEXT);
@@ -544,7 +694,7 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
       }
       return 0;
     } catch (error) {
-      io.stderr(`ac task list failed: ${(error as Error).message}\n`);
+      io.stderr(`ac task list failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
       return 1;
     }
   }
@@ -563,9 +713,8 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
           json: { type: "boolean", default: false }, help: { type: "boolean", short: "h", default: false },
         },
       });
-    } catch (error) {
-      io.stderr(`Invalid arguments for "ac task ${sub}": ${(error as Error).message}\n`);
-      return 2;
+    } catch {
+      return emitInvalidArgsError(`ac task ${sub}`, io);
     }
     if (parsed.values.help) { io.stdout(TASK_HELP_TEXT); return 0; }
     if ((sub === "update" && parsed.values.reason !== undefined) ||
@@ -625,7 +774,216 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
       else io.stdout(`Task ${result.record.taskId} -> ${result.record.status} (rev=${result.record.revision}, replayed=${result.replayed})\n`);
       return 0;
     } catch (error) {
-      io.stderr(`ac task ${sub} failed: ${(error as Error).message}\n`);
+      io.stderr(`ac task ${sub} failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
+      return 1;
+    }
+  }
+
+  if (sub === "set-policy") {
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: [...rest],
+        allowPositionals: true,
+        options: {
+          acceptance: { type: "string" },
+          "max-attempts": { type: "string" },
+          "strict-first-pass": { type: "boolean", default: false },
+          "clear-max-attempts": { type: "boolean", default: false },
+          "human-approved-policy": { type: "boolean", default: false },
+          "expected-revision": { type: "string" },
+          "actor-id": { type: "string" },
+          "idempotency-key": { type: "string" },
+          cwd: { type: "string" },
+          home: { type: "string" },
+          json: { type: "boolean", default: false },
+          help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch {
+      return emitInvalidArgsError("ac task set-policy", io);
+    }
+    if (parsed.values.help) {
+      io.stdout(TASK_HELP_TEXT);
+      return 0;
+    }
+    if (
+      rejectEmptyStringFlags(
+        parsed.values,
+        ["cwd", "home", "acceptance", "max-attempts", "expected-revision", "actor-id", "idempotency-key"],
+        io,
+      )
+    ) {
+      return 2;
+    }
+    const taskId = parsed.positionals[0];
+    if (!taskId?.trim() || parsed.positionals.length !== 1) {
+      io.stderr(`"ac task set-policy" requires exactly one <taskId>\n`);
+      return 2;
+    }
+    const acceptanceCommand =
+      typeof parsed.values.acceptance === "string" ? parsed.values.acceptance : undefined;
+    if (!acceptanceCommand) {
+      io.stderr(`"ac task set-policy" requires --acceptance <cmd>\n`);
+      return 2;
+    }
+    let expectedRevision: number | undefined;
+    if (typeof parsed.values["expected-revision"] === "string") {
+      const value = parsePositiveIntFlag(parsed.values["expected-revision"], "expected-revision", io);
+      if (value === null) return 2;
+      expectedRevision = value;
+    }
+    const parsedRetryPolicy = parseRetryPolicyFlags({
+      commandLabel: "ac task set-policy",
+      ...(typeof parsed.values["max-attempts"] === "string"
+        ? { rawMaxAttempts: parsed.values["max-attempts"] }
+        : {}),
+      strictFirstPass: parsed.values["strict-first-pass"] === true,
+      clearMaxAttempts: parsed.values["clear-max-attempts"] === true,
+      allowClear: true,
+      io,
+    });
+    if (!parsedRetryPolicy.ok) {
+      return 2;
+    }
+    const maxVerifyAttempts = parsedRetryPolicy.maxVerifyAttempts;
+    if (parsed.values["human-approved-policy"] !== true) {
+      io.stderr(
+        `"ac task set-policy" requires --human-approved-policy (interactive human TTY approval)\n`,
+      );
+      return 2;
+    }
+
+    // Pre-approval safety gates (F-02): scan secrets and reject unsafe control/Bidi chars
+    // BEFORE displaying any text inside the human TTY approval prompt.
+    const preApprovalSecrets = scanFieldsForSecrets({
+      taskId,
+      acceptanceCommand,
+      ...(typeof parsed.values["actor-id"] === "string" ? { actorId: parsed.values["actor-id"] } : {}),
+      ...(typeof parsed.values["idempotency-key"] === "string"
+        ? { idempotencyKey: parsed.values["idempotency-key"] }
+        : {}),
+    });
+    if (preApprovalSecrets.length > 0) {
+      io.stderr(
+        `ac task set-policy blocked: high-confidence secret pattern detected (${preApprovalSecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never displayed or stored.\n`,
+      );
+      return 1;
+    }
+    let validatedAcceptance: string;
+    try {
+      validatedAcceptance = validateAcceptanceCommand(acceptanceCommand);
+    } catch (error) {
+      io.stderr(`ac task set-policy failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
+      return 1;
+    }
+
+    // Preload full scope + task snapshot read-only before prompting human for APPROVE so
+    // nonexistent/terminal tasks fail early and approval binds strictly to project, scope,
+    // DB identity, and observed revision (closing cross-project and revision TOCTOU windows).
+    const redactHistoricalForPrompt = (field: string, value: string | null): string => {
+      if (value === null) return "(none)";
+      if (scanFieldsForSecrets({ [field]: value }).length > 0) {
+        return "[REDACTED_SECRET]";
+      }
+      return sanitizeTerminalInline(value);
+    };
+    let preloaded: ReturnType<typeof showScopedTask>;
+    try {
+      preloaded = showScopedTask({
+        ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+        ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+        taskId,
+      });
+    } catch (error) {
+      io.stderr(`ac task set-policy failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
+      return 1;
+    }
+    const preloadedTask = preloaded.task;
+    const preloadedScope = preloaded.scope;
+    if (preloadedTask.status === "done" || preloadedTask.status === "archived") {
+      io.stderr(
+        `ac task set-policy failed: Task ${sanitizeTerminalInline(preloadedTask.taskId)} is in terminal state "${preloadedTask.status}" and cannot change acceptance policy\n`,
+      );
+      return 1;
+    }
+    const idempotencyKey =
+      typeof parsed.values["idempotency-key"] === "string"
+        ? parsed.values["idempotency-key"]
+        : undefined;
+    if (
+      expectedRevision !== undefined &&
+      idempotencyKey === undefined &&
+      preloadedTask.revision !== expectedRevision
+    ) {
+      io.stderr(
+        `ac task set-policy failed: Stale revision for ${sanitizeTerminalInline(preloadedTask.taskId)}: expected ${expectedRevision}, actual ${preloadedTask.revision}\n`,
+      );
+      return 1;
+    }
+
+    const actor = buildCliActor({
+      io,
+      humanApprovedPolicy: true,
+      approvalRequest: {
+        action: "task.set_policy.acceptance_command",
+        summary: `Approve trusted acceptance policy for task "${sanitizeTerminalInline(preloadedTask.taskId)}" in project "${sanitizeTerminalInline(preloadedScope.slug)}" (rev=${preloadedTask.revision})`,
+        details: [
+          ...formatScopeApprovalDetails(preloadedScope),
+          `task_id=${sanitizeTerminalInline(preloadedTask.taskId)}`,
+          `title=${redactHistoricalForPrompt("title", preloadedTask.title)}`,
+          `previous_acceptance=${redactHistoricalForPrompt("previous_acceptance", preloadedTask.acceptanceCommand)}`,
+          `acceptance_command=${sanitizeTerminalInline(validatedAcceptance)}`,
+          ...(maxVerifyAttempts === null
+            ? ["max_verify_attempts=(cleared)"]
+            : maxVerifyAttempts !== undefined
+              ? [`max_verify_attempts=${maxVerifyAttempts}`]
+              : []),
+        ],
+      },
+      ...(typeof parsed.values["actor-id"] === "string"
+        ? { actorId: parsed.values["actor-id"] }
+        : {}),
+      sourceOrigin: "cli:task:set-policy",
+    });
+    if (!actor) {
+      return 1;
+    }
+
+    // Re-verify live cwd/home binding matches the exact project/scope/DB approved by the human.
+    if (
+      !verifyPostApprovalScopeUnchanged({
+        commandLabel: "ac task set-policy",
+        expected: preloadedScope,
+        ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+        ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+        io,
+      })
+    ) {
+      return 1;
+    }
+
+    try {
+      const result = setScopedTaskPolicy({
+        boundScope: preloadedScope,
+        taskId: preloadedTask.taskId,
+        ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+        approvalRevision: preloadedTask.revision,
+        acceptanceCommand: validatedAcceptance,
+        ...(maxVerifyAttempts !== undefined ? { maxVerifyAttempts } : {}),
+        actor,
+        ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+      });
+      if (parsed.values.json) {
+        io.stdout(`${JSON.stringify(result, null, 2)}\n`);
+      } else {
+        io.stdout(
+          `Updated acceptance policy for task ${sanitizeTerminalInline(result.record.taskId)} (${result.record.status}, rev=${result.record.revision}, replayed=${result.replayed})\n`,
+        );
+      }
+      return 0;
+    } catch (error) {
+      io.stderr(`ac task set-policy failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
       return 1;
     }
   }
@@ -643,9 +1001,8 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
           help: { type: "boolean", short: "h", default: false },
         },
       });
-    } catch (error) {
-      io.stderr(`Invalid arguments for "ac task show": ${(error as Error).message}\n`);
-      return 2;
+    } catch {
+      return emitInvalidArgsError("ac task show", io);
     }
     if (parsed.values.help) {
       io.stdout(TASK_HELP_TEXT);
@@ -682,7 +1039,7 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
       }
       return 0;
     } catch (error) {
-      io.stderr(`ac task show failed: ${(error as Error).message}\n`);
+      io.stderr(`ac task show failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
       return 1;
     }
   }
@@ -704,9 +1061,8 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
           help: { type: "boolean", short: "h", default: false },
         },
       });
-    } catch (error) {
-      io.stderr(`Invalid arguments for "ac task ${sub}": ${(error as Error).message}\n`);
-      return 2;
+    } catch {
+      return emitInvalidArgsError(`ac task ${sub}`, io);
     }
     if (parsed.values.help) {
       io.stdout(TASK_HELP_TEXT);
@@ -774,11 +1130,39 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
       }
       return 0;
     } catch (error) {
-      io.stderr(`ac task ${sub} failed: ${(error as Error).message}\n`);
+      const safeMessage = sanitizeCliErrorMessage((error as Error).message);
+      const auditDetails = sub === "done" ? extractControlledAuditDetails(error) : undefined;
+      const code =
+        typeof (error as { code?: unknown })?.code === "string"
+          ? (error as { code: string }).code
+          : "TASK_COMPLETE_FAILED";
+      if (sub === "done" && parsed.values.json && auditDetails !== undefined) {
+        io.stderr(
+          `${JSON.stringify(
+            {
+              error: {
+                code,
+                message: safeMessage,
+                ...auditDetails,
+              },
+            },
+            null,
+            2,
+          )}\n`,
+        );
+        return 1;
+      }
+      const auditSuffix =
+        auditDetails !== undefined
+          ? ` [${sanitizeTerminalInline(code)}, auditRecorded=${auditDetails.auditRecorded}${auditDetails.auditFailureReason ? `, auditFailureReason=${auditDetails.auditFailureReason}` : ""}]`
+          : "";
+      io.stderr(`ac task ${sub} failed: ${safeMessage}${auditSuffix}\n`);
       return 1;
     }
   }
 
-  io.stderr(`Unknown task subcommand: ${sub}\nRun "ac task --help" for usage.\n`);
+  io.stderr(
+    `Unknown task subcommand: ${sanitizeCliErrorMessage(sub)}\nRun "ac task --help" for usage.\n`,
+  );
   return 2;
 }

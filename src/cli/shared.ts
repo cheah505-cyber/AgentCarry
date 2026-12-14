@@ -6,24 +6,35 @@ import {
   MIN_TOKEN_BUDGET,
   type ActorContext,
 } from "../core/index.js";
+import { sanitizeSafeErrorMessage, sanitizeTerminalInline } from "../security/index.js";
 
 import { PACKAGE_VERSION } from "../version.js";
 
 export const CLI_VERSION = PACKAGE_VERSION;
 
+export { sanitizeTerminalInline };
+
 /**
- * Strips C0/C1 control characters, Unicode line separators, and bidirectional
- * override/isolate controls so untrusted text cannot forge terminal lines.
+ * Redacts high-confidence secret patterns and strips terminal/Bidi control
+ * characters before writing any dynamic error text to stderr.
  */
-export function sanitizeTerminalInline(text: string): string {
-  return text
-    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g, " ")
-    .trim();
+export function sanitizeCliErrorMessage(text: string): string {
+  return sanitizeSafeErrorMessage(text);
+}
+
+/**
+ * Emits a fixed safe argument error without echoing raw unknown options or
+ * untrusted flag values that might contain secrets or control sequences.
+ */
+export function emitInvalidArgsError(commandLabel: string, io: CliIo): 2 {
+  io.stderr(`Invalid arguments for "${commandLabel}". Run with --help for usage.\n`);
+  return 2;
 }
 
 export interface HumanApprovalRequest {
   readonly action:
     | "task.add.acceptance_command"
+    | "task.set_policy.acceptance_command"
     | "task.verify.allow_dirty_protected_paths"
     | "memory.add.l1_active"
     | "memory.promote.l1_active"
@@ -62,8 +73,8 @@ export function defaultConfirmHumanApproval(request: HumanApprovalRequest, io: C
   io.stderr(
     [
       "",
-      `[AgentCarry RED APPROVAL] ${request.summary}`,
-      ...request.details.map((line) => `  - ${line}`),
+      `[AgentCarry RED APPROVAL] ${sanitizeTerminalInline(request.summary)}`,
+      ...request.details.map((line) => `  - ${sanitizeTerminalInline(line)}`),
       'Type exact word "APPROVE" and press Enter to confirm (anything else cancels): ',
     ].join("\n"),
   );
@@ -127,7 +138,7 @@ export function defaultConfirmHumanApproval(request: HumanApprovalRequest, io: C
 
 export function parseBudgetFlag(raw: string, io: CliIo): number | null {
   if (!/^\d+$/.test(raw)) {
-    io.stderr(`Invalid --budget value: "${raw}" (must be a positive integer)\n`);
+    io.stderr(`Invalid --budget value (must be a positive integer)\n`);
     return null;
   }
   const tokenBudget = Number(raw);
@@ -137,7 +148,7 @@ export function parseBudgetFlag(raw: string, io: CliIo): number | null {
     tokenBudget > MAX_TOKEN_BUDGET
   ) {
     io.stderr(
-      `Invalid --budget value: "${raw}" (must be within ${MIN_TOKEN_BUDGET}..${MAX_TOKEN_BUDGET})\n`,
+      `Invalid --budget value (must be an integer within ${MIN_TOKEN_BUDGET}..${MAX_TOKEN_BUDGET})\n`,
     );
     return null;
   }
@@ -146,12 +157,12 @@ export function parseBudgetFlag(raw: string, io: CliIo): number | null {
 
 export function parsePositiveIntFlag(raw: string, flagName: string, io: CliIo): number | null {
   if (!/^\d+$/.test(raw)) {
-    io.stderr(`Invalid --${flagName} value: "${raw}" (must be a positive integer)\n`);
+    io.stderr(`Invalid --${flagName} value (must be a positive safe integer)\n`);
     return null;
   }
   const value = Number(raw);
   if (!Number.isSafeInteger(value) || value <= 0) {
-    io.stderr(`Invalid --${flagName} value: "${raw}" (must be a positive safe integer)\n`);
+    io.stderr(`Invalid --${flagName} value (must be a positive safe integer)\n`);
     return null;
   }
   return value;
@@ -183,7 +194,7 @@ export function buildCliActor(args: {
   if (!args.humanApprovedPolicy) {
     if (requestedId && /^human:/i.test(requestedId)) {
       args.io.stderr(
-        `Invalid --actor-id "${requestedId}": reserved prefix "human:" is forbidden for unverified CLI callers\n`,
+        `Invalid --actor-id: reserved prefix "human:" is forbidden for unverified CLI callers\n`,
       );
       return null;
     }

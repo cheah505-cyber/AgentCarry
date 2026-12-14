@@ -7,6 +7,7 @@ import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
 import {
   AgentCarryStore,
   EntityNotFoundError,
+  RevisionConflictError,
   StoreError,
   type ActorContext,
   type HandoffRecord,
@@ -21,6 +22,7 @@ import {
   VerificationGateError,
   findUnexpectedDirtyProtectedPaths,
   normalizePosixRelPath,
+  parseVerificationEvidenceStrict,
   validateVerifySeed,
   type VerificationEvidence,
 } from "./policy.js";
@@ -581,6 +583,68 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
   }
 }
 
+export interface SetScopedTaskPolicyOptions extends ScopedCommandBaseOptions {
+  readonly taskId: string;
+  readonly expectedRevision?: number;
+  /** Revision observed before interactive human approval; locks fresh writes against TOCTOU while allowing idempotent replays. */
+  readonly approvalRevision?: number;
+  readonly acceptanceCommand: string;
+  readonly maxVerifyAttempts?: number | null;
+}
+
+export function setScopedTaskPolicy(
+  options: SetScopedTaskPolicyOptions,
+): MutationResult<TaskRecord> & { readonly scope: BoundScopeResolution } {
+  const bound = resolveWorkflowBoundScope(options);
+  const { db, store } = openWritableStore(bound);
+  try {
+    const existing = store.getTask(bound.projectId, bound.scopeId, options.taskId);
+    if (!existing) {
+      throw new EntityNotFoundError("task", options.taskId);
+    }
+    let expectedRevision = options.expectedRevision;
+    if (expectedRevision === undefined && options.idempotencyKey !== undefined) {
+      const prior = store
+        .listScopeAuditEvents(bound.projectId, bound.scopeId, options.taskId)
+        .find(
+          (event) =>
+            event.eventType === "task.acceptance_policy_updated" &&
+            event.idempotencyKey === options.idempotencyKey,
+        );
+      if (prior?.beforeJson) {
+        try {
+          const before = JSON.parse(prior.beforeJson) as { revision?: unknown } | null;
+          if (before && typeof before.revision === "number") {
+            expectedRevision = before.revision;
+          }
+        } catch {
+          // Fall back to approvalRevision / current revision so store validation handles it safely.
+        }
+      }
+    }
+    const effectiveExpectedRevision =
+      expectedRevision ?? options.approvalRevision ?? existing.revision;
+    const result = store.setTaskAcceptancePolicy({
+      projectId: bound.projectId,
+      scopeId: bound.scopeId,
+      taskId: existing.taskId,
+      expectedRevision: effectiveExpectedRevision,
+      ...(options.approvalRevision !== undefined
+        ? { approvalRevision: options.approvalRevision }
+        : {}),
+      acceptanceCommand: options.acceptanceCommand,
+      ...(options.maxVerifyAttempts !== undefined
+        ? { maxVerifyAttempts: options.maxVerifyAttempts }
+        : {}),
+      actor: options.actor ?? defaultCliActor("cli:task:set-policy"),
+      ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+    });
+    return { ...result, scope: bound };
+  } finally {
+    db.close();
+  }
+}
+
 export interface CompleteScopedTaskOptions extends ScopedCommandBaseOptions {
   readonly taskId: string;
   readonly expectedRevision?: number;
@@ -596,26 +660,73 @@ export function completeScopedTask(
     if (!existing) {
       throw new EntityNotFoundError("task", options.taskId);
     }
+    const actor = options.actor ?? defaultCliActor("cli:task:done");
+    const targetExpectedRevision = options.expectedRevision ?? existing.revision;
+
     if (!existing.acceptanceCommand) {
-      throw new VerificationGateError(
-        "MISSING_ACCEPTANCE_COMMAND",
-        `Task ${existing.taskId} cannot be completed without a trusted acceptanceCommand`,
-      );
-    }
-
-    let allowDirtyProtectedPaths: readonly string[] = [];
-    if (existing.verificationEvidenceJson) {
-      try {
-        const parsed = JSON.parse(existing.verificationEvidenceJson) as Partial<VerificationEvidence>;
-        if (Array.isArray(parsed.allowDirtyProtectedPaths)) {
-          allowDirtyProtectedPaths = parsed.allowDirtyProtectedPaths.map((p) => String(p));
-        }
-      } catch {
-        // Leave empty; store.completeTask will reject corrupted JSON explicitly.
+      if (options.expectedRevision !== undefined && options.expectedRevision !== existing.revision) {
+        throw new RevisionConflictError(
+          existing.taskId,
+          options.expectedRevision,
+          existing.revision,
+        );
       }
+      const result = store.completeTask({
+        projectId: bound.projectId,
+        scopeId: bound.scopeId,
+        taskId: existing.taskId,
+        expectedRevision: existing.revision,
+        currentGitHeadSha: "",
+        currentGitRef: bound.gitRef,
+        currentContentTreeDigest: "",
+        currentCommandVersionDigest: "",
+        unexpectedDirtyProtectedPaths: [],
+        actor,
+        ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+      });
+      return { ...result, scope: bound };
     }
 
-    const liveSnapshot = computeWorktreeContentSnapshot(bound.worktreePath, bound.gitRef);
+    const parsedEvidence =
+      existing.verificationEvidenceJson !== null
+        ? parseVerificationEvidenceStrict(existing.verificationEvidenceJson)
+        : null;
+    const allowDirtyProtectedPaths: readonly string[] =
+      parsedEvidence?.allowDirtyProtectedPaths ?? [];
+
+    let liveSnapshot: ReturnType<typeof computeWorktreeContentSnapshot>;
+    try {
+      liveSnapshot = computeWorktreeContentSnapshot(bound.worktreePath, bound.gitRef);
+    } catch (error) {
+      if (error instanceof VerificationGateError) {
+        let auditRecorded = false;
+        let auditFailureReason: "AUDIT_WRITE_FAILED" | "STATUS_MISMATCH" | "REVISION_CONFLICT" | undefined;
+        try {
+          const auditResult = store.recordTaskCompleteRejection({
+            projectId: bound.projectId,
+            scopeId: bound.scopeId,
+            taskId: existing.taskId,
+            expectedRevision: targetExpectedRevision,
+            reasonCode: error.code,
+            actor,
+          });
+          auditRecorded = auditResult.recorded;
+          if (!auditResult.recorded) {
+            auditFailureReason = auditResult.reason;
+          }
+        } catch {
+          auditRecorded = false;
+          auditFailureReason = "AUDIT_WRITE_FAILED";
+        }
+        throw new VerificationGateError(error.code, error.message, {
+          ...(error.details ?? {}),
+          auditRecorded,
+          ...(auditFailureReason !== undefined ? { auditFailureReason } : {}),
+        });
+      }
+      throw error;
+    }
+
     const unexpectedDirtyProtectedPaths = findUnexpectedDirtyProtectedPaths(
       liveSnapshot.dirtyPaths,
       allowDirtyProtectedPaths,
@@ -634,13 +745,13 @@ export function completeScopedTask(
       projectId: bound.projectId,
       scopeId: bound.scopeId,
       taskId: existing.taskId,
-      expectedRevision: options.expectedRevision ?? existing.revision,
+      expectedRevision: targetExpectedRevision,
       currentGitHeadSha: liveSnapshot.gitHeadSha,
       currentGitRef: liveSnapshot.gitRef,
       currentContentTreeDigest: liveSnapshot.contentTreeDigest,
       currentCommandVersionDigest,
       unexpectedDirtyProtectedPaths,
-      actor: options.actor ?? defaultCliActor("cli:task:done"),
+      actor,
       ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
     });
 

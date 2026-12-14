@@ -131,3 +131,31 @@ export function scanFieldsForSecrets(fields: Readonly<Record<string, string>>): 
   }
   return findings;
 }
+
+/**
+ * Strips ANSI CSI/OSC escape sequences, C0/C1 control characters, Unicode line
+ * separators, and bidirectional override/isolate controls so untrusted text
+ * cannot forge terminal lines or control output.
+ */
+export function sanitizeTerminalInline(text: string): string {
+  return text
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, " ")
+    .replace(/\u001b\][^\u0007\u001b]*(?:\u0007|\u001b\\)/g, " ")
+    .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]+/g, " ")
+    .trim();
+}
+
+/**
+ * Shared fail-closed error sanitizer used by both CLI and MCP surfaces:
+ * scans for high-confidence secrets first (replacing with a fixed fallback),
+ * then strips ANSI CSI/OSC and C0/C1/Bidi controls.
+ */
+export function sanitizeSafeErrorMessage(
+  text: string,
+  redactedFallback = "Sensitive detail redacted",
+): string {
+  if (scanFieldsForSecrets({ error: text }).length > 0) {
+    return redactedFallback;
+  }
+  return sanitizeTerminalInline(text);
+}

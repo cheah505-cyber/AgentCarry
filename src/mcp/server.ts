@@ -12,11 +12,13 @@ import {
   addScopedMemory,
   claimScopedTask,
   completeScopedTask,
+  extractControlledAuditDetails,
   listScopedTasks,
   resolveBoundScope,
   saveScopedHandoff,
   showScopedHandoff,
   type ActorContext,
+  type AuditFailureReason,
   type BoundScopeResolution,
   type MemoryCategory,
   type TaskStatus,
@@ -29,7 +31,7 @@ import {
   normalizePathGlobs,
   normalizeTargetRelPath,
 } from "../core/memory/path-glob.js";
-import { SECURITY_BOUNDARY_NOTICE } from "../security/index.js";
+import { SECURITY_BOUNDARY_NOTICE, sanitizeSafeErrorMessage } from "../security/index.js";
 
 /**
  * Strictly isolated stdio MCP server (NO-03 / DEC-04 / DEC-05 / AC-008).
@@ -70,6 +72,8 @@ export const FORBIDDEN_MCP_ARG_KEYS = new Set<string>([
   "human_approved_policy",
   "acceptanceCommand",
   "acceptance_command",
+  "maxVerifyAttempts",
+  "max_verify_attempts",
   "allowDirtyProtectedPaths",
   "allow_dirty_protected_paths",
   "allowFromQuarantine",
@@ -86,21 +90,25 @@ const MCP_AGENT_ACTOR: ActorContext = {
   sourceOrigin: "mcp:stdio",
 };
 
-const VALID_TASK_STATUSES = new Set<TaskStatus>([
+const TASK_STATUS_VALUES: readonly TaskStatus[] = [
   "ready",
   "in_progress",
   "suspended",
   "done",
   "archived",
-]);
+];
 
-const VALID_MEMORY_CATEGORIES = new Set<MemoryCategory>([
+const VALID_TASK_STATUSES = new Set<TaskStatus>(TASK_STATUS_VALUES);
+
+const MEMORY_CATEGORY_VALUES: readonly MemoryCategory[] = [
   "overview",
   "convention",
   "friction",
   "module_map",
   "decision",
-]);
+];
+
+const VALID_MEMORY_CATEGORIES = new Set<MemoryCategory>(MEMORY_CATEGORY_VALUES);
 
 export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
   {
@@ -168,7 +176,7 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
       properties: {
         status: {
           type: "string",
-          enum: ["ready", "in_progress", "suspended", "done", "archived"],
+          enum: [...TASK_STATUS_VALUES],
         },
       },
     },
@@ -214,7 +222,7 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
         tier: { type: "string", enum: ["L1_HOT", "L2_WARM"] },
         category: {
           type: "string",
-          enum: ["overview", "convention", "friction", "module_map", "decision"],
+          enum: [...MEMORY_CATEGORY_VALUES],
         },
         title: { type: "string", minLength: 1 },
         body: { type: "string", minLength: 1 },
@@ -276,13 +284,31 @@ export interface AgentCarryMcpServerHandle {
   readonly tools: readonly Tool[];
 }
 
-function mcpError(code: string, message: string): CallToolResult {
+function mcpError(
+  code: string,
+  message: string,
+  auditDetails?: { readonly auditRecorded: boolean; readonly auditFailureReason?: AuditFailureReason },
+): CallToolResult {
+  const safeMessage = sanitizeSafeErrorMessage(
+    message,
+    "Operation failed (sensitive detail redacted)",
+  );
   return {
     isError: true,
     content: [
       {
         type: "text",
-        text: JSON.stringify({ error: { code, message } }, null, 2),
+        text: JSON.stringify(
+          {
+            error: {
+              code,
+              message: safeMessage,
+              ...(auditDetails !== undefined ? auditDetails : {}),
+            },
+          },
+          null,
+          2,
+        ),
       },
     ],
   };
@@ -305,7 +331,7 @@ function validateStrictArgs(
   rawArgs: unknown,
 ): { readonly ok: true; readonly args: Record<string, unknown> } | { readonly ok: false; readonly result: CallToolResult } {
   if (!Object.hasOwn(TOOL_ALLOWED_KEYS, toolName)) {
-    return { ok: false, result: mcpError("UNKNOWN_MCP_TOOL", `Unknown tool: ${toolName}`) };
+    return { ok: false, result: mcpError("UNKNOWN_MCP_TOOL", "Unknown MCP tool") };
   }
   const allowed = TOOL_ALLOWED_KEYS[toolName]!;
   if (rawArgs === undefined || rawArgs === null) {
@@ -333,7 +359,7 @@ function validateStrictArgs(
         ok: false,
         result: mcpError(
           "UNKNOWN_MCP_ARGUMENT",
-          `Unsupported argument "${key}" for tool "${toolName}"`,
+          `Unsupported argument for tool "${toolName}"`,
         ),
       };
     }
@@ -581,7 +607,10 @@ export function createAgentCarryMcpServer(
           const status = optionalStringArg(args, "status");
           if (!status.ok) return status.result;
           if (status.value !== undefined && !VALID_TASK_STATUSES.has(status.value as TaskStatus)) {
-            return mcpError("INVALID_MCP_ARGUMENT", `Invalid status filter "${status.value}"`);
+            return mcpError(
+              "INVALID_MCP_ARGUMENT",
+              `Invalid status filter (expected one of: ${TASK_STATUS_VALUES.join(", ")})`,
+            );
           }
           const listed = listScopedTasks(base);
           const filtered = status.value
@@ -636,13 +665,16 @@ export function createAgentCarryMcpServer(
           if (tier.value !== "L1_HOT" && tier.value !== "L2_WARM") {
             return mcpError(
               "INVALID_MCP_ARGUMENT",
-              `Invalid tier "${tier.value}" (MCP allows L1_HOT proposal or L2_WARM note)`,
+              "Invalid tier (MCP allows L1_HOT proposal or L2_WARM note)",
             );
           }
           const category = requireStringArg(args, "category");
           if (!category.ok) return category.result;
           if (!VALID_MEMORY_CATEGORIES.has(category.value as MemoryCategory)) {
-            return mcpError("INVALID_MCP_ARGUMENT", `Invalid category "${category.value}"`);
+            return mcpError(
+              "INVALID_MCP_ARGUMENT",
+              `Invalid category (expected one of: ${MEMORY_CATEGORY_VALUES.join(", ")})`,
+            );
           }
           const title = requireStringArg(args, "title");
           if (!title.ok) return title.result;
@@ -734,14 +766,15 @@ export function createAgentCarryMcpServer(
         }
 
         default:
-          return mcpError("UNKNOWN_MCP_TOOL", `Unknown tool: ${toolName}`);
+          return mcpError("UNKNOWN_MCP_TOOL", "Unknown MCP tool");
       }
     } catch (error) {
       const code =
         typeof (error as { code?: unknown })?.code === "string"
           ? ((error as { code: string }).code)
           : "MCP_TOOL_EXECUTION_ERROR";
-      return mcpError(code, (error as Error).message);
+      const auditDetails = extractControlledAuditDetails(error);
+      return mcpError(code, (error as Error).message, auditDetails);
     }
   });
 
