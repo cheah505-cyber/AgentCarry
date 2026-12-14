@@ -66,7 +66,7 @@ flowchart LR
 | :--- | :--- |
 | **你** | 在需要接力的分支跑一次 `ac init`；为要验收的任务在终端敲一次 `APPROVE` 批准测试命令，偶尔审核 AI 提案的长期规则。 |
 | **AI 助手** | 通过 CLI 或 7 工具 MCP 执行 `ac prime --changed`、认领任务、结单、保存 ≤500 tokens 交接、提出规则提案；通过 CLI 执行 `ac verify`（MCP 刻意不提供命令执行工具）。 |
-| **AgentCarry** | 按 `(clone, worktree, branch)` 隔离状态；验后改代码即让旧证明失效；严控启动简报预算；写前拦截密钥与提示词注入。 |
+| **AgentCarry** | 按 `(clone, worktree, branch)` 隔离任务与交接状态；验后改代码即让旧证明失效；严控启动简报预算；对受支持写入字段扫描命中密钥与可疑记忆提案。 |
 
 ---
 
@@ -74,7 +74,7 @@ flowchart LR
 
 - **Node.js `>= 24.0.0`**（使用内置 `node:sqlite`，无需 C++ 编译工具链）
 - **Git**
-- **平台实测状态**：已在 GitHub Actions CI 覆盖 **Linux / macOS / Windows** 全三平台实测通过（Node 24：`typecheck`、72 项测试 0 失败——Windows 跳过 1 项 POSIX 专用 PTY 用例——以及 `6/6` `evals`）。
+- **平台实测状态**：已在 GitHub Actions CI 覆盖 **Linux / macOS / Windows** 全三平台实测通过（Node 24：`typecheck`、93 项测试 0 失败——Windows 跳过 1 项 POSIX 专用 PTY 用例——以及 `6/6` `evals`）。
 
 ---
 
@@ -90,7 +90,7 @@ ac handoff save --done "初始化示例仓库" --next "补充安装文档"
 ac prime
 ```
 
-在 `ac prime` 输出的动态区尾部，你会立刻看到刚才保存的交接记录：
+在 `ac prime` 输出的动态尾部，你会立刻看到刚才保存的交接记录：
 
 ```text
 ### Active Handoff
@@ -103,7 +103,7 @@ ac prime
 
 在正式仓库中提交 `.agentcarry/project.toml`，即可让协作者与其他 worktree 共享同一个项目 ID。
 
-> **一键检测与接入本机 AI 工具**：在任意 Git 仓库内运行 `ac setup`（默认只读）即可自动识别本机已安装的宿主（Claude Code / Codex / Cursor / Antigravity / OpenCode / OMP / Gemini CLI）及通用 `SKILL.md` 状态；确认计划后执行 `ac setup --apply` 安全创建缺失的仓库级配置（绝不覆盖既有文件或修改宿主全局配置）。
+> **一键检测与接入本机 AI 工具**：在任意 Git 仓库内运行 `ac setup`（默认只读预览）即可识别本机已安装的宿主（Claude Code / Codex / Cursor / Antigravity / OpenCode / OMP / Gemini CLI）及共享 `SKILL.md` 状态；确认计划后执行 `ac setup --apply` 创建缺失的仓库级配置，并可安装用户级共享 `SKILL.md`（加 `--no-skill` 可跳过 Skill 安装；绝不覆盖已有文件或修改宿主全局配置）。
 
 ### 启用任务强验收门禁
 
@@ -125,6 +125,19 @@ ac verify T1 && ac task done T1
 ```
 
 *（业务代码未提交即可直接 `ac verify`；若修改了 `.agentcarry/project.toml`、`package.json` 等受保护的测试或配置文件，请先提交再验收。）*
+
+---
+
+## 为什么使用 AgentCarry？
+
+- **换工具也能接着干。** 直接读取待办任务和最近 ≤500 tokens 交接，无需复制聊天记录；也可用 `ac hibernate` / `ac wake` 挂起和唤醒整个项目。
+- **拒绝过期的测试结果。** 结单前（`ac task done`）重新核对当前工作树，验后改代码或测试期间变动都会被拒绝，必须重验。
+- **控制上下文长度。** 保持静态前缀字节稳定，并按编辑路径在预算内按需注入已批准的路径作用域 L2 规则（`--changed` / `--path`）。
+- **关键决定由你批准。** 验收策略与 L1 / 路径 L2 规则的晋升均需你在真实终端交互确认（`APPROVE`）。
+- **工作过程可以追溯。** 零遥测、纯本机核对验收尝试、结单拒绝原因、提交 trailer（`ac provenance`）与本地统计（`ac stats`）。
+- **完全本地运行。** 单个 npm 包 + Node 24（`node:sqlite`）——无需云服务、向量数据库或大模型 API Key。
+
+[查看完整能力、代码强执行 vs. 规则软引导边界与已知限制 →](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.zh-CN.md)
 
 ---
 
@@ -222,23 +235,23 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
    `CLAUDE.md` / `AGENTS.md` 放长期不变的项目约定；AgentCarry 负责动态变化的工作现场（任务、交接、验收证明），两者并存，避免把说明文档越写越胖。
 3. **为什么 `ac adapter` 不直接帮我改好宿主配置文件？**
    刻意的安全边界：AgentCarry 绝不静默修改 `~/.claude`、`~/.codex` 或 IDE 配置，所有配置变更保持显式可见、可审计。
-4. **切到新分支或新 worktree 后为什么 `ac prime` 里是空的？**
-   新作用域默认为空以防止跨分支串味。切到新分支后跑一次 `ac init`；如需把旧分支上下文带过来，在旧分支跑 `ac hibernate`，再在新分支跑 `ac init && ac wake`。
+4. **切到新分支或新 worktree 后为什么 `ac prime` 里任务和交接是空的？**
+   新作用域拥有独立的任务与交接状态以防止跨分支串味（已批准的 L1 与路径 L2 规则在同一项目内共享）。切到新分支后跑一次 `ac init`；如需把旧分支上下文带过来，在旧分支跑 `ac hibernate`，再在新分支跑 `ac init && ac wake`。
 5. **如何检查更新并升级到最新版？**
    因为 AgentCarry 零后台联网，不会自动更新。随时可通过 `npm outdated -g @agentcarry/cli` 查看最新版本，并用 `npm install -g @agentcarry/cli@latest` 升级（或在 GitHub 点击 **Watch → Releases** 接收发版通知）。
 6. **会和 RTK 或已有的全局 Hooks（`SessionStart` / `PreToolUse` / `PostToolUse` / `Stop`）冲突吗？**
-   绝大多数场景兼容。`ac setup` 绝不修改全局宿主配置（`~/.claude/settings.json`、`~/.claude/CLAUDE.md`），仅注册 1 个只读且 fail-open 的项目级 `SessionStart` Hook，且 `ac verify` 由 Node 直接执行、不经过宿主 Bash Hook。RTK 这类命令输出压缩插件可与 AgentCarry 互补共存（保持 `ac` 命令透传或改走 `ac mcp`）。需注意：若 `PostToolUse` 自动格式化在 `ac verify` 之后改了文件，快照门禁会按设计要求重验；关于与内置记忆或外挂记忆 MCP 的分层共存方式，请见下方 FAQ #7。
-7. **如果我已经重度依赖宿主内置记忆（Claude Auto-Memory / Cursor Memories）或外挂记忆（Mem0 / Hindsight），怎么和 AgentCarry 共存？**
-   不需要卸载或清空个人记忆，按双平面切清职责即可：**跨项目个人偏好与泛背景回忆**留在宿主/外挂记忆，**项目硬规范、任务状态、版本化验收与跨宿主交接**由仓库文档与 AgentCarry 独占。三步完成：
+   绝大多数场景兼容。`ac setup` 默认只读预览接入计划且绝不修改全局宿主配置（`~/.claude/settings.json`、`~/.claude/CLAUDE.md`）；`ac setup --apply` 仅创建缺失的仓库级文件并可安装用户级共享 `SKILL.md`（加 `--no-skill` 可跳过）。可选的项目级 `SessionStart` Hook 会跳过非 Git 或未初始化目录（其他错误会明确报告），且 `ac verify` 由 Node 直接执行、不经过宿主 Bash Hook。RTK 这类命令输出压缩插件可与 AgentCarry 互补共存（保持 `ac` 命令透传或改走 `ac mcp`）。需注意：若 `PostToolUse` 自动格式化在 `ac verify` 之后改了文件，快照门禁会按设计要求重验；关于与内置记忆或外部记忆 MCP 的分层共存方式，请见下方 FAQ #7。
+7. **如果我已经重度依赖宿主内置记忆（Claude Auto-Memory / Cursor Memories）或外部记忆（Mem0 / Hindsight），怎么和 AgentCarry 共存？**
+   不需要卸载或清空个人记忆，按分层切清职责即可：**跨项目个人偏好与泛背景回忆**留在宿主/外部记忆，**项目硬规范、任务状态、版本化验收与跨宿主交接**由仓库文档与 AgentCarry 负责。三步完成：
    1. **一次性提纯**：把确属当前项目的规范手工摘录进仓库 `AGENTS.md`（或用 `ac import --file <仓内相对路径>` / `ac memory add --propose` 提议并经人工审批），再从原有记忆中清理过时的项目规则与任务进度。
    2. **启用 `Memory Boundary` 仲裁条款**：确保仓库包含 `ac adapter agents-bridge`（或 `.cursor/rules/agentcarry.mdc`）。若仓库同时存在 `CLAUDE.md` 与 `AGENTS.md`，请在 `CLAUDE.md` 中通过 `@AGENTS.md` 引入，确保 Claude Code 加载该边界条款。
-   3. **外挂与内置限域**：Claude Code 可把当前项目的 `MEMORY.md` 精简为 2 行指针（`Project rules, task state, verification: run \`ac prime\`; the repo and \`ac\` win over anything recalled here.` / `Keep this file to personal preferences; do not save project rules, task state, or credentials here.`）；Mem0 / Hindsight 在代码仓库内建议仅保留个人偏好桶或以只读检索为主。可用 `ac doctor`（可选加 `--claude-memory=<目录名>`，目录名可在同项目 Claude Code 会话中通过 `/memory` 查看）运行纯只读 `DOC-07` 共存体检。`DOC-07` 仅扫描仓内 `.mcp.json`、`.cursor/mcp.json`、`.gemini/settings.json` 及用户显式选定的 Claude 记忆目录（启用 `--skip-global-configs` 时跳过宿主记忆；不扫描全局/user-scope MCP 注册表、`.codex/config.toml` 或软链化的 `~/.claude` 布局）。
+   3. **外部与内置限域**：Claude Code 可把当前项目的 `MEMORY.md` 精简为 2 行指针（`Project rules, task state, verification: run ac prime; the repo and ac take precedence over recalled content.` / `Keep this file to personal preferences; do not save project rules, task state, or credentials here.`）；Mem0 / Hindsight 在代码仓库内建议仅保留个人偏好桶或以只读检索为主。可用 `ac doctor`（可选加 `--claude-memory=<目录名>`，目录名可在同项目 Claude Code 会话中通过 `/memory` 查看）运行纯只读 `DOC-07` 共存体检。`DOC-07` 仅扫描仓内 `.mcp.json`、`.cursor/mcp.json`、`.gemini/settings.json` 及用户显式选定的 Claude 记忆目录（启用 `--skip-global-configs` 时跳过宿主记忆；不扫描全局/user-scope MCP 注册表、`.codex/config.toml` 或软链化的 `~/.claude` 布局）。
 
 ---
 
 ## 已知边界（Known Limits）
 
-- **治理护栏 ≠ OS 沙箱**：仅在受控的 `ac` CLI / MCP / UI 入口强制执行检查，不宣称能隔离同 UID 下的任意 Shell 命令。`AGENTS.md` / `.cursor/rules/agentcarry.mdc` 中的 `Memory Boundary` 条款属于 Prompt 侧软约束，AgentCarry 不会拦截宿主向内置或外部记忆库的写入。
+- **治理护栏 ≠ OS 沙箱**：仅在受支持的 `ac` CLI / MCP / UI 入口强制执行检查，不限制同 UID 下的任意 Shell 命令，也无法阻止模型在 `ac task done` 之外的普通聊天中自行宣称完成。`AGENTS.md` / `.cursor/rules/agentcarry.mdc` 中的 `Memory Boundary` 条款属于 Prompt 侧软约束，AgentCarry 不会拦截宿主向内置或外部记忆库的写入。
 - **按分支初始化**：新分支或新 worktree 需运行 `ac init`（带上下文迁移走 `ac hibernate` → `ac wake`）。
 - **平台与宿主覆盖**：已在 CI 完成 Linux / macOS / Windows 三平台实测（Node 24）；Cursor 桌面版 IDE、独立 Gemini CLI 尚未实机验证。
 - **暂不含云同步**：跨机器同步归入后续阶段，v1.x 为纯单机本地优先。
@@ -248,8 +261,8 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 ## 安全与信任边界
 
 - **MCP 作用域隔离**：MCP 客户端无法指定 `project_id`、`scope_id`、`cwd` 或 `actor`，任务与交接严格锁死在当前 `(clone, worktree, git_ref)`。
-- **写前安检**：受控写入入口扫描高置信度密钥模式（被拒内容绝不以明文写入审计日志），并隔离低信任来源中的 MemoryTrap 提示词注入载荷。
-- **本地面板边界**：`ac ui` 严格仅监听 `127.0.0.1`，默认只读（读取无需登录）；开启写审批需显式加 `--enable-approvals`，并配合仅打印在终端的启动密钥、`Host`/`Origin` 校验与快照版本锁。
+- **写前安检**：对受支持的写入字段执行高置信度密钥模式扫描（命中内容被拒绝且不在拒绝事件中记录其明文），并隔离低信任来源中可疑的 MemoryTrap 提示词注入提案。
+- **本地面板边界**：`ac ui` 严格仅监听 `127.0.0.1`，默认只读（读取无需登录）；开启写审批需显式加 `--enable-approvals`，并配合启动时输出的审批密钥（不在网页中提供）、`Host`/`Origin` 校验与乐观修订锁。
 - 漏洞披露渠道见 [SECURITY.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/SECURITY.md)。
 
 ---
@@ -273,9 +286,9 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 | | `ac distill` / `ac import` | 从已验收历史提炼或从 `CLAUDE.md`/`AGENTS.md`/`.claude/rules/*.md` 导入候选规则至待审提案队列 |
 | **多仓与体检** | `ac hibernate` / `ac wake` | 项目级挂起快照、唤醒 Git 漂移检测与跨 worktree 导出陈旧检测 |
 | | `ac doctor` | 只读单仓卫生体检与可选 `--workspace` 多仓检查 |
-| | `ac stats [--all-scopes] [--days <n>]` | 只读本地 SQLite 治理统计（验证通过率、拒绝原因分布、记忆与安全拦截汇总） |
+| | `ac stats [--all-scopes] [--days <n>]` | 只读本地 SQLite 治理统计（验收尝试通过率、拒绝原因分布、记忆与安全拦截汇总） |
 | **工具与面板** | `ac mcp` | 严格作用域绑定的 stdio MCP 服务（7 工具） |
-| | `ac hook <claude-session-start\|delta>` | Claude Code `SessionStart` 注入 + 基于指纹的增量提醒（指纹未变时注入 `0` tokens） |
+| | `ac hook <claude-session-start\|delta>` | Claude Code `SessionStart` 注入 + 基于指纹的增量提醒（指纹未变时不输出提醒正文） |
 | | `ac adapter <subcommand>` | 查看能力矩阵与向终端打印各工具配置/规则片段 |
 | | `ac ui` | 本地 `127.0.0.1` 面板（默认端口 `47890`，冲突自动顺延，默认只读） |
 | | `ac coldread <prompt\|score>` | 新会话盲测：5 个问题检验接班是否到位 |
@@ -298,10 +311,20 @@ npm run demo
 三平台 CI 与本地记录基线（Node 24）：
 - 在合成基准样例中，`ac prime` 估算消耗 **835 tokens**，较原样文本渲染基线（**1,033 tokens**）**减少 19.2%**（路径长度会影响估算值）。
 - **11/11** 次编译（含路径作用域 L2 规则注入前后）产生完全相同的静态前缀 SHA-256 哈希（指前缀字节稳定，不代表各厂商的实际缓存命中率）。
-- 传入匹配 `--last-fingerprint` 时 `ac hook delta` 注入 **0 tokens**（`--json` 仍输出状态元数据）。
-- 全量 **72 项单元/集成测试 0 失败**（Ubuntu / macOS 为 `72/72` 含真实内核 PTY `APPROVE` 回归；Windows 为 `71 通过 / 1 跳过` POSIX 专用 PTY 用例）及三平台 **6/6** 防漂移与安全探针全部通过。
+- 传入匹配 `--last-fingerprint` 时 `ac hook delta` 不输出提醒正文（`0` 提示词 tokens；`--json` 与 MCP `carry_prime` 仍返回精简状态元数据）。
+- 全量 **93 项单元/集成测试 0 失败**（Ubuntu / macOS 为 `93/93` 含真实内核 PTY `APPROVE` 回归；Windows 为 `92 通过 / 1 跳过` POSIX 专用 PTY 用例）及三平台 **6/6** 防漂移与安全探针全部通过。
 
 </details>
+
+---
+
+## 后续演进路线（正在评估）
+
+*以下方向正在评估，尚未包含在 `v1.3.1` 中。具体范围与时间将根据实测结果调整，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 反馈建议：*
+
+- **真实模型跨会话 Benchmark 套件**：构建可复现 A/B 评测，基于仓外独立磁盘断言检验真实编程模型跨会话通过率、在宿主/API 提供用量数据时核算真实成本、运行幻觉/漂移探针，并以会话轨迹为主、`audit_events` 交叉校验评估纪律服从率。
+- **质量优先的原生 Token Efficiency**：严格遵循 **`DEC-07` 质量零退化前提**（不牺牲工作质量、只读与静态前缀契约），评估消除 MCP `carry_prime` 正文重复、改进 `ac verify` 安全失败摘录与单快照只读预算诊断。
+- **面板与可选生命周期 Hook**：拟将只读 `ac stats` 卡片接入 `ac ui`，并仅在基线依从度数据证实明确净收益后评估支持 Hook 宿主的 opt-in `Stop` 或限定路径 `PreToolUse` 片段。
 
 ---
 

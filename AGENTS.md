@@ -12,6 +12,7 @@
 **AgentCarry（智续）** 是本地优先（Local-First）、跨工具中立、安全优先的 AI Agent 项目连续性与治理引擎（CLI `ac` + MCP + Hooks + 轻量本地 Web/TUI 控制台），解决长会话/跨项目漂移、摘要膨胀、多项目挂起切换与持久化记忆投毒。
 
 ## 3. 核心架构与研发红线（不可静默违反）
+- **质量零退化前提（`DEC-07`）**：AgentCarry 的所有功能改进、补充与 Token 效率优化一律以工作质量为硬前提；任何会削弱正确性、规则语义完整性、验收严格度、排错可读性或模型一次做对率的改动一律禁止。
 - **单人项目克制原则**：MVP Phase 1 严禁引入重型基础设施（无向量库、无云端强依赖），坚持 `SQLite WAL + Append-Only Event Log + Git Markdown 投影` 混合双态。
 - **Day 1 预留铁律（已按 `DEC-03` 修订）**：所有核心业务表保留稳定实体/事件 ID、作用域（`workspace_id`, `project_id`, `scope_id`）、实体修订 `revision`、事件格式版本与 `content_hash`，操作者与来源附着于同事务事件日志；`hlc_ts` 与外部防篡改锚点待 Phase 2/3 按真实同步与合规需求立项。
 - **确定性安全优先**：安全边界由代码与 Hook 强制执行，绝不依赖 Prompt 软约束；绝不把 `project_id` 暴露给模型自由跨项目切换。

@@ -66,7 +66,7 @@ flowchart LR
 | :--- | :--- |
 | **You** | Run `ac init` per branch scope; approve each verifiable task's test command once in your terminal (`APPROVE`) and review promoted long-term rules. |
 | **Your Agents** | Run `ac prime --changed`, claim tasks, close verified tasks, save ≤500-token handoffs, and propose new rules (via CLI or 7-tool MCP); run `ac verify` via CLI (MCP intentionally never executes shell commands). |
-| **AgentCarry** | Isolates state by `(clone, worktree, branch)`, invalidates stale verification proofs on edits, caps prompt budget, and blocks secrets / prompt-injection payloads before write. |
+| **AgentCarry** | Isolates task and handoff state by `(clone, worktree, branch)`, invalidates stale verification proofs on edits, caps prompt budget, and scans supported write fields for detected secrets and suspicious memory proposals. |
 
 ---
 
@@ -74,7 +74,7 @@ flowchart LR
 
 - **Node.js `>= 24.0.0`** (uses built-in `node:sqlite`; no native C++ build toolchain)
 - **Git**
-- **Platform status**: Verified in GitHub Actions CI across **Linux, macOS, and Windows** (Node 24: `typecheck`, `72` tests with `0` failures — Windows skips 1 POSIX-only PTY test — and `6/6` evals).
+- **Platform status**: Verified in GitHub Actions CI across **Linux, macOS, and Windows** (Node 24: `typecheck`, `93` tests with `0` failures — Windows skips 1 POSIX-only PTY test — and `6/6` evals).
 
 ---
 
@@ -103,7 +103,7 @@ You should see your handoff in the dynamic tail of `ac prime`:
 
 Commit `.agentcarry/project.toml` in a real repository so collaborators and worktrees share the same project ID.
 
-> **One-command onboarding for your installed AI hosts**: run `ac setup` (read-only) inside any Git repo to detect installed hosts (Claude Code, Codex, Cursor, Antigravity, OpenCode, OMP, Gemini CLI) and universal `SKILL.md` status, then `ac setup --apply` to safely create missing repo configs without overwriting existing user files or editing global host configs.
+> **One-command onboarding for your installed AI hosts**: run `ac setup` (read-only preview) inside any Git repo to detect installed hosts (Claude Code, Codex, Cursor, Antigravity, OpenCode, OMP, Gemini CLI) and shared `SKILL.md` status, then `ac setup --apply` to create missing repo configs and optionally install the shared user-level `SKILL.md` (pass `--no-skill` to skip Skill installation; never overwrites existing user files or edits global host configs).
 
 ### Add a Verified Task Gate
 
@@ -125,6 +125,19 @@ ac verify T1 && ac task done T1
 ```
 
 *(Business code edits can be uncommitted during `ac verify`; commit changes to protected test/config files such as `.agentcarry/project.toml` or `package.json` before verifying.)*
+
+---
+
+## Why AgentCarry?
+
+- **Resume across tools.** Pick up open tasks and the latest ≤500-token handoff without pasting chat history—or pause whole projects with `ac hibernate` / `ac wake`.
+- **Reject stale test results.** Recheck the current worktree at task closure (`ac task done`); post-verify edits and mid-verify mutations fail closure until re-verified.
+- **Keep context small.** Preserve a byte-stable static prefix and load approved path-scoped L2 rules on demand (`--changed` / `--path`) within your token budget.
+- **Keep humans in control.** Require interactive terminal approval (`APPROVE`) for verification policies and promoted L1 / path-scoped L2 rules.
+- **Trace what happened.** Inspect verification attempts, rejected closures, commit trailers (`ac provenance`), and local stats (`ac stats`) with zero telemetry.
+- **Run locally.** One npm package on Node 24 (`node:sqlite`)—no cloud service, vector database, or LLM API key required.
+
+[Explore all capabilities, code-enforced vs. prompt-guided guarantees, and known limits →](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.md)
 
 ---
 
@@ -223,22 +236,22 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 3. **Why doesn't `ac adapter` auto-edit my tool configs?**
    By design, AgentCarry never silently mutates `~/.claude`, `~/.codex`, or IDE configs. Printing snippets keeps every host change explicit and auditable.
 4. **What happens when I switch to a new Git branch or worktree?**
-   New scopes start empty by design to prevent cross-branch bleed. Run `ac init` on the new branch; to carry context over, run `ac hibernate` on the old branch and `ac init && ac wake` on the new one.
+   New scopes start with their own task and handoff state to prevent cross-branch bleed (approved L1 and path-scoped L2 rules remain shared within the project). Run `ac init` on the new branch; to carry context over, run `ac hibernate` on the old branch and `ac init && ac wake` on the new one.
 5. **How do I check for updates and upgrade?**
    Because AgentCarry makes zero background network calls, it never auto-updates. Check or upgrade anytime with `npm outdated -g @agentcarry/cli` and `npm install -g @agentcarry/cli@latest` (or watch **Releases** on GitHub).
 6. **Does AgentCarry conflict with RTK or existing hooks (`SessionStart` / `PreToolUse` / `PostToolUse` / `Stop`)?**
-   No for most setups. `ac setup` never edits global host configs (`~/.claude/settings.json`, `~/.claude/CLAUDE.md`), only registers one read-only fail-open project-local `SessionStart` hook, and runs `ac verify` directly in Node outside host Bash hooks. Output compressors like RTK coexist well (keep `ac` commands pass-through or use `ac mcp`). Just note that `PostToolUse` auto-formatters editing files after `ac verify` will expire the snapshot proof until you re-verify (by design). For coexisting with built-in memory or external memory MCPs, see FAQ #7 below.
+   No for most setups. `ac setup` previews the onboarding plan read-only and never edits global host configs (`~/.claude/settings.json`, `~/.claude/CLAUDE.md`); `ac setup --apply` creates missing project files (and can install the shared user-level `SKILL.md`, skippable with `--no-skill`). The optional project-local `SessionStart` hook skips non-Git and uninitialized directories (other hook errors are reported), and `ac verify` runs directly in Node outside host Bash hooks. Output compressors like RTK coexist well (keep `ac` commands pass-through or use `ac mcp`). Just note that `PostToolUse` auto-formatters editing files after `ac verify` will expire the snapshot proof until you re-verify (by design). For coexisting with built-in memory or external memory MCPs, see FAQ #7 below.
 7. **How do I use AgentCarry if I already rely on built-in memory (Claude Auto-Memory / Cursor Memories) or external memory MCPs (Mem0 / Hindsight)?**
    You do not need to uninstall them—split responsibilities cleanly across two planes: keep **personal cross-project preferences and informal background recall** in host/external memory, and let **AgentCarry + repo docs** own authoritative project rules, task state, version-bound verification, and cross-host handoffs. Three steps:
    1. **Triage once**: Move real repo conventions into `AGENTS.md` (or run `ac import --file <repo-path>` / `ac memory add --propose`) and remove stale repo rules/task progress from host or external memory.
    2. **Keep the `Memory Boundary` rule active**: Include `ac adapter agents-bridge` (or `.cursor/rules/agentcarry.mdc`). If your repo has both `CLAUDE.md` and `AGENTS.md`, import `@AGENTS.md` from `CLAUDE.md` so Claude Code loads the boundary clause.
-   3. **Scope external memory**: For Claude Code, replace repo rules in that project's `MEMORY.md` with a 2-line pointer (`Project rules, task state, verification: run \`ac prime\`; the repo and \`ac\` win over anything recalled here.` / `Keep this file to personal preferences; do not save project rules, task state, or credentials here.`). For Mem0/Hindsight, prefer read-only retrieval or a dedicated personal bucket in coding repos. Run `ac doctor` (plus optional `--claude-memory=<dir>`, using the project directory name shown by `/memory` in your Claude Code session) for read-only `DOC-07` coexistence diagnostics. `DOC-07` scans `.mcp.json`, `.cursor/mcp.json`, `.gemini/settings.json`, and an explicitly selected Claude memory dir only (skipped when `--skip-global-configs` is set; global/user-scope MCP registries, `.codex/config.toml`, and symlinked `~/.claude` layouts are not scanned).
+   3. **Scope external memory**: For Claude Code, replace repo rules in that project's `MEMORY.md` with a 2-line pointer (`Project rules, task state, verification: run ac prime; the repo and ac take precedence over recalled content.` / `Keep this file to personal preferences; do not save project rules, task state, or credentials here.`). For Mem0/Hindsight, prefer read-only retrieval or a dedicated personal bucket in coding repos. Run `ac doctor` (plus optional `--claude-memory=<dir>`, using the project directory name shown by `/memory` in your Claude Code session) for read-only `DOC-07` coexistence diagnostics. `DOC-07` scans `.mcp.json`, `.cursor/mcp.json`, `.gemini/settings.json`, and an explicitly selected Claude memory dir only (skipped when `--skip-global-configs` is set; global/user-scope MCP registries, `.codex/config.toml`, and symlinked `~/.claude` layouts are not scanned).
 
 ---
 
 ## Known Limits
 
-- **Governance guardrail, not an OS sandbox**: Enforces checks on `ac` CLI / MCP / UI entrypoints; does not sandbox arbitrary same-UID shell commands. The `Memory Boundary` rule in `AGENTS.md` / `.cursor/rules/agentcarry.mdc` is prompt-level guidance—AgentCarry does not intercept host writes to built-in or external memory stores.
+- **Governance guardrail, not an OS sandbox**: Enforces checks on supported `ac` CLI / MCP / UI entrypoints; does not sandbox arbitrary same-UID shell commands or prevent an agent from claiming success in plain chat outside `ac task done`. The `Memory Boundary` rule in `AGENTS.md` / `.cursor/rules/agentcarry.mdc` is prompt-level guidance—AgentCarry does not intercept host writes to built-in or external memory stores.
 - **Per-branch initialization**: New branches or worktrees require `ac init` (or `ac hibernate` → `ac wake` to transfer context).
 - **Platform & host coverage**: Verified across Linux, macOS, and Windows in CI (Node 24). Cursor Desktop IDE and standalone Gemini CLI binary are currently untested in live runs.
 - **No cloud sync yet**: Multi-machine sync is planned separately; v1.x is strictly single-machine local-first.
@@ -248,8 +261,8 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 ## Security & Trust Model
 
 - **Scoped MCP Isolation**: MCP clients cannot pass `project_id`, `scope_id`, `cwd`, or `actor`. Task and handoff state is locked to the bound `(clone, worktree, git_ref)`.
-- **Pre-Write Gates**: Controlled writes scan persisted fields for high-confidence secret patterns (rejected writes never log plaintext) and quarantine MemoryTrap prompt-injection payloads from untrusted inputs.
-- **Local UI Boundary**: `ac ui` binds strictly to `127.0.0.1` and is read-only by default (reads are unauthenticated). Opt-in writes (`--enable-approvals`) require a terminal-only startup secret, `Host`/`Origin` validation, and snapshot revision locks.
+- **Pre-Write Gates**: Scans supported write fields for high-confidence secret patterns (detected matches are rejected without recording their plaintext in rejection events) and quarantines suspicious MemoryTrap prompt-injection proposals from untrusted inputs.
+- **Local UI Boundary**: `ac ui` binds strictly to `127.0.0.1` and is read-only by default (reads are unauthenticated). Opt-in writes (`--enable-approvals`) require a startup token printed at startup (not served in the web UI), `Host`/`Origin` validation, and optimistic revision locks.
 - See [SECURITY.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/SECURITY.md) for vulnerability reporting.
 
 ---
@@ -273,9 +286,9 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 | | `ac distill` / `ac import` | Distill verified history or import `CLAUDE.md`/`AGENTS.md`/`.claude/rules/*.md` into the pending proposal queue |
 | **Multi-Project & Hygiene** | `ac hibernate` / `ac wake` | Project-level pause snapshots, Git drift detection, and cross-worktree export staleness check |
 | | `ac doctor` | Read-only repo hygiene checks + optional `--workspace` multi-repo checks |
-| | `ac stats [--all-scopes] [--days <n>]` | Read-only local SQLite governance, verification pass-rate, rejection breakdown, and memory/security statistics |
+| | `ac stats [--all-scopes] [--days <n>]` | Read-only local SQLite governance, verification attempt pass rate, rejection breakdown, and memory/security statistics |
 | **Hosts & Console** | `ac mcp` | Strictly scope-bound stdio MCP server (`7` tools) |
-| | `ac hook <claude-session-start\|delta>` | Claude Code `SessionStart` injection + fingerprint-based delta reminder (`0` prompt tokens when unchanged) |
+| | `ac hook <claude-session-start\|delta>` | Claude Code `SessionStart` injection + fingerprint-based delta reminder (no reminder text when unchanged) |
 | | `ac adapter <subcommand>` | Capability matrix & stdout host config/rule snippets |
 | | `ac ui` | Local-only `127.0.0.1` console (default port `47890` with auto-fallback; read-only by default) |
 | | `ac coldread <prompt\|score>` | 5-question cold-read handoff fidelity check & form scorer |
@@ -298,10 +311,20 @@ npm run demo
 Recorded 3-platform CI & local baseline (Node 24):
 - `ac prime` used **835 estimated tokens** vs. **1,033** for a full-history text dump (**19.2% fewer** on the synthetic fixture; path lengths affect estimates).
 - **11/11** compilations (including path-scoped L2 rule injection) produced the exact same static-prefix SHA-256 hash (`100%` prefix stability, not a provider cache-hit SLA).
-- `ac hook delta` emitted **0 prompt tokens** when passed back a matching `--last-fingerprint` (`--json` still returns metadata).
-- **72** unit/integration tests with **0 failures** (Ubuntu & macOS `72/72` incl. live kernel PTY `APPROVE` regression; Windows `71 pass / 1 skip` for the POSIX-only PTY test) and **6/6** local anti-drift & security probes passed on all three OSes.
+- `ac hook delta` emitted no reminder text (`0` prompt tokens) when passed back a matching `--last-fingerprint` (`--json` and MCP `carry_prime` still return compact metadata).
+- **93** unit/integration tests with **0 failures** (Ubuntu & macOS `93/93` incl. live kernel PTY `APPROVE` regression; Windows `92 pass / 1 skip` for the POSIX-only PTY test) and **6/6** local anti-drift & security probes passed on all three OSes.
 
 </details>
+
+---
+
+## Roadmap (Under Consideration)
+
+*Under consideration — not shipped in `v1.3.1`. Scope and timing may change based on evaluation results; share feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1):*
+
+- **Real-model cross-session benchmark suite**: Reproducible A/B evaluation measuring real coding models across baseline vs. AgentCarry on independent disk-state pass rate, real usage costs where available, hallucination/drift probes, and session-trace-based discipline metrics cross-checked against `audit_events`.
+- **Quality-first native token efficiency**: Evaluating MCP `carry_prime` payload deduplication, safer failure-first `ac verify` log trimming, and single-snapshot read-only token-budget diagnostics without degrading work quality (`DEC-07`), read-only, or static-prefix guarantees.
+- **Dashboard & optional lifecycle hooks**: Proposing read-only `ac stats` cards for `ac ui` and evaluating opt-in host hooks (`Stop` / targeted `PreToolUse`) once baseline compliance data confirms clear net benefit.
 
 ---
 

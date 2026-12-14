@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=759fbdc0fcabcf26f4e8a8dd5659336bbadd23ca23254f17d515546c24615c4e -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=773bc49849e35d0a79689d61feb479e70e3db2f6ab082760994faf8e4e398028 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -33,6 +33,7 @@
 
 ## 6. Verified L1 Memory (Read-Only)
 - [decision] `mem_dec_manifest_prefix` **No breaking project.toml keys or static route drift**: Keep ALLOWED_MANIFEST_KEYS stable for older binaries and never add summary docs to CANDIDATE_STATIC_ROUTES so staticPrefixSha256 stays byte-stable. (trigger: Changing project.toml schema, doctor summary probes, or ac prime static routes | why: Pre-v1.3 dual-blind audit showed unknown manifest keys crash v1.2.1 clients and extra static routes break prefix hashes (adr:DEC-06, file:src/core/scope/manifest.ts:39).)
+- [decision] `mem_dec_quality_first` **Quality-First zero-regression gate for all AC changes**: All AgentCarry feature additions, refactors, and token-efficiency optimizations must preserve or improve work quality; any change that degrades correctness, rule clarity, verification rigor, or debugging fidelity to save tokens is forbidden. (trigger: Evaluating or implementing any AC feature, token optimization, benchmark, or review decision | why: User-mandated standing project rule (adr:DEC-07, file:PROJECT_SUMMARY.md:21).)
 - [convention] `mem_dec_readonly_secret` **Keep ac prime strictly read-only and scan secrets before path echoes**: Never write SQLite or sidecar files in prime/search read paths; always run secret scanning before any path validation that could echo untrusted input. (trigger: Editing ac prime, ac memory search, or task ADR/input validation | why: v1.3 dual-blind audit caught secret echo before repo gate and confirmed read-only prime invariant (adr:DEC-04, file:src/core/verify/workflow.ts:77).)
 
 ---
