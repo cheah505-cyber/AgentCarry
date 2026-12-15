@@ -74,7 +74,7 @@ flowchart LR
 
 - **Node.js `>= 24.0.0`** (uses built-in `node:sqlite`; no native C++ build toolchain)
 - **Git**
-- **Platform status**: Verified in GitHub Actions CI across **Linux, macOS, and Windows** (Node 24: `typecheck`, `101` tests with `0` failures — Windows skips 1 POSIX-only PTY test — and `6/6` evals).
+- **Platform status**: Verified in GitHub Actions CI across **Linux, macOS, and Windows** (Node 24: `typecheck`, `120` tests with `0` failures — Windows skips 1 POSIX-only PTY test — and `6/6` evals).
 
 ---
 
@@ -112,6 +112,7 @@ Commit `.agentcarry/project.toml` in a real repository so collaborators and work
 git add .agentcarry && git commit -m "chore: init agentcarry"
 
 # [Human in an interactive terminal] Approve a trusted check command (requires typing APPROVE):
+# Optionally pre-authorize exact test files the agent is allowed to expand with --allow-protected-path <path>.
 ac task add "Verify demo setup" --id T1 --acceptance "node --version" --human-approved-policy
 
 # [Agent or human] Claim and verify:
@@ -124,18 +125,32 @@ ac task done T1          # blocked: verification evidence is stale
 ac verify T1 && ac task done T1
 ```
 
-*(Business code edits can be uncommitted during `ac verify`; commit changes to protected test/config files such as `.agentcarry/project.toml` or `package.json` before verifying.)*
+*(Business code edits can remain uncommitted during `ac verify`. If a task requires the agent to add or expand specific test files, pre-authorize those exact paths with `--allow-protected-path <path>` on `ac task add` or `ac task set-policy` so the agent can work without interactive TTY prompts. Unauthorized edits to protected tests/configs are blocked whether uncommitted (`PROTECTED_PATH_DIRTY`) or committed (`PROTECTED_PATH_COMMITTED`, including `git commit`, `git mv`, `git commit --amend`, and `git replace`) unless a human explicitly reviews and runs `--refresh-baseline`.)*
 
 ---
 
 ## Why AgentCarry?
 
 - **Resume across tools.** Pick up open tasks and the latest ≤500-token handoff without pasting chat history—or pause whole projects with `ac hibernate` / `ac wake`.
-- **Reject stale test results.** Recheck the current worktree at task closure (`ac task done`); post-verify edits and mid-verify mutations fail closure until re-verified.
-- **Keep context small.** Preserve a byte-stable static prefix and load approved path-scoped L2 rules on demand (`--changed` / `--path`) within your token budget.
-- **Keep humans in control.** Require interactive terminal approval (`APPROVE`) for verification policies and promoted L1 / path-scoped L2 rules.
-- **Trace what happened.** Inspect verification attempts, rejected closures, commit trailers (`ac provenance`), and local stats (`ac stats`) with zero telemetry.
+- **Reject stale or tampered test results.** Recheck the current worktree and baseline-to-`HEAD` committed diffs at verification and closure (`ac verify` / `ac task done`); post-verify edits, mid-verify mutations, and unauthorized committed test weakening (`PROTECTED_PATH_COMMITTED`, incl. `git replace` spoofing) fail until resolved—while human-approved `--allow-protected-path` lets compliant agents expand authorized tests with zero TTY friction.
+- **Keep context small without losing quality.** Preserve a byte-stable static prefix, load approved path-scoped L2 rules on demand (`--changed` / `--path`), cap handoffs at ≤500 tokens, and inspect live `Prime Budget` health in `ac stats` or `ac ui`.
+- **Keep humans in control.** Require interactive terminal approval (`APPROVE`) for verification policies, allowed protected test paths, baseline refreshes (`--refresh-baseline`), and promoted L1 / path-scoped L2 rules.
+- **Trace what happened.** Inspect verification attempts, rejected closures, commit trailers (`ac provenance`), local stats (`ac stats`), and the read-only `ac ui` dashboard with zero telemetry.
 - **Run locally.** One npm package on Node 24 (`node:sqlite`)—no cloud service, vector database, or LLM API key required.
+
+### Token Efficiency Without Quality Loss (Quality-First)
+
+AgentCarry follows a strict **Quality-First (`DEC-07`)** rule: token reductions never drop critical rules, loosen acceptance gates, or hide failure root causes.
+
+| Mechanism | How It Saves Tokens Without Hurting Quality |
+| :--- | :--- |
+| **Byte-stable static prefix** (`ac prime` / `carry_prime`) | Keeps project identity, redlines, and approved L1 rules byte-identical (`11/11` identical `staticPrefixSha256` hashes in local evals) while pushing volatile tasks/handoffs to the dynamic tail—structured for provider prompt caching (not a provider cache-hit SLA). |
+| **On-demand path-scoped L2 rules** (`--changed` / `--path`) | Injects only verified L2 rules whose `--path-glob` matches the files currently being touched (≤600 estimated tokens/prime), keeping unrelated subsystem rules out of every prompt. |
+| **Hard-capped handoffs & L1 quotas** | Caps active handoffs at ≤500 tokens and standing L1 rules at 12 slots / 800 tokens (with zero-sum replacement), stopping `CLAUDE.md`/`AGENTS.md` prompt bloat. |
+| **Zero-noise steady turns & deduplicated MCP** | `ac hook delta` emits `0` reminder text when state fingerprint is unchanged; MCP `carry_prime` returns a single deduplicated `fullText` (or compact `changed: false` metadata). |
+| **Bounded failure output & live `Prime Budget`** | `ac verify` keeps sanitized head+tail failure root causes within ≤60 lines / ≤4096 B (≤1024 B persisted) without flooding context; `ac stats` and `ac ui` surface single-snapshot `Prime Budget` usage and pruning warnings. |
+
+> **Out-of-repo multi-model verification (`evals/agent-bench/`)**: Across **51 real-model runs** on DeepSeek, GLM, and OpenAI ([P1b 24-run pilot](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-15-p1b-pilot-benchmark-report.md) + [P1c 27-run stress suite](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-15-p1c-stress-benchmark-report.md)), `ac-cli` achieved **21/21 (100%) independent disk-state pass rate** with zero quality regression, 3/3 clean two-session handoffs (`stale=false`), and surfaced the exact protected-test commit tension resolved in `v1.4.1`.
 
 [Explore all capabilities, code-enforced vs. prompt-guided guarantees, and known limits →](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.md)
 
@@ -279,8 +294,8 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 | | `ac prime [--path\|--changed]` | Compile cache-friendly static prefix + dynamic scope tail & matched path-scoped L2 rules within token budget |
 | | `ac export-index` | Write a one-way snapshot to `.agentcarry/PROJECT_INDEX.md` (never reverse-synced) |
 | | `ac handoff <save\|show>` | Save or inspect scoped ≤500-token handoffs |
-| **Verification & Memory** | `ac task <add\|list\|show\|update\|set-policy\|cancel\|claim\|suspend\|resume\|verify\|done>` | Scoped task state machine with snapshot-bound verification gate and human-only `set-policy` |
-| | `ac verify <taskId>` | Run trusted acceptance command bound to current worktree snapshot & command digest (sanitized head+tail failure output; `--json` omits raw streams unless `--show-output`) |
+| **Verification & Memory** | `ac task <add\|list\|show\|update\|set-policy\|cancel\|claim\|suspend\|resume\|verify\|done>` | Scoped task state machine with baseline anchor, human-approved `--allow-protected-path` / `--refresh-baseline`, and snapshot-bound verification gate |
+| | `ac verify <taskId>` | Run trusted acceptance command bound to current worktree snapshot, baseline-to-HEAD protected-path audit & command digest (sanitized head+tail failure output; `--json` omits raw streams unless `--show-output`) |
 | | `ac provenance <trailer\|log>` | Generate RFC 822 commit trailers (`AgentCarry-Task` / `AgentCarry-Verify`) or cross-check Git history read-only |
 | | `ac memory <add\|list\|show\|search\|promote\|quarantine>` | L1/L2 memory governance (including `--path-glob` scoped L2 rules, read-only cold search, evidence anchors, and zero-sum replacement) |
 | | `ac distill` / `ac import` | Distill verified history or import `CLAUDE.md`/`AGENTS.md`/`.claude/rules/*.md` into the pending proposal queue |
@@ -290,7 +305,7 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 | **Hosts & Console** | `ac mcp` | Strictly scope-bound stdio MCP server (`7` tools) |
 | | `ac hook <claude-session-start\|delta>` | Claude Code `SessionStart` injection + fingerprint-based delta reminder (no reminder text when unchanged) |
 | | `ac adapter <subcommand>` | Capability matrix & stdout host config/rule snippets |
-| | `ac ui` | Local-only `127.0.0.1` console (default port `47890` with auto-fallback; read-only by default) |
+| | `ac ui` | Local-only `127.0.0.1` console with built-in single-snapshot read-only **Governance Stats & Prime Budget** panel (default port `47890` with auto-fallback; read-only by default) |
 | | `ac coldread <prompt\|score>` | 5-question cold-read handoff fidelity check & form scorer |
 
 </details>
@@ -305,14 +320,15 @@ npm install
 npm run typecheck
 npm test
 npm run evals
+node evals/agent-bench/self-test.mjs
 npm run demo
 ```
 
-Recorded 3-platform CI & local baseline (Node 24):
+Recorded 3-platform CI & local baseline (`v1.4.1`, Node 24):
 - `ac prime` used **835 estimated tokens** vs. **1,033** for a full-history text dump (**19.2% fewer** on the synthetic fixture; path lengths affect estimates).
 - **11/11** compilations (including path-scoped L2 rule injection) produced the exact same static-prefix SHA-256 hash (`100%` prefix stability, not a provider cache-hit SLA).
 - `ac hook delta` emitted no reminder text (`0` prompt tokens) when passed back a matching `--last-fingerprint` (`--json` and MCP `carry_prime` still return compact metadata).
-- **101** unit/integration tests with **0 failures** (Ubuntu & macOS `101/101` incl. live kernel PTY `APPROVE` regression; Windows `100 pass / 1 skip` for the POSIX-only PTY test) and **6/6** local anti-drift & security probes passed on all three OSes.
+- **120** unit/integration tests with **0 failures** (Ubuntu & macOS `120/120` incl. live kernel PTY `APPROVE` and Schema v8 `T1–T17` security regressions; Windows `119 pass / 1 skip` for the POSIX-only PTY test), **6/6** local anti-drift & security probes on all three OSes, and **6/6** `evals/agent-bench` self-tests.
 
 </details>
 
@@ -320,10 +336,11 @@ Recorded 3-platform CI & local baseline (Node 24):
 
 ## Roadmap (Under Consideration)
 
-*Under consideration — not shipped in `v1.4.0`. Scope and timing may change based on evaluation results; share feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1):*
+*Under consideration — not yet shipped in `v1.4.1`. Scope and timing may change based on evaluation results; share feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1):*
 
-- **Real-model cross-session benchmark suite**: Reproducible A/B evaluation measuring real coding models across baseline vs. AgentCarry on independent disk-state pass rate, real usage costs where available, hallucination/drift probes, and session-trace-based discipline metrics cross-checked against `audit_events`.
-- **Dashboard & optional lifecycle hooks**: Proposing read-only `ac stats` cards for `ac ui` and evaluating opt-in host hooks (`Stop` / targeted `PreToolUse`) once baseline compliance data confirms clear net benefit under `DEC-07` (quality-first).
+- **Direct API `usage` / provider prompt-cache sampling**: Optional live API runs via `evals/agent-bench/cli.mjs run-api` to measure real provider `cached_tokens` / `prompt_cache_hit_tokens` alongside full tool-trace compliance.
+- **Optional lifecycle hooks**: Evaluating opt-in host hooks (`Stop` / targeted `PreToolUse`) only where real compliance data confirms clear net benefit under `DEC-07` (quality-first).
+- **Local-first multi-machine sync**: Optional encrypted synchronization across personal machines without compromising local-first defaults.
 
 ---
 

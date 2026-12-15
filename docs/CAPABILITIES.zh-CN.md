@@ -1,14 +1,14 @@
-# AgentCarry（智续）完整能力全景手册（`v1.4.0`）
+# AgentCarry（智续）完整能力全景手册（`v1.4.1`）
 
 <p>
   <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.md">English</a> | <strong>简体中文</strong> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/README.zh-CN.md">返回 README</a>
 </p>
 
-> 本手册介绍 AgentCarry `v1.4.0` 已支持的工作流、代码强制检查、接入条件与已知限制。尚在评估中的功能单独列于路线图。
+> 本手册介绍 AgentCarry `v1.4.1` 已支持的工作流、代码强制检查、接入条件与已知限制。尚在评估中的功能单独列于路线图。
 
 ---
 
-## 一、七大核心能力全景（`v1.4.0` 现网已实现）
+## 一、七大核心能力全景（`v1.4.1` 现网已实现）
 
 ### 1. 跨工具、跨会话与上下文压缩后的工作接续
 在已完成实机验证的 6 种宿主（**Claude Code**、**Codex CLI**、**Cursor CLI**、**Google Antigravity**、**OpenCode**、**OMP**）及标准协议接入宿主（**pi**、**Zcode**）之间无缝切换，无需手工复制聊天记录。在 **Claude Code** 上配置 `SessionStart` Hook（`startup|resume|compact|clear|fork`）后，可在启动、恢复会话、上下文压缩、`/clear` 与 `fork` 后自动重新注入简报。
@@ -27,14 +27,15 @@
 
 - **能做什么**：
   - `ac task <add|list|show|update|set-policy|cancel|claim|suspend|resume|verify|done>`：作用域任务状态机，支持乐观修订锁（`--expected-revision`）与幂等键（`--idempotency-key`）。
-  - **人类独占验收策略审批**：首次设置或修改 `acceptance_command` 与 `max_verify_attempts` 必须由人类在真实交互终端键入 `APPROVE` 放行（`ac task add ... --human-approved-policy` 或 `ac task set-policy`）。AI 无法通过 `task update` 或 MCP 修改验收策略。
-  - **工作树快照与命令摘要绑定（`ac verify <id>`）**：验收证据绑定工作树快照、命令与受保护配置摘要，并可按配置纳入运行时版本探测及额外输入路径。
+  - **人类独占验收策略与受保护路径预授权审批**：首次设置或修改 `acceptance_command`、`max_verify_attempts`、`allowed_protected_paths`（`--allow-protected-path <path>` / `--clear-allowed-protected-paths`）或刷新基线（`--refresh-baseline`）必须由人类在真实交互终端键入 `APPROVE` 放行（`ac task add ... --human-approved-policy` 或 `ac task set-policy`）。AI 无法通过 `task update` 或 MCP 修改验收策略；`.agentcarry/*` 与 `.github/workflows/*` 永久不可加入白名单。
+  - **任务基线锚点与已提交受保护路径审计（`PROTECTED_PATH_COMMITTED`）**：Schema v8 在创建带验收策略任务（或首次为 `ready` 任务设置策略）时锚定 `baseline_git_head_sha`，并在 `ac verify`、`ac task done`、`ac provenance trailer` 全链路核对基线到 `HEAD` 的净树差异。未授权修改受保护测试/配置文件即使被 `git commit`、`git mv`、`git commit --amend`、`--isolated-worktree` 内部提交或 `git replace`（由 `GIT_NO_REPLACE_OBJECTS=1` 阻断）也会被拦截；一次性 `--allow-dirty-path` 绝不豁免已提交受保护路径。
+  - **工作树快照与命令摘要绑定（`ac verify <id>`）**：验收证据绑定工作树快照、基线 SHA、命令/白名单与受保护配置摘要，并可按配置纳入运行时版本探测及额外输入路径。
   - **反篡改验收机制**：
     - 可通过 `ac verify <id> --isolated-worktree` 在独立临时 Git worktree 中运行验收（该模式隔离检出目录，不提供操作系统级沙箱）；
     - `VERIFICATION_MUTATED_CONTENT` 在测试运行期间检测到仓库内容被修改时直接判失败；
     - 拦截隐藏 Git 索引标志（`skip-worktree` / `assume-unchanged`）防止对快照隐藏改动，并支持 `--seed` 确定性复播记录。
   - **脱敏失败诊断与安全输出投影（`ac verify`）**：在截断前对完整 `stdout`/`stderr` 流执行安全投影——整块脱敏 PEM 私钥与高置信度密钥、剥离终端转义/Bidi/不可见字符并做 fail-closed 二次复扫——同时以首尾平衡窗口保留关键根因（落库 ≤1024 UTF-8 字节；CLI 失败摘录 ≤60 行 / ≤4096 字节且 `stderr` 不饿死 `stdout`）。`ac verify --json` 默认省略原始 `stdout`/`stderr`（需原始流可显式加 `--show-output`）。
-  - **结单复核与拒绝审计**：请求结单时（`ac task done` / `carry_task_done`），AgentCarry 重新核对工作树快照与命令摘要。证据缺失、受保护文件变脏（`PROTECTED_PATH_DIRTY`）或证据过期（`VERIFICATION_EVIDENCE_STALE`）均阻止结单；验收门禁拒绝会记录审计事件，记录失败时明确报告。
+  - **结单复核与拒绝审计**：请求结单时（`ac task done` / `carry_task_done`），AgentCarry 重新核对工作树快照、基线到 `HEAD` 的已提交受保护路径差异与命令摘要。证据缺失、受保护文件变脏（`PROTECTED_PATH_DIRTY`）、未授权已提交受保护路径（`PROTECTED_PATH_COMMITTED`）或证据过期（`VERIFICATION_EVIDENCE_STALE`）均阻止结单；验收门禁拒绝会记录审计事件，记录失败时明确报告。
   - **Git 提交溯源（`ac provenance trailer` / `ac provenance log`）**：`ac provenance trailer` 生成标准 RFC 822 提交 trailer（`AgentCarry-Task` / `AgentCarry-Verify`），`ac provenance log` 将其与本机验收证据核对。该功能用于辅助追溯，不构成提交内容的密码学真实性证明。
 
 ### 3. Token 预算治理与 Prompt Cache 友好编译
@@ -66,13 +67,14 @@
   - **作用域隔离**：任务与交接按 `(clone, worktree, branch)` 隔离，已批准的 L1 与路径 L2 规则在同一项目内共享。MCP 拒绝 `project_id`、`scope_id`、`cwd`、`actor`、`acceptance_command` 与策略覆写参数（`FORBIDDEN_MCP_ARG_KEYS`），并在每次调用前复核当前分支/worktree 是否发生漂移。
   - **写前密钥扫描与 MemoryTrap 隔离**：对受支持的受控写入字段执行高置信度密钥模式扫描（`SECRET_DETECTED`），拒绝命中内容且不在拒绝事件中记录其明文，并将低信任来源中可疑的提示词注入提案隔离为 `quarantined`，阻止其进入活跃 `ac prime`。
   - **显式信任边界**：动态交接与任务正文位于 `TRUST_BOUNDARY_NOTICE` 之后，明示模型将其视为待核实的普通工作上下文而非高权限系统指令。
-  - **纯本机 Web 面板（`ac ui`）**：严格仅监听 `127.0.0.1`（默认端口 `47890`，冲突自动顺延），默认只读；显式开启审批（`--enable-approvals`）需要启动时输出的审批密钥（不在网页中提供）、`Host`/`Origin` 校验与乐观修订锁。
+  - **纯本机 Web 面板（`ac ui`）**：严格仅监听 `127.0.0.1`（默认端口 `47890`，冲突自动顺延），默认只读，内置单快照只读 **Governance Stats & Prime Budget** 面板（`/api/projects/:id` 与 `/api/projects/:id/stats` 各自在单一只读连接与 `BEGIN DEFERRED ... ROLLBACK` 事务中聚合，严格零写入、零历史库迁移）；显式开启审批（`--enable-approvals`）需要启动时输出的审批密钥（不在网页中提供）、`Host`/`Origin` 校验与乐观修订锁。
 
 ### 6. 本机治理可观测、多仓体检与外部记忆分层共存
 纯本机查看验收尝试、拒绝原因与工作区健康状态，零遥测、零外发。
 
 - **能做什么**：
-  - **治理、预算与连续性统计（`ac stats [--all-scopes] [--days <n>] [--json]`）**：纯只读单快照 SQLite 汇总，展示任务状态、活跃 L1/L2 与隔离规则数、验收尝试通过率、`task.complete_rejected` 原因分布、密钥拦截与提示词注入隔离次数，以及同快照只读启动预算诊断（`primeBudget`：估算占用、L1/L2 配额水位与交接裁剪/超预算告警）。
+  - **治理、预算与连续性统计（`ac stats` 与 `ac ui`）**：纯只读单快照 SQLite 汇总（CLI 支持 `--all-scopes` / `--days <n>` / `--json`，同步内嵌至 `ac ui` 面板卡片），展示任务状态、活跃 L1/L2 与隔离规则数、验收尝试通过率、`task.complete_rejected` 原因分布、密钥拦截与提示词注入隔离次数，以及同快照只读启动预算诊断（`primeBudget`：估算占用、L1/L2 配额水位与交接裁剪/超预算告警）。
+  - **仓外多模型评测底座（`evals/agent-bench/`）**：内置 11 场景 × 4 对比臂（`control` / `treatment0` / `ac-cli` / `ac-mcp`）的可复现仓外 A/B 评测框架与零依赖 OpenAI/GLM/DeepSeek HTTP 适配器，已归档三模型 51-run 实测报告（`docs/reviews/2026-12-15-p1b-pilot-benchmark-report.md` 与 `docs/reviews/2026-12-15-p1c-stress-benchmark-report.md`）。
   - **仓库与多仓体检（`ac doctor` / `ac doctor --workspace`）**：执行只读卫生检查（`DOC-01..07`，含总览文档阈值告警与部分外部记忆配置迹象检查）及多仓工作区护栏（`WS-01..03`）。
   - **与外部记忆明确分工**：提供 `Memory Boundary` 条款（`AGENTS.md` / `.cursor/rules/agentcarry.mdc`）与 `DOC-07` 只读配置诊断，使跨项目个人偏好可留在 Claude Auto-Memory / Cursor Memories / Mem0 / Hindsight，而权威项目规则、任务状态与验收证明由仓库与 AgentCarry 负责。
 
@@ -87,11 +89,11 @@
 
 > 代码保障适用于 AgentCarry 支持的受控入口及其规定输入范围，不构成操作系统沙箱，也不控制模型在这些入口之外的言行。
 
-| 能力 / 风险场景 | 保障层级 | `v1.4.0` 现网真实机制 |
+| 能力 / 风险场景 | 保障层级 | `v1.4.1` 现网真实机制 |
 | :--- | :--- | :--- |
 | 跨仓库、跨 worktree、跨分支隔离 | **代码强执行** | 任务与交接按 `(clone, worktree, branch)` 隔离；已批准 L1 与路径 L2 规则在同一项目内共享。MCP 拒绝 `project_id`/`scope_id`/`cwd`，会话中切分支自动 fail-closed。 |
-| 拦截未验或验后改代码的 `ac task done` | **代码强执行** | 结单时重核工作树快照与命令摘要；证据缺失、受保护文件变脏或过期均阻止结单，并记录拒绝审计（记录失败显式报告）。 |
-| 阻止 AI 修改 `acceptance_command` / 重试上限 | **代码强执行** | CLI `task update` 与 MCP 拒绝策略字段；仅人类交互终端 `APPROVE` 可设置或修改。 |
+| 拦截未验、验后改代码或已提交篡改测试的 `ac task done` | **代码强执行** | 验收与结单时重核工作树快照、基线到 `HEAD` 的已提交差异（`GIT_NO_REPLACE_OBJECTS=1`）与命令摘要；证据缺失、受保护文件变脏（`PROTECTED_PATH_DIRTY`）、未授权已提交受保护路径（`PROTECTED_PATH_COMMITTED`）或过期均阻止结单，并记录拒绝审计（记录失败显式报告）。 |
+| 阻止 AI 修改验收策略与受保护路径白名单 | **代码强执行** | CLI `task update` 与 MCP 拒绝策略字段（`acceptanceCommand`、`maxVerifyAttempts`、`allowedProtectedPaths`、`baselineGitHeadSha`）；仅人类交互终端 `APPROVE` 可设置或修改，且 `.agentcarry/*` 与 `.github/workflows/*` 永久不可白名单化。 |
 | 拦截命中密钥与隔离 MemoryTrap 载荷 | **代码强执行** | 对受支持的写入字段执行高置信度密钥扫描（命中拒绝且不在拒绝事件中记录明文），并隔离可疑记忆提案。 |
 | 静态前缀稳定与启动预算上限 | **代码强执行** | 静态输入不变时保持前缀字节稳定，并按估算 Token 预算裁剪动态内容；结构化结果标记交接裁剪，正文告警视剩余预算而定。 |
 | L1 槽位/Token 上限与人类独占审批激活 | **代码强执行** | 同事务仓储层校验强制 `12 槽 / 800 tokens` 与仅人类可授予 `L4_HUMAN_VERIFIED`；SQLite 触发器兜底结构不变量（带路径规则须为 L2、L4 封印保护、审计只追加）。 |
@@ -111,9 +113,10 @@
 
 ---
 
-## 四、后续演进路线（正在评估 — 尚未包含在 `v1.4.0` 中）
+## 四、后续演进路线（正在评估 — 尚未包含在 `v1.4.1` 中）
 
-*以下方向正在评估，尚未包含在 `v1.4.0` 中。具体范围与时间将根据实测结果调整，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 反馈建议：*
+*以下方向正在评估，尚未包含在 `v1.4.1` 中。具体范围与时间将根据实测结果调整，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 反馈建议：*
 
-1. **真实模型跨会话 Benchmark 套件（`evals/agent-bench/`）**：构建可复现 A/B 评测，基于仓外独立磁盘断言检验真实编程模型跨会话通过率、在宿主/API 提供用量数据时核算真实成本、运行结构化幻觉/漂移探针，并以会话调用轨迹为主、`audit_events` 交叉校验评估工作流遵循度。
-2. **`ac ui` 统计卡片与可选生命周期 Hook 评估**：拟将只读 `ac stats` 卡片接入 `ac ui`；仅在基线依从度数据证实满足 **`DEC-07` 质量零退化前提**且具明确净收益后，再谨慎评估支持 Hook 宿主的 opt-in `Stop` 或限定路径 `PreToolUse` 片段。
+1. **直连 API `usage` 与厂商 Prompt Cache 实测采样**：通过 `evals/agent-bench/cli.mjs run-api` 采集厂商真实 `cached_tokens` / `prompt_cache_hit_tokens` 与全量工具调用轨迹合规率。
+2. **可选生命周期 Hook 评估**：仅在基线依从度数据证实满足 **`DEC-07` 质量零退化前提**且具明确净收益后，再谨慎评估支持 Hook 宿主的 opt-in `Stop` 或限定路径 `PreToolUse` 片段。
+3. **本地优先跨机加密同步**：在不破坏单机本地优先默认体验的前提下，规划可选的端到端加密多机同步。

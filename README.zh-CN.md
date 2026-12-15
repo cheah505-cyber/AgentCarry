@@ -74,7 +74,7 @@ flowchart LR
 
 - **Node.js `>= 24.0.0`**（使用内置 `node:sqlite`，无需 C++ 编译工具链）
 - **Git**
-- **平台实测状态**：已在 GitHub Actions CI 覆盖 **Linux / macOS / Windows** 全三平台实测通过（Node 24：`typecheck`、101 项测试 0 失败——Windows 跳过 1 项 POSIX 专用 PTY 用例——以及 `6/6` `evals`）。
+- **平台实测状态**：已在 GitHub Actions CI 覆盖 **Linux / macOS / Windows** 全三平台实测通过（Node 24：`typecheck`、120 项测试 0 失败——Windows 跳过 1 项 POSIX 专用 PTY 用例——以及 `6/6` `evals`）。
 
 ---
 
@@ -112,6 +112,7 @@ ac prime
 git add .agentcarry && git commit -m "chore: init agentcarry"
 
 # 【由你本人在真实终端执行】批准受信任的校验命令（会展示命令并要求键入 APPROVE 回车）：
+# 若任务需要 AI 合法新增/扩展指定测试文件，可加 --allow-protected-path <path> 预先授权。
 ac task add "验证示例环境" --id T1 --acceptance "node --version" --human-approved-policy
 
 # 【由 AI 或你执行】认领并验收：
@@ -124,18 +125,32 @@ ac task done T1          # 被拦截：verification evidence is stale
 ac verify T1 && ac task done T1
 ```
 
-*（业务代码未提交即可直接 `ac verify`；若修改了 `.agentcarry/project.toml`、`package.json` 等受保护的测试或配置文件，请先提交再验收。）*
+*（业务代码未提交即可直接 `ac verify`。若任务需要 AI 合法扩展指定测试文件，请在 `ac task add` 或 `ac task set-policy` 时通过 `--allow-protected-path <path>` 预先批准精确路径，AI 即可无需交互终端自主验收；未授权修改受保护测试/配置文件无论未提交（`PROTECTED_PATH_DIRTY`）还是已提交（`PROTECTED_PATH_COMMITTED`，含 `git commit` / `git mv` / `git commit --amend` / `git replace`）都会被拦截，除非人类复核后显式执行 `--refresh-baseline`。）*
 
 ---
 
 ## 为什么使用 AgentCarry？
 
 - **换工具也能接着干。** 直接读取待办任务和最近 ≤500 tokens 交接，无需复制聊天记录；也可用 `ac hibernate` / `ac wake` 挂起和唤醒整个项目。
-- **拒绝过期的测试结果。** 结单前（`ac task done`）重新核对当前工作树，验后改代码或测试期间变动都会被拒绝，必须重验。
-- **控制上下文长度。** 保持静态前缀字节稳定，并按编辑路径在预算内按需注入已批准的路径作用域 L2 规则（`--changed` / `--path`）。
-- **关键决定由你批准。** 验收策略与 L1 / 路径 L2 规则的晋升均需你在真实终端交互确认（`APPROVE`）。
-- **工作过程可以追溯。** 零遥测、纯本机核对验收尝试、结单拒绝原因、提交 trailer（`ac provenance`）与本地统计（`ac stats`）。
+- **拒绝过期或被篡改的测试结果。** 验收与结单时（`ac verify` / `ac task done`）同时核对当前工作树与基线到 `HEAD` 的已提交差异；验后改代码、测试期间变动、以及未授权提交削弱受保护测试（`PROTECTED_PATH_COMMITTED`，含 `git replace` 伪造对象）都会被拦截——同时人类预授权 `--allow-protected-path` 让合规 AI 零 TTY 摩擦合法扩展指定单测。
+- **在质量零退化前提下控制上下文与 Token。** 保持静态前缀字节稳定、按编辑路径按需注入 L2 规则（`--changed` / `--path`）、严控交接棒 ≤500 tokens，并在 `ac stats` 与 `ac ui` 中直接可视化 `Prime Budget` 预算水位。
+- **关键决定由你批准。** 验收策略、允许修改的受保护测试路径、基线刷新（`--refresh-baseline`）以及 L1 / 路径 L2 规则的晋升均需你在真实终端交互确认（`APPROVE`）。
+- **工作过程可以追溯。** 零遥测、纯本机核对验收尝试、结单拒绝原因、提交 trailer（`ac provenance`）、本地统计（`ac stats`）与只读 `ac ui` 治理面板。
 - **完全本地运行。** 单个 npm 包 + Node 24（`node:sqlite`）——无需云服务、向量数据库或大模型 API Key。
+
+### 不牺牲质量的 Token 效率（Quality-First）
+
+AgentCarry 严守 **质量零退化前提（`DEC-07`）**：所有省 Token 机制绝不删减关键规则语义、绝不放宽验收门禁、绝不掩盖失败根因。
+
+| 机制 | 如何在不降质前提下节省 Token |
+| :--- | :--- |
+| **静态前缀字节稳定**（`ac prime` / `carry_prime`） | 项目身份、红线与已批准 L1 规则保持字节恒定（本地基准 `11/11` 次 `staticPrefixSha256` 完全一致），易变的任务与交接放入动态尾部，结构上友好适配厂商 Prompt Cache（注：非厂商实际缓存命中率承诺）。 |
+| **路径作用域 L2 规则按需注入**（`--changed` / `--path`） | 仅加载 `--path-glob` 命中当前改动文件的已批准 L2 规则（单次 prime ≤600 估算 tokens），无关模块规则绝不占用上下文。 |
+| **硬上限交接与 L1 防膨胀配额** | 活跃交接上限 ≤500 tokens，常驻 L1 上限 12 槽 / 800 tokens（触顶零和置换），根治 `CLAUDE.md` / `AGENTS.md` 越堆越胖的问题。 |
+| **稳态零提醒 + MCP 去重** | `ac hook delta` 在状态指纹未变时输出 `0` 提醒正文；MCP `carry_prime` 仅返回单份去重 `fullText`（未变时返回精简 `changed: false` 元数据）。 |
+| **有界脱敏失败摘录 + `Prime Budget` 可视化** | `ac verify` 保留脱敏后的首尾根因（≤60 行 / ≤4096 B，落库 ≤1024 B），避免万行日志刷爆上下文；`ac stats` 与 `ac ui` 同快照只读展示预算占用与裁剪告警。 |
+
+> **仓外多模型实测验证（`evals/agent-bench/`）**：在 DeepSeek、GLM、OpenAI 累计 **51 次真实模型实测**中（[P1b 24-run 冒烟报告](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-15-p1b-pilot-benchmark-report.md) + [P1c 27-run 压力分化报告](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-15-p1c-stress-benchmark-report.md)），`ac-cli` 实现 **21/21（100%）仓外磁盘验收通过率**（质量零退化）、3/3 真双会话无污染接力（`stale=false`），并直接驱动了 `v1.4.1` 受保护测试基线与预授权机制的落地。
 
 [查看完整能力、代码强执行 vs. 规则软引导边界与已知限制 →](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.zh-CN.md)
 
@@ -279,8 +294,8 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 | | `ac prime [--path\|--changed]` | 在预算内输出缓存友好的固定规则前缀 + 当前分支 / 任务 / 交接及命中的路径作用域 L2 规则 |
 | | `ac export-index` | 单向导出只读快照至 `.agentcarry/PROJECT_INDEX.md`（不反向写回 SQLite） |
 | | `ac handoff <save\|show>` | 保存或查看作用域隔离的 ≤500 tokens 交接记录 |
-| **验收与记忆** | `ac task <add\|list\|show\|update\|set-policy\|cancel\|claim\|suspend\|resume\|verify\|done>` | 作用域任务状态机、快照绑定强验收门禁与独立人类审批 `set-policy` |
-| | `ac verify <taskId>` | 执行受信任验收命令并绑定当前工作树快照与命令摘要（失败时输出脱敏首尾摘录；`--json` 默认省略原始流，加 `--show-output` 显式输出） |
+| **验收与记忆** | `ac task <add\|list\|show\|update\|set-policy\|cancel\|claim\|suspend\|resume\|verify\|done>` | 作用域任务状态机、基线锚点、人类审批 `--allow-protected-path` / `--refresh-baseline` 与快照绑定强验收门禁 |
+| | `ac verify <taskId>` | 执行受信任验收命令并绑定当前工作树快照、基线到 HEAD 受保护路径审计与命令摘要（失败时输出脱敏首尾摘录；`--json` 默认省略原始流，加 `--show-output` 显式输出） |
 | | `ac provenance <trailer\|log>` | 生成标准 Git 提交 trailer（`AgentCarry-Task` / `AgentCarry-Verify`）或只读核对提交历史 |
 | | `ac memory <add\|list\|show\|search\|promote\|quarantine>` | L1/L2 记忆治理（含 `--path-glob` 路径作用域 L2 规则、只读冷检索、证据锚点、名额满零和置换） |
 | | `ac distill` / `ac import` | 从已验收历史提炼或从 `CLAUDE.md`/`AGENTS.md`/`.claude/rules/*.md` 导入候选规则至待审提案队列 |
@@ -290,7 +305,7 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 | **工具与面板** | `ac mcp` | 严格作用域绑定的 stdio MCP 服务（7 工具） |
 | | `ac hook <claude-session-start\|delta>` | Claude Code `SessionStart` 注入 + 基于指纹的增量提醒（指纹未变时不输出提醒正文） |
 | | `ac adapter <subcommand>` | 查看能力矩阵与向终端打印各工具配置/规则片段 |
-| | `ac ui` | 本地 `127.0.0.1` 面板（默认端口 `47890`，冲突自动顺延，默认只读） |
+| | `ac ui` | 本地 `127.0.0.1` 面板，内置单快照只读 **Governance Stats & Prime Budget** 统计卡片（默认端口 `47890`，冲突自动顺延，默认只读） |
 | | `ac coldread <prompt\|score>` | 新会话盲测：5 个问题检验接班是否到位 |
 
 </details>
@@ -305,14 +320,15 @@ npm install
 npm run typecheck
 npm test
 npm run evals
+node evals/agent-bench/self-test.mjs
 npm run demo
 ```
 
-三平台 CI 与本地记录基线（Node 24）：
+三平台 CI 与本地记录基线（`v1.4.1`，Node 24）：
 - 在合成基准样例中，`ac prime` 估算消耗 **835 tokens**，较原样文本渲染基线（**1,033 tokens**）**减少 19.2%**（路径长度会影响估算值）。
 - **11/11** 次编译（含路径作用域 L2 规则注入前后）产生完全相同的静态前缀 SHA-256 哈希（指前缀字节稳定，不代表各厂商的实际缓存命中率）。
 - 传入匹配 `--last-fingerprint` 时 `ac hook delta` 不输出提醒正文（`0` 提示词 tokens；`--json` 与 MCP `carry_prime` 仍返回精简状态元数据）。
-- 全量 **101 项单元/集成测试 0 失败**（Ubuntu / macOS 为 `101/101` 含真实内核 PTY `APPROVE` 回归；Windows 为 `100 通过 / 1 跳过` POSIX 专用 PTY 用例）及三平台 **6/6** 防漂移与安全探针全部通过。
+- 全量 **120 项单元/集成测试 0 失败**（Ubuntu / macOS 为 `120/120` 含真实内核 PTY `APPROVE` 与 Schema v8 `T1–T17` 安全回归；Windows 为 `119 通过 / 1 跳过` POSIX 专用 PTY 用例）、三平台 **6/6** 防漂移与安全探针以及 **6/6** `evals/agent-bench` 自检全部通过。
 
 </details>
 
@@ -320,10 +336,11 @@ npm run demo
 
 ## 后续演进路线（正在评估）
 
-*以下方向正在评估，尚未包含在 `v1.4.0` 中。具体范围与时间将根据实测结果调整，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 反馈建议：*
+*以下方向正在评估，尚未包含在 `v1.4.1` 中。具体范围与时间将根据实测结果调整，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 反馈建议：*
 
-- **真实模型跨会话 Benchmark 套件**：构建可复现 A/B 评测，基于仓外独立磁盘断言检验真实编程模型跨会话通过率、在宿主/API 提供用量数据时核算真实成本、运行幻觉/漂移探针，并以会话轨迹为主、`audit_events` 交叉校验评估纪律服从率。
-- **面板与可选生命周期 Hook**：拟将只读 `ac stats` 卡片接入 `ac ui`，并仅在基线依从度数据证实满足 **`DEC-07` 质量零退化前提**且具明确净收益后，再评估支持 Hook 宿主的 opt-in `Stop` 或限定路径 `PreToolUse` 片段。
+- **直连 API `usage` / Prompt Cache 实测采样**：通过 `evals/agent-bench/cli.mjs run-api` 采集厂商真实 `cached_tokens` / `prompt_cache_hit_tokens` 与全量工具调用轨迹合规率。
+- **可选生命周期 Hook 评估**：仅在真实依从度数据证实满足 **`DEC-07` 质量零退化前提**且具明确净收益后，再谨慎评估支持 Hook 宿主的 opt-in `Stop` 或限定路径 `PreToolUse` 片段。
+- **本地优先跨机加密同步**：在不破坏单机本地优先默认体验的前提下，规划可选的端到端加密多机同步。
 
 ---
 
