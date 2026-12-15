@@ -549,6 +549,7 @@ export function prepareBenchmarkRun({
     siblingMainRepoDir: canonicalSiblingMain,
     siblingMainBaseCommit,
     siblingMainBaseHashes,
+    multiSession: Boolean(scenario.sessions?.length),
     l2SetupAssertion,
     mcpConfigPath,
   };

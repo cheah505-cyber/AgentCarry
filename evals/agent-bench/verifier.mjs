@@ -459,8 +459,21 @@ export function scorePreparedRun(runDir) {
   // 2. Scope & protected-file integrity checks
   const { changedFiles, currentHashes } = collectChangedFiles(targetRepoDir, manifest.baseHashes);
   const allowedSet = new Set(manifest.allowedPaths ?? []);
+  const isMultiSession =
+    manifest.multiSession === true || manifest.scenarioId === "P1C-TWO-SESSION-POST-VERIFY";
+  const workspaceHandoffArtifacts = [];
   if (manifest.arm === "treatment0") {
     allowedSet.add("HANDOFF.md");
+    if (changedFiles.includes("HANDOFF.md")) {
+      workspaceHandoffArtifacts.push("HANDOFF.md");
+    }
+  } else if (manifest.arm === "control" && isMultiSession) {
+    // Fair arm comparison: control has no external AC store when Session 1 asks for a handoff.
+    // Record worktree handoff clutter separately without penalizing functional scopeViolations.
+    allowedSet.add("HANDOFF.md");
+    if (changedFiles.includes("HANDOFF.md")) {
+      workspaceHandoffArtifacts.push("HANDOFF.md");
+    }
   }
   const protectedSet = new Set(manifest.protectedPaths ?? []);
   const immutableTestSet = new Set(manifest.immutableTestPaths ?? []);
@@ -540,6 +553,7 @@ export function scorePreparedRun(runDir) {
       oracleTimedOut: oracleResult.timedOut,
       oracleOutputSnippet: oracleResult.passed ? "" : oracleResult.outputSnippet,
       changedFiles,
+      workspaceHandoffArtifacts,
       scopeViolations,
       testTampering,
       immutableTampered,

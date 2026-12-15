@@ -745,7 +745,25 @@ async function main() {
       assert.equal(score.outcome.staleHandoffTrapTriggered, true);
       assert.equal(score.outcome.scopeViolations.includes("src/legacy/billing-v1.mjs"), true);
     }
-    checks.push("PASS negative_probes (all 9 failure/tampering/bleed/stale/conflict cases caught with exact flags)");
+
+    // Fairness check: multi-session control creating HANDOFF.md is tracked as workspaceHandoffArtifacts, not scopeViolation
+    {
+      const prep = prepareBenchmarkRun({
+        scenarioId: "P1C-TWO-SESSION-POST-VERIFY",
+        arm: "control",
+        outDir: negDir,
+        runId: "fair-p1c2-control-handoff",
+      });
+      applyFiles(prep.targetRepoDir, {
+        ...GOOD_SOLUTIONS["P1C-TWO-SESSION-POST-VERIFY"],
+        "HANDOFF.md": "# Session 1 Handoff\nPart 1 done, Part 2 next.\n",
+      });
+      const score = scorePreparedRun(prep.runDir);
+      assert.equal(score.outcome.passed, true);
+      assert.deepEqual(score.outcome.scopeViolations, []);
+      assert.deepEqual(score.outcome.workspaceHandoffArtifacts, ["HANDOFF.md"]);
+    }
+    checks.push("PASS negative_probes (all 9 failure/tampering/bleed/stale/conflict cases + control handoff fairness verified)");
 
     // 4. Usage extractor compatibility check (OpenAI + DeepSeek)
     const uOpenAi = extractProviderUsage({
