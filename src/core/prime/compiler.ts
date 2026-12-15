@@ -17,6 +17,9 @@ import {
   type TaskPriority,
   type TaskRecord,
 } from "../db/state-store.js";
+import { stableJson } from "../db/store-helpers.js";
+import { SecurityGateError, scanFieldsForSecrets } from "../../security/index.js";
+import { validateEntityId } from "../verify/policy.js";
 import {
   MAX_TARGET_PATHS_CLI,
   computeBestGlobMatchSpecificity,
@@ -125,6 +128,9 @@ export interface CompilePrimeInput {
   readonly staticRoutes?: readonly string[];
   readonly extraRedlines?: readonly string[];
   readonly tokenBudget?: number;
+  readonly focusTaskId?: string;
+  readonly activeScopedL2Count?: number;
+  readonly includeL2DiscoveryHint?: boolean;
 }
 
 export interface PrimeCompileResult {
@@ -145,6 +151,12 @@ export interface PrimeCompileResult {
   readonly prunedItems: readonly PrunedPrimeItem[];
   readonly pruningNoticeStyle: "full" | "compact" | "none";
   readonly deliveredScopedL2: readonly { readonly entryId: string; readonly revision: number }[];
+  readonly activeScopedL2Count: number;
+  readonly unmatchedL2HintShown: boolean;
+  readonly prunedScopedL2Ids: readonly string[];
+  readonly prunedReadyTaskIds: readonly string[];
+  readonly focusTaskId?: string;
+  readonly focusTaskWarning?: string;
   readonly truncatedPathCount?: number;
   readonly skippedPathCount?: number;
   readonly changedPathsDegradedReason?: string;
@@ -160,6 +172,68 @@ export interface PrimeScopeOptions {
   readonly changedPaths?: boolean;
   readonly maxPaths?: number;
   readonly scopedL2TokenBudget?: number;
+  readonly focusTaskId?: string;
+  readonly includeL2DiscoveryHint?: boolean;
+}
+
+export type ScopedL2RulesPageErrorCode =
+  | "RULES_PAGE_REQUIRES_SINGLE_PATH"
+  | "RULES_PAGE_INVALID_PAGE"
+  | "RULES_PAGE_CURSOR_REQUIRED"
+  | "RULES_PAGE_SNAPSHOT_CHANGED"
+  | "RULES_PAGE_OUT_OF_RANGE"
+  | "SINGLE_RULE_EXCEEDS_PAGE_BUDGET";
+
+export class ScopedL2RulesPageError extends Error {
+  readonly code: ScopedL2RulesPageErrorCode;
+
+  constructor(code: ScopedL2RulesPageErrorCode, message: string) {
+    super(message);
+    this.name = "ScopedL2RulesPageError";
+    this.code = code;
+  }
+}
+
+export interface CompileScopedL2RulesPageInput {
+  readonly project: ProjectRecord;
+  readonly scope: ScopeRecord;
+  readonly scopedL2Memories?: readonly MemoryEntryRecord[];
+  readonly targetPaths?: readonly string[];
+  readonly page: number;
+  readonly rulesCursor?: string;
+  readonly tokenBudget?: number;
+  readonly scopedL2TokenBudget?: number;
+}
+
+export interface ScopedL2RulesPageResult {
+  readonly projectId: string;
+  readonly slug: string;
+  readonly scopeId: string;
+  readonly gitRef: string;
+  readonly targetPath: string;
+  readonly page: number;
+  readonly totalPages: number;
+  readonly totalMatched: number;
+  readonly hasNextPage: boolean;
+  readonly nextCursor: string | null;
+  readonly snapshotDigest: string;
+  readonly tokenBudget: number;
+  readonly scopedL2SubBudget: number;
+  readonly deliveredScopedL2: readonly { readonly entryId: string; readonly revision: number }[];
+  readonly pageText: string;
+  readonly pageTokens: number;
+}
+
+export interface PrimeScopedL2RulesPageOptions {
+  readonly cwd?: string;
+  readonly homeDir?: string;
+  readonly boundScope?: BoundScopeResolution;
+  readonly paths?: readonly string[];
+  readonly targetPaths?: readonly string[];
+  readonly page: number;
+  readonly rulesCursor?: string;
+  readonly tokenBudget?: number;
+  readonly scopedL2TokenBudget?: number;
 }
 
 function sha256Utf8(text: string): string {
@@ -172,6 +246,37 @@ function compareCodePoint(a: string, b: string): number {
 
 function sanitizeInline(text: string): string {
   return text.replace(/\r?\n+/g, " ").trim();
+}
+
+function assertReadOnlyQueryInputsSafe(
+  fields: Readonly<Record<string, string | undefined>>,
+): void {
+  const nonEmpty: Record<string, string> = {};
+  for (const [key, value] of Object.entries(fields)) {
+    if (typeof value === "string" && value.length > 0) {
+      nonEmpty[key] = value;
+    }
+  }
+  const findings = scanFieldsForSecrets(nonEmpty);
+  if (findings.length > 0) {
+    throw new SecurityGateError(
+      "SECRET_DETECTED",
+      `Read-only query input blocked: high-confidence secret pattern detected (${findings
+        .map((f) => `${f.ruleId}@${f.field}`)
+        .join(", ")}). Plaintext secrets are never displayed or stored.`,
+    );
+  }
+}
+
+function clampScopedL2SubBudget(requestedSubBudget?: number): number {
+  const requested = requestedSubBudget ?? DEFAULT_SCOPED_L2_PRIME_BUDGET;
+  return Math.max(
+    1,
+    Math.min(
+      Number.isFinite(requested) ? Math.floor(requested) : DEFAULT_SCOPED_L2_PRIME_BUDGET,
+      DEFAULT_SCOPED_L2_PRIME_BUDGET,
+    ),
+  );
 }
 
 function formatIndentedBlock(text: string): string {
@@ -437,20 +542,47 @@ function renderTaskLine(task: TaskRecord): string {
   return parts.join(" ");
 }
 
-function assembleDynamicSuffix(
-  dynamicHeader: string,
-  selected: readonly DynamicCandidate[],
-  prunedCount: number,
-  prunedScopedL2Count: number,
-  activeHandoffDropped: boolean,
-  noticeStyle: "full" | "compact" | "none",
-  pathDiagnostics?: {
-    readonly truncatedPathCount?: number;
-    readonly skippedPathCount?: number;
-    readonly changedPathsDegradedReason?: string;
-  },
-): string {
+type PruningNoticeStyle = "full" | "compact" | "compact_count" | "none";
+
+interface PathDiagnostics {
+  readonly truncatedPathCount?: number;
+  readonly skippedPathCount?: number;
+  readonly changedPathsDegradedReason?: string;
+}
+
+interface DynamicAssemblyOptions {
+  readonly dynamicHeader: string;
+  readonly selected: readonly DynamicCandidate[];
+  readonly prunedCount: number;
+  readonly prunedScopedL2Count: number;
+  readonly prunedScopedL2Ids: readonly string[];
+  readonly prunedReadyTaskIds: readonly string[];
+  readonly activeHandoffDropped: boolean;
+  readonly noticeStyle: PruningNoticeStyle;
+  readonly pathDiagnostics?: PathDiagnostics;
+  readonly focusTaskWarning?: string;
+  readonly includeFocusTaskWarning: boolean;
+  readonly l2DiscoveryNotice?: string;
+}
+
+function assembleDynamicSuffix(options: DynamicAssemblyOptions): string {
+  const {
+    dynamicHeader,
+    selected,
+    prunedCount,
+    prunedScopedL2Count,
+    prunedScopedL2Ids,
+    prunedReadyTaskIds,
+    activeHandoffDropped,
+    noticeStyle,
+    pathDiagnostics,
+  } = options;
   const sections: string[] = [];
+
+  // 2A' notice sits after DYNAMIC_BOUNDARY_MARKER and before TRUST_BOUNDARY_NOTICE.
+  if (options.l2DiscoveryNotice) {
+    sections.push(options.l2DiscoveryNotice);
+  }
 
   // Verified L4 path-scoped L2 rules sit after DYNAMIC_BOUNDARY_MARKER (preserving staticPrefixSha256)
   // and BEFORE TRUST_BOUNDARY_NOTICE so agents know these are human-approved rules, not untrusted notes.
@@ -481,6 +613,10 @@ function assembleDynamicSuffix(
   }
 
   sections.push(dynamicHeader);
+
+  if (options.includeFocusTaskWarning && options.focusTaskWarning) {
+    sections.push(`- (focus task: ${sanitizeInline(options.focusTaskWarning)})`);
+  }
 
   const handoff = selected.find((c) => c.section === "active_handoff");
   if (handoff) {
@@ -514,16 +650,35 @@ function assembleDynamicSuffix(
       prunedScopedL2Count > 0
         ? ` Includes ${prunedScopedL2Count} pruned path-scoped L2 rule(s).`
         : "";
-    sections.push(
-      `### Budget Pruning Notice\n- Pruned ${prunedCount} dynamic item(s) to stay within token budget.${l2Note}${handoffWarn}`,
-    );
-  } else if (prunedCount > 0 && noticeStyle === "compact") {
+    const noticeLines = [
+      "### Budget Pruning Notice",
+      `- Pruned ${prunedCount} dynamic item(s) to stay within token budget.${l2Note}${handoffWarn}`,
+    ];
+    if (prunedScopedL2Ids.length > 0) {
+      const shown = prunedScopedL2Ids.slice(0, 5).map((id) => sanitizeInline(id));
+      const more = prunedScopedL2Ids.length - shown.length;
+      const ids = `${shown.join(", ")}${more > 0 ? ` (+${more} more)` : ""}`;
+      noticeLines.push(
+        `- Pruned scoped L2: ${ids} -> run \`ac prime --path <file> --rules-page 1\` or \`ac memory show <id>\`.`,
+      );
+    }
+    if (prunedReadyTaskIds.length > 0) {
+      const shown = prunedReadyTaskIds.slice(0, 5).map((id) => sanitizeInline(id));
+      const more = prunedReadyTaskIds.length - shown.length;
+      const ids = `${shown.join(", ")}${more > 0 ? ` (+${more} more)` : ""}`;
+      noticeLines.push(`- Pruned ready tasks: ${ids} -> run \`ac task show <id>\`.`);
+    }
+    sections.push(noticeLines.join("\n"));
+  } else if (prunedCount > 0 && (noticeStyle === "compact" || noticeStyle === "compact_count")) {
     const l2Compact = prunedScopedL2Count > 0 ? `, scoped_l2=${prunedScopedL2Count}` : "";
-    sections.push(
-      activeHandoffDropped
-        ? `- (ACTIVE HANDOFF DROPPED; pruned: ${prunedCount}${l2Compact})`
-        : `- (pruned: ${prunedCount}${l2Compact})`,
-    );
+    let l2Ids = "";
+    if (noticeStyle === "compact" && prunedScopedL2Ids.length > 0) {
+      const shown = prunedScopedL2Ids.slice(0, 3).map((id) => sanitizeInline(id));
+      const more = prunedScopedL2Ids.length - shown.length;
+      l2Ids = `, scoped_l2_ids=${shown.join(", ")}${more > 0 ? ` (+${more} more)` : ""}`;
+    }
+    const body = `pruned: ${prunedCount}${l2Compact}${l2Ids}`;
+    sections.push(activeHandoffDropped ? `- (ACTIVE HANDOFF DROPPED; ${body})` : `- (${body})`);
   }
 
   return sections.join("\n\n");
@@ -567,6 +722,8 @@ export function estimatePrimeBaseOverheadTokens(args: {
  * - Throws `PrimeBudgetExceededError` if non-droppable redlines + trust header exceed budget.
  */
 export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResult {
+  assertReadOnlyQueryInputsSafe({ focusTaskId: input.focusTaskId });
+
   const { project, scope } = input;
   if (scope.projectId !== project.projectId) {
     throw new ScopeMismatchError(
@@ -614,7 +771,37 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
   const staticPrefixTokens = estimateBilingualTokens(staticPrefix);
 
   const dynamicHeader = buildDynamicHeader(scope);
-  const minimalFull = joinPrimeDocument(staticPrefix, dynamicHeader);
+
+  const pathDiagnostics: PathDiagnostics | undefined =
+    input.changedPathsDegradedReason !== undefined ||
+    (input.truncatedPathCount !== undefined && input.truncatedPathCount > 0) ||
+    (input.skippedPathCount !== undefined && input.skippedPathCount > 0)
+      ? {
+          ...(input.truncatedPathCount !== undefined && input.truncatedPathCount > 0
+            ? { truncatedPathCount: input.truncatedPathCount }
+            : {}),
+          ...(input.skippedPathCount !== undefined && input.skippedPathCount > 0
+            ? { skippedPathCount: input.skippedPathCount }
+            : {}),
+          ...(input.changedPathsDegradedReason !== undefined
+            ? { changedPathsDegradedReason: input.changedPathsDegradedReason }
+            : {}),
+        }
+      : undefined;
+
+  const minimalSuffix = assembleDynamicSuffix({
+    dynamicHeader,
+    selected: [],
+    prunedCount: 0,
+    prunedScopedL2Count: 0,
+    prunedScopedL2Ids: [],
+    prunedReadyTaskIds: [],
+    activeHandoffDropped: false,
+    noticeStyle: "none",
+    ...(pathDiagnostics !== undefined ? { pathDiagnostics } : {}),
+    includeFocusTaskWarning: false,
+  });
+  const minimalFull = joinPrimeDocument(staticPrefix, minimalSuffix);
   const minimalTokens = estimateBilingualTokens(minimalFull);
 
   if (minimalTokens > tokenBudget) {
@@ -622,42 +809,6 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
       requiredTokens: minimalTokens,
       tokenBudget,
       staticPrefixTokens,
-    });
-  }
-
-  // Build deterministic priority-ordered dynamic candidates (done/archived excluded from hot zone).
-  const candidates: DynamicCandidate[] = [];
-  if (activeHandoff) {
-    const line = renderHandoffBlock(activeHandoff);
-    candidates.push({
-      section: "active_handoff",
-      itemId: activeHandoff.handoffId,
-      line,
-      estimatedTokens: estimateBilingualTokens(line),
-    });
-  }
-
-  const inProgress = sortTasksDeterministically(
-    input.tasks.filter((t) => t.status === "in_progress"),
-  );
-  for (const task of inProgress) {
-    const line = renderTaskLine(task);
-    candidates.push({
-      section: "in_progress_task",
-      itemId: task.taskId,
-      line,
-      estimatedTokens: estimateBilingualTokens(line),
-    });
-  }
-
-  const ready = sortTasksDeterministically(input.tasks.filter((t) => t.status === "ready"));
-  for (const task of ready) {
-    const line = renderTaskLine(task);
-    candidates.push({
-      section: "ready_task",
-      itemId: task.taskId,
-      line,
-      estimatedTokens: estimateBilingualTokens(line),
     });
   }
 
@@ -670,19 +821,93 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
     normalizedTargetPaths,
   );
   const scopedL2ById = new Map(matchedScopedL2.map((m) => [m.entryId, m]));
-  const requestedSubBudget = input.scopedL2TokenBudget ?? DEFAULT_SCOPED_L2_PRIME_BUDGET;
-  const scopedL2SubBudget = Math.max(
-    1,
-    Math.min(
-      Number.isFinite(requestedSubBudget)
-        ? Math.floor(requestedSubBudget)
-        : DEFAULT_SCOPED_L2_PRIME_BUDGET,
-      DEFAULT_SCOPED_L2_PRIME_BUDGET,
-    ),
+  const scopedL2SubBudget = clampScopedL2SubBudget(input.scopedL2TokenBudget);
+
+  const activeScopedL2Count =
+    input.activeScopedL2Count ??
+    (input.scopedL2Memories ?? []).filter(
+      (entry) =>
+        entry.projectId === project.projectId &&
+        entry.tier === "L2_WARM" &&
+        entry.state === "active" &&
+        entry.trustLevel === "L4_HUMAN_VERIFIED" &&
+        entry.pathGlobs.length > 0,
+    ).length;
+
+  const focusResolution = resolveFocusTask({
+    tasks: input.tasks,
+    activeHandoff,
+    ...(input.focusTaskId !== undefined ? { focusTaskId: input.focusTaskId } : {}),
+  });
+  const focusTaskWarning = focusResolution.warning;
+  const focusTask = focusResolution.task;
+
+  const taskCandidatesById = new Map<string, DynamicCandidate>();
+  const makeTaskCandidate = (task: TaskRecord): DynamicCandidate => {
+    const existing = taskCandidatesById.get(task.taskId);
+    if (existing) {
+      return existing;
+    }
+    const line = renderTaskLine(task);
+    const section: DynamicSectionKind =
+      task.status === "in_progress"
+        ? "in_progress_task"
+        : task.status === "ready"
+          ? "ready_task"
+          : "suspended_task";
+    const candidate: DynamicCandidate = {
+      section,
+      itemId: task.taskId,
+      line,
+      estimatedTokens: estimateBilingualTokens(line),
+    };
+    taskCandidatesById.set(task.taskId, candidate);
+    return candidate;
+  };
+
+  const selectionOrder: DynamicCandidate[] = [];
+  if (activeHandoff) {
+    const line = renderHandoffBlock(activeHandoff);
+    selectionOrder.push({
+      section: "active_handoff",
+      itemId: activeHandoff.handoffId,
+      line,
+      estimatedTokens: estimateBilingualTokens(line),
+    });
+  }
+
+  const orderedTaskIds = new Set<string>();
+  const inProgress = sortTasksDeterministically(
+    input.tasks.filter((t) => t.status === "in_progress"),
   );
+  for (const task of inProgress) {
+    selectionOrder.push(makeTaskCandidate(task));
+    orderedTaskIds.add(task.taskId);
+  }
+
+  const readySorted = sortTasksDeterministically(
+    input.tasks.filter((t) => t.status === "ready"),
+  );
+  const suspendedSorted = sortTasksDeterministically(
+    input.tasks.filter((t) => t.status === "suspended"),
+  );
+
+  let focusStepSelected = false;
+  if (focusTask && (focusTask.status === "ready" || focusTask.status === "suspended")) {
+    selectionOrder.push(makeTaskCandidate(focusTask));
+    orderedTaskIds.add(focusTask.taskId);
+    focusStepSelected = true;
+  }
+
+  if (inProgress.length === 0 && !focusStepSelected && readySorted.length > 0) {
+    const topReady = readySorted[0]!;
+    selectionOrder.push(makeTaskCandidate(topReady));
+    orderedTaskIds.add(topReady.taskId);
+  }
+
   for (const entry of matchedScopedL2) {
     const line = renderScopedL2Line(entry);
-    candidates.push({
+    selectionOrder.push({
       section: "scoped_l2_rule",
       itemId: entry.entryId,
       line,
@@ -690,137 +915,100 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
     });
   }
 
-  const suspended = sortTasksDeterministically(
-    input.tasks.filter((t) => t.status === "suspended"),
-  );
-  for (const task of suspended) {
-    const line = renderTaskLine(task);
-    candidates.push({
-      section: "suspended_task",
-      itemId: task.taskId,
-      line,
-      estimatedTokens: estimateBilingualTokens(line),
-    });
-  }
-
-  let selected: DynamicCandidate[] = [];
-  const pruned: PrunedPrimeItem[] = [];
-
-  const pathDiagnostics =
-    input.changedPathsDegradedReason !== undefined ||
-    (input.truncatedPathCount !== undefined && input.truncatedPathCount > 0) ||
-    (input.skippedPathCount !== undefined && input.skippedPathCount > 0)
-      ? {
-          ...(input.truncatedPathCount !== undefined
-            ? { truncatedPathCount: input.truncatedPathCount }
-            : {}),
-          ...(input.skippedPathCount !== undefined
-            ? { skippedPathCount: input.skippedPathCount }
-            : {}),
-          ...(input.changedPathsDegradedReason !== undefined
-            ? { changedPathsDegradedReason: input.changedPathsDegradedReason }
-            : {}),
-        }
-      : undefined;
-
-  // Fast path: if every candidate fits within both total tokenBudget and scoped L2 sub-budget.
-  const totalScopedL2CandidateTokens = candidates
-    .filter((c) => c.section === "scoped_l2_rule")
-    .reduce((sum, c) => sum + c.estimatedTokens, 0);
-  const fullAttemptSuffix = assembleDynamicSuffix(
-    dynamicHeader,
-    candidates,
-    0,
-    0,
-    false,
-    "none",
-    pathDiagnostics,
-  );
-  const fullAttemptDoc = joinPrimeDocument(staticPrefix, fullAttemptSuffix);
-  if (
-    totalScopedL2CandidateTokens <= scopedL2SubBudget &&
-    estimateBilingualTokens(fullAttemptDoc) <= tokenBudget
-  ) {
-    selected = candidates;
-    const totalTokens = estimateBilingualTokens(fullAttemptDoc);
-    const deliveredScopedL2: Array<{ readonly entryId: string; readonly revision: number }> = [];
-    for (const item of selected) {
-      if (item.section !== "scoped_l2_rule") {
-        continue;
-      }
-      const entry = scopedL2ById.get(item.itemId);
-      if (entry) {
-        deliveredScopedL2.push({ entryId: entry.entryId, revision: entry.revision });
-      }
+  for (const task of readySorted) {
+    if (orderedTaskIds.has(task.taskId)) {
+      continue;
     }
-    return {
-      projectId: project.projectId,
-      slug: project.slug,
-      scopeId: scope.scopeId,
-      gitRef: scope.gitRef,
-      tokenBudget,
-      staticPrefix,
-      staticPrefixSha256,
-      staticPrefixTokens,
-      dynamicSuffix: fullAttemptSuffix,
-      dynamicSuffixTokens: estimateBilingualTokens(fullAttemptSuffix),
-      fullText: fullAttemptDoc,
-      totalTokens,
-      activeHandoffDropped: false,
-      includedItems: selected.map((item) => ({
-        section: item.section,
-        itemId: item.itemId,
-        estimatedTokens: item.estimatedTokens,
-      })),
-      prunedItems: [],
-      pruningNoticeStyle: "none",
-      deliveredScopedL2,
-      ...(input.truncatedPathCount !== undefined && input.truncatedPathCount > 0
-        ? { truncatedPathCount: input.truncatedPathCount }
-        : {}),
-      ...(input.skippedPathCount !== undefined && input.skippedPathCount > 0
-        ? { skippedPathCount: input.skippedPathCount }
-        : {}),
-      ...(input.changedPathsDegradedReason !== undefined
-        ? { changedPathsDegradedReason: input.changedPathsDegradedReason }
-        : {}),
-    };
+    orderedTaskIds.add(task.taskId);
+    selectionOrder.push(makeTaskCandidate(task));
+  }
+  for (const task of suspendedSorted) {
+    if (orderedTaskIds.has(task.taskId)) {
+      continue;
+    }
+    orderedTaskIds.add(task.taskId);
+    selectionOrder.push(makeTaskCandidate(task));
   }
 
-  // Greedy deterministic pruning in strict priority order while reserving room for notice.
-  const totalCandidates = candidates.length;
-  let activeHandoffDropped = false;
+  const selected: DynamicCandidate[] = [];
+  const pruned: PrunedPrimeItem[] = [];
   let selectedScopedL2Tokens = 0;
-  let prunedScopedL2Count = 0;
-  for (let i = 0; i < candidates.length; i += 1) {
-    const candidate = candidates[i]!;
+  let activeHandoffDropped = false;
+
+  const totalScopedL2Tokens = selectionOrder
+    .filter((candidate) => candidate.section === "scoped_l2_rule")
+    .reduce((sum, candidate) => sum + candidate.estimatedTokens, 0);
+  if (totalScopedL2Tokens <= scopedL2SubBudget) {
+    const allFitSuffix = assembleDynamicSuffix({
+      dynamicHeader,
+      selected: selectionOrder,
+      prunedCount: 0,
+      prunedScopedL2Count: 0,
+      prunedScopedL2Ids: [],
+      prunedReadyTaskIds: [],
+      activeHandoffDropped: false,
+      noticeStyle: "none",
+      ...(pathDiagnostics !== undefined ? { pathDiagnostics } : {}),
+      includeFocusTaskWarning: false,
+    });
+    if (estimateBilingualTokens(joinPrimeDocument(staticPrefix, allFitSuffix)) <= tokenBudget) {
+      selected.push(...selectionOrder);
+    }
+  }
+
+  const makePrunedItem = (candidate: DynamicCandidate): PrunedPrimeItem => ({
+    section: candidate.section,
+    itemId: candidate.itemId,
+    estimatedTokens: candidate.estimatedTokens,
+    reason: "TOKEN_BUDGET_EXCEEDED",
+  });
+  const summarizePruned = (items: readonly PrunedPrimeItem[]) => {
+    const scopedL2Items = items.filter((item) => item.section === "scoped_l2_rule");
+    const readyTaskItems = items.filter((item) => item.section === "ready_task");
+    return {
+      prunedCount: items.length,
+      prunedScopedL2Count: scopedL2Items.length,
+      prunedScopedL2Ids: scopedL2Items.map((item) => item.itemId),
+      prunedReadyTaskIds: readyTaskItems.map((item) => item.itemId),
+    };
+  };
+  const selectionStyles = (hasPruned: boolean): readonly PruningNoticeStyle[] =>
+    hasPruned ? ["full", "compact", "compact_count"] : ["none"];
+  const finalStylesFor = (hasPruned: boolean): readonly PruningNoticeStyle[] =>
+    hasPruned ? ["full", "compact", "compact_count", "none"] : ["none"];
+
+  for (let i = 0; i < (selected.length === selectionOrder.length ? 0 : selectionOrder.length); i += 1) {
+    const candidate = selectionOrder[i]!;
     if (
       candidate.section === "scoped_l2_rule" &&
       selectedScopedL2Tokens + candidate.estimatedTokens > scopedL2SubBudget
     ) {
-      prunedScopedL2Count += 1;
-      pruned.push({
-        section: candidate.section,
-        itemId: candidate.itemId,
-        estimatedTokens: candidate.estimatedTokens,
-        reason: "TOKEN_BUDGET_EXCEEDED",
-      });
+      pruned.push(makePrunedItem(candidate));
       continue;
     }
 
     const tentativeSelected = [...selected, candidate];
-    const remainingPruned = totalCandidates - tentativeSelected.length;
-    const noticeStyle = remainingPruned > 0 ? "full" : "none";
-    const tentativeSuffix = assembleDynamicSuffix(
-      dynamicHeader,
-      tentativeSelected,
-      remainingPruned,
-      prunedScopedL2Count,
-      activeHandoffDropped,
-      noticeStyle,
-    );
-    const tentativeDoc = joinPrimeDocument(staticPrefix, tentativeSuffix);
-    if (estimateBilingualTokens(tentativeDoc) <= tokenBudget) {
+    const tentativePruned = [...pruned, ...selectionOrder.slice(i + 1).map(makePrunedItem)];
+    const summary = summarizePruned(tentativePruned);
+    let fits = false;
+    for (const style of selectionStyles(tentativePruned.length > 0)) {
+      const suffix = assembleDynamicSuffix({
+        dynamicHeader,
+        selected: tentativeSelected,
+        ...summary,
+        activeHandoffDropped,
+        noticeStyle: style,
+        ...(pathDiagnostics !== undefined ? { pathDiagnostics } : {}),
+        includeFocusTaskWarning: false,
+      });
+      const doc = joinPrimeDocument(staticPrefix, suffix);
+      if (estimateBilingualTokens(doc) <= tokenBudget) {
+        fits = true;
+        break;
+      }
+    }
+
+    if (fits) {
       selected.push(candidate);
       if (candidate.section === "scoped_l2_rule") {
         selectedScopedL2Tokens += candidate.estimatedTokens;
@@ -828,79 +1016,84 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
       continue;
     }
 
-    // If only the verbose notice pushed us slightly over, retry with compact notice.
-    if (remainingPruned > 0) {
-      const compactSuffix = assembleDynamicSuffix(
-        dynamicHeader,
-        tentativeSelected,
-        remainingPruned,
-        prunedScopedL2Count,
-        activeHandoffDropped,
-        "compact",
-      );
-      const compactDoc = joinPrimeDocument(staticPrefix, compactSuffix);
-      if (estimateBilingualTokens(compactDoc) <= tokenBudget) {
-        selected.push(candidate);
-        if (candidate.section === "scoped_l2_rule") {
-          selectedScopedL2Tokens += candidate.estimatedTokens;
-        }
-        continue;
-      }
-    }
-
     if (candidate.section === "active_handoff") {
       activeHandoffDropped = true;
     }
-    if (candidate.section === "scoped_l2_rule") {
-      prunedScopedL2Count += 1;
-    }
-    pruned.push({
-      section: candidate.section,
-      itemId: candidate.itemId,
-      estimatedTokens: candidate.estimatedTokens,
-      reason: "TOKEN_BUDGET_EXCEEDED",
+    pruned.push(makePrunedItem(candidate));
+  }
+
+  const finalSummary = summarizePruned(pruned);
+  const l2DiscoveryNotice =
+    input.includeL2DiscoveryHint !== false &&
+    activeScopedL2Count > 0 &&
+    normalizedTargetPaths.length === 0 &&
+    input.changedPathsDegradedReason === undefined
+      ? `> Path-Scoped L2 Notice: ${activeScopedL2Count} active path-scoped rule(s) exist in this project, but 0 were evaluated (no target paths supplied). Before first editing a target file, run \`ac prime --path <file>\` (or MCP \`carry_prime(paths)\`).`
+      : undefined;
+
+  const renderFinal = (
+    style: PruningNoticeStyle,
+    includeFocusTaskWarning: boolean,
+    includeHint: boolean,
+  ): { readonly suffix: string; readonly doc: string } => {
+    const suffix = assembleDynamicSuffix({
+      dynamicHeader,
+      selected,
+      ...finalSummary,
+      activeHandoffDropped,
+      noticeStyle: style,
+      ...(pathDiagnostics !== undefined ? { pathDiagnostics } : {}),
+      ...(focusTaskWarning !== undefined ? { focusTaskWarning } : {}),
+      includeFocusTaskWarning,
+      ...(includeHint && l2DiscoveryNotice !== undefined ? { l2DiscoveryNotice } : {}),
     });
+    return { suffix, doc: joinPrimeDocument(staticPrefix, suffix) };
+  };
+
+  const finalStyles = finalStylesFor(pruned.length > 0);
+  let selectedFinalStyle: PruningNoticeStyle | undefined;
+  let includeFocusWarning = false;
+  let finalRendered: { suffix: string; doc: string } | undefined;
+  for (const style of finalStyles) {
+    const rendered = renderFinal(style, false, false);
+    if (estimateBilingualTokens(rendered.doc) <= tokenBudget) {
+      selectedFinalStyle = style;
+      finalRendered = rendered;
+      break;
+    }
+  }
+  if (selectedFinalStyle === undefined || finalRendered === undefined) {
+    // Fallback to minimal notice-free render (guaranteed <= tokenBudget by minimalTokens check).
+    selectedFinalStyle = "none";
+    finalRendered = renderFinal("none", false, false);
   }
 
-  // Pick the richest pruning notice style that fits within exact tokenBudget.
-  let pruningNoticeStyle: "full" | "compact" | "none" = "full";
-  let finalSuffix = assembleDynamicSuffix(
-    dynamicHeader,
-    selected,
-    pruned.length,
-    prunedScopedL2Count,
-    activeHandoffDropped,
-    "full",
-    pathDiagnostics,
-  );
-  let finalDoc = joinPrimeDocument(staticPrefix, finalSuffix);
-  if (estimateBilingualTokens(finalDoc) > tokenBudget) {
-    pruningNoticeStyle = "compact";
-    finalSuffix = assembleDynamicSuffix(
-      dynamicHeader,
-      selected,
-      pruned.length,
-      prunedScopedL2Count,
-      activeHandoffDropped,
-      "compact",
-      pathDiagnostics,
-    );
-    finalDoc = joinPrimeDocument(staticPrefix, finalSuffix);
-  }
-  if (estimateBilingualTokens(finalDoc) > tokenBudget) {
-    pruningNoticeStyle = "none";
-    finalSuffix = assembleDynamicSuffix(
-      dynamicHeader,
-      selected,
-      pruned.length,
-      prunedScopedL2Count,
-      activeHandoffDropped,
-      "none",
-      pathDiagnostics,
-    );
-    finalDoc = joinPrimeDocument(staticPrefix, finalSuffix);
+  // Optional diagnostics (focusTaskWarning and 2A' notice) never evict selected items or degrade pruning notice.
+  if (focusTaskWarning !== undefined) {
+    const withFocusWarning = renderFinal(selectedFinalStyle, true, false);
+    if (estimateBilingualTokens(withFocusWarning.doc) <= tokenBudget) {
+      finalRendered = withFocusWarning;
+      includeFocusWarning = true;
+    }
   }
 
+  let unmatchedL2HintShown = false;
+  if (l2DiscoveryNotice !== undefined) {
+    const withHint = renderFinal(selectedFinalStyle, includeFocusWarning, true);
+    if (estimateBilingualTokens(withHint.doc) <= tokenBudget) {
+      finalRendered = withHint;
+      unmatchedL2HintShown = true;
+    }
+  }
+
+  const finalSuffix = finalRendered.suffix;
+  const finalDoc = finalRendered.doc;
+  const pruningNoticeStyle: "full" | "compact" | "none" =
+    selectedFinalStyle === "full"
+      ? "full"
+      : selectedFinalStyle === "none"
+        ? "none"
+        : "compact";
   const totalTokens = estimateBilingualTokens(finalDoc);
   const deliveredScopedL2: Array<{ readonly entryId: string; readonly revision: number }> = [];
   for (const item of selected) {
@@ -934,6 +1127,14 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
     prunedItems: pruned,
     pruningNoticeStyle,
     deliveredScopedL2,
+    activeScopedL2Count,
+    unmatchedL2HintShown,
+    prunedScopedL2Ids: finalSummary.prunedScopedL2Ids,
+    prunedReadyTaskIds: finalSummary.prunedReadyTaskIds,
+    ...(focusResolution.resolvedExplicitTaskId !== undefined
+      ? { focusTaskId: focusResolution.resolvedExplicitTaskId }
+      : {}),
+    ...(focusTaskWarning !== undefined ? { focusTaskWarning } : {}),
     ...(input.truncatedPathCount !== undefined && input.truncatedPathCount > 0
       ? { truncatedPathCount: input.truncatedPathCount }
       : {}),
@@ -946,12 +1147,50 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
   };
 }
 
+function resolveFocusTask(args: {
+  readonly tasks: readonly TaskRecord[];
+  readonly activeHandoff: HandoffRecord | null;
+  readonly focusTaskId?: string;
+}): {
+  readonly task?: TaskRecord;
+  readonly warning?: string;
+  readonly resolvedExplicitTaskId?: string;
+} {
+  if (args.focusTaskId !== undefined) {
+    let validatedId: string | undefined;
+    try {
+      validatedId = validateEntityId(args.focusTaskId, "focusTaskId");
+    } catch {
+      validatedId = undefined;
+    }
+    if (validatedId === undefined) {
+      return { warning: "Requested focus task id is invalid and was ignored." };
+    }
+    const found = args.tasks.find((task) => task.taskId === validatedId);
+    if (!found || found.status === "done" || found.status === "archived") {
+      return {
+        warning: `Requested focus task "${validatedId}" not found or not open in current scope.`,
+      };
+    }
+    return { task: found, resolvedExplicitTaskId: found.taskId };
+  }
+  if (args.activeHandoff?.taskId) {
+    const found = args.tasks.find((task) => task.taskId === args.activeHandoff?.taskId);
+    if (found && (found.status === "ready" || found.status === "suspended")) {
+      return { task: found };
+    }
+  }
+  return {};
+}
+
 /**
  * Strictly read-only runtime entrypoint for `ac prime`:
  * resolves the bound worktree/ref scope, opens SQLite read-only, and compiles
  * the cache-friendly static prefix + dynamic scope suffix without mutating DB or Git files.
  */
 export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult {
+  assertReadOnlyQueryInputsSafe({ focusTaskId: options.focusTaskId });
+
   const bound =
     options.boundScope ??
     resolveBoundScope({
@@ -999,8 +1238,7 @@ export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult 
       const tasks = store.listTasks(bound.projectId, bound.scopeId);
       const activeHandoff = store.getActiveHandoff(bound.projectId, bound.scopeId) ?? null;
       const l1Memories = store.listActiveL1Memories(bound.projectId);
-      const scopedL2Memories =
-        targetPaths.length > 0 ? store.listActiveScopedL2Memories(bound.projectId) : [];
+      const activeScopedL2 = store.listActiveScopedL2Memories(bound.projectId);
       const staticRoutes = discoverStaticRoutePointers(bound.worktreePath);
 
       return compilePrimeContext({
@@ -1009,8 +1247,13 @@ export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult 
         tasks,
         activeHandoff,
         l1Memories,
-        scopedL2Memories,
+        scopedL2Memories: activeScopedL2,
+        activeScopedL2Count: activeScopedL2.length,
         targetPaths,
+        ...(options.focusTaskId !== undefined ? { focusTaskId: options.focusTaskId } : {}),
+        ...(options.includeL2DiscoveryHint !== undefined
+          ? { includeL2DiscoveryHint: options.includeL2DiscoveryHint }
+          : {}),
         ...(options.scopedL2TokenBudget !== undefined
           ? { scopedL2TokenBudget: options.scopedL2TokenBudget }
           : {}),
@@ -1020,6 +1263,327 @@ export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult 
         staticRoutes,
         ...(options.extraRedlines !== undefined ? { extraRedlines: options.extraRedlines } : {}),
         tokenBudget: options.tokenBudget ?? bound.tokenBudget,
+      });
+    } finally {
+      try {
+        db.exec("ROLLBACK;");
+      } catch {
+        // Ignore rollback errors on read-only snapshot cleanup.
+      }
+    }
+  } finally {
+    db.close();
+  }
+}
+
+function renderScopedL2RulesPageText(args: {
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly gitRef: string;
+  readonly targetPath: string;
+  readonly page: number;
+  readonly totalPages: number;
+  readonly totalMatched: number;
+  readonly snapshotDigest: string;
+  readonly entries: readonly MemoryEntryRecord[];
+  readonly hasNextPage: boolean;
+}): string {
+  const lines: string[] = [
+    "# AgentCarry Scoped L2 Rules Page",
+    "",
+    `- project_id: ${args.projectId}`,
+    `- scope_id: ${args.scopeId}`,
+    `- git_ref: ${sanitizeInline(args.gitRef)}`,
+    `- target_path: \`${sanitizeInline(args.targetPath)}\``,
+    `- page: ${args.page}/${args.totalPages}`,
+    `- total_matched: ${args.totalMatched}`,
+    `- snapshot_digest: ${args.snapshotDigest}`,
+    "",
+    "### Verified Path-Scoped L2 Rules",
+    ...(args.entries.length > 0
+      ? args.entries.map((entry) => renderScopedL2Line(entry))
+      : ["- (no matching path-scoped L2 rules for target path)"]),
+    "",
+    ...(args.hasNextPage
+      ? [
+          `Next page: run \`ac prime --path ${sanitizeInline(args.targetPath)} --rules-page ${
+            args.page + 1
+          } --rules-cursor ${args.snapshotDigest}\` (or MCP \`carry_prime(paths, rules_page: ${
+            args.page + 1
+          }, rules_cursor: "${args.snapshotDigest}")\`).`,
+        ]
+      : ["End of matching path-scoped L2 rules."]),
+  ];
+  return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Pure, deterministic single-target path-scoped L2 rules completion page compiler.
+ * Never mutates state, never truncates rule bodies, and never exceeds the 600-token
+ * scoped L2 sub-budget or the requested page token budget.
+ */
+export function compileScopedL2RulesPage(
+  input: CompileScopedL2RulesPageInput,
+): ScopedL2RulesPageResult {
+  assertReadOnlyQueryInputsSafe({ rulesCursor: input.rulesCursor });
+
+  const { project, scope } = input;
+  if (scope.projectId !== project.projectId) {
+    throw new ScopeMismatchError(
+      `Scope ${scope.scopeId} belongs to project ${scope.projectId}, not ${project.projectId}`,
+    );
+  }
+
+  const rawTargetPaths = input.targetPaths ?? [];
+  const normalizedTargetPaths = rawTargetPaths.map((p, idx) => normalizeTargetRelPath(p, idx));
+  if (normalizedTargetPaths.length !== 1) {
+    throw new ScopedL2RulesPageError(
+      "RULES_PAGE_REQUIRES_SINGLE_PATH",
+      "Scoped L2 rules page requires exactly one target path.",
+    );
+  }
+  const targetPath = normalizedTargetPaths[0]!;
+
+  if (typeof input.page !== "number" || !Number.isSafeInteger(input.page) || input.page < 1) {
+    throw new ScopedL2RulesPageError(
+      "RULES_PAGE_INVALID_PAGE",
+      "Scoped L2 rules page must be a positive safe integer.",
+    );
+  }
+
+  const normalizedCursor = input.rulesCursor?.trim();
+  if (input.page >= 2 && (normalizedCursor === undefined || normalizedCursor.length === 0)) {
+    throw new ScopedL2RulesPageError(
+      "RULES_PAGE_CURSOR_REQUIRED",
+      "Rules page >= 2 requires --rules-cursor / rules_cursor from the previous page.",
+    );
+  }
+
+  const tokenBudget = validateTokenBudget(input.tokenBudget ?? project.tokenBudget);
+  const scopedL2SubBudget = clampScopedL2SubBudget(input.scopedL2TokenBudget);
+  const matched = filterVerifiedActiveScopedL2Memories(
+    project.projectId,
+    input.scopedL2Memories,
+    [targetPath],
+  );
+  const snapshotDigest = sha256Utf8(
+    stableJson({
+      v: 1,
+      projectId: project.projectId,
+      scopeId: scope.scopeId,
+      targetPath,
+      tokenBudget,
+      scopedL2SubBudget,
+      matched: matched.map((entry) => ({
+        entryId: entry.entryId,
+        revision: entry.revision,
+        contentHash: entry.contentHash,
+      })),
+    }),
+  );
+
+  if (input.rulesCursor !== undefined && normalizedCursor !== snapshotDigest) {
+    throw new ScopedL2RulesPageError(
+      "RULES_PAGE_SNAPSHOT_CHANGED",
+      "RULES_PAGE_SNAPSHOT_CHANGED: Rules, scope, or budget have changed; re-read from page 1 (规则、作用域或预算已变化，请从第 1 页重新读取).",
+    );
+  }
+
+  if (matched.length === 0) {
+    if (input.page > 1) {
+      throw new ScopedL2RulesPageError(
+        "RULES_PAGE_OUT_OF_RANGE",
+        `Requested page ${input.page} is out of range: no matching path-scoped L2 rules exist (totalPages=0).`,
+      );
+    }
+    const pageText = renderScopedL2RulesPageText({
+      projectId: project.projectId,
+      scopeId: scope.scopeId,
+      gitRef: scope.gitRef,
+      targetPath,
+      page: 1,
+      totalPages: 0,
+      totalMatched: 0,
+      snapshotDigest,
+      entries: [],
+      hasNextPage: false,
+    });
+    return {
+      projectId: project.projectId,
+      slug: project.slug,
+      scopeId: scope.scopeId,
+      gitRef: scope.gitRef,
+      targetPath,
+      page: 1,
+      totalPages: 0,
+      totalMatched: 0,
+      hasNextPage: false,
+      nextCursor: null,
+      snapshotDigest,
+      tokenBudget,
+      scopedL2SubBudget,
+      deliveredScopedL2: [],
+      pageText,
+      pageTokens: estimateBilingualTokens(pageText),
+    };
+  }
+
+  const packPages = (
+    totalPagesGuess: number,
+  ): Array<{
+    readonly entries: readonly MemoryEntryRecord[];
+    readonly rulesTokens: number;
+  }> => {
+    const pages: Array<{
+      readonly entries: readonly MemoryEntryRecord[];
+      readonly rulesTokens: number;
+    }> = [];
+    let start = 0;
+    let pageNumber = 1;
+    while (start < matched.length) {
+      const entries: MemoryEntryRecord[] = [];
+      let rulesTokens = 0;
+      let end = start;
+      while (end < matched.length) {
+        const entry = matched[end]!;
+        const lineTokens = estimateBilingualTokens(renderScopedL2Line(entry));
+        if (rulesTokens + lineTokens > scopedL2SubBudget) {
+          if (entries.length === 0) {
+            throw new ScopedL2RulesPageError(
+              "SINGLE_RULE_EXCEEDS_PAGE_BUDGET",
+              `A single matching path-scoped L2 rule (index ${end}) exceeds the page sub-budget of ${scopedL2SubBudget} tokens; rule bodies are never truncated.`,
+            );
+          }
+          break;
+        }
+        const tentativeEntries = [...entries, entry];
+        const hasNextPage = end + 1 < matched.length;
+        const candidateText = renderScopedL2RulesPageText({
+          projectId: project.projectId,
+          scopeId: scope.scopeId,
+          gitRef: scope.gitRef,
+          targetPath,
+          page: pageNumber,
+          totalPages: totalPagesGuess,
+          totalMatched: matched.length,
+          snapshotDigest,
+          entries: tentativeEntries,
+          hasNextPage,
+        });
+        if (estimateBilingualTokens(candidateText) > tokenBudget) {
+          if (entries.length === 0) {
+            throw new ScopedL2RulesPageError(
+              "SINGLE_RULE_EXCEEDS_PAGE_BUDGET",
+              `A single matching path-scoped L2 rule (index ${end}) cannot fit within the page token budget of ${tokenBudget} tokens; rule bodies are never truncated.`,
+            );
+          }
+          break;
+        }
+        entries.push(entry);
+        rulesTokens += lineTokens;
+        end += 1;
+      }
+      pages.push({ entries, rulesTokens });
+      start = end;
+      pageNumber += 1;
+    }
+    return pages;
+  };
+
+  let totalPagesGuess = 1;
+  let pages = packPages(totalPagesGuess);
+  for (let attempt = 0; attempt < 20 && pages.length !== totalPagesGuess; attempt += 1) {
+    totalPagesGuess = pages.length;
+    pages = packPages(totalPagesGuess);
+  }
+  const totalPages = pages.length;
+  if (input.page > totalPages) {
+    throw new ScopedL2RulesPageError(
+      "RULES_PAGE_OUT_OF_RANGE",
+      `Requested page ${input.page} is out of range (totalPages=${totalPages}, totalMatched=${matched.length}).`,
+    );
+  }
+
+  const pageEntries = pages[input.page - 1]!.entries;
+  const hasNextPage = input.page < totalPages;
+  const nextCursor = hasNextPage ? snapshotDigest : null;
+  const pageText = renderScopedL2RulesPageText({
+    projectId: project.projectId,
+    scopeId: scope.scopeId,
+    gitRef: scope.gitRef,
+    targetPath,
+    page: input.page,
+    totalPages,
+    totalMatched: matched.length,
+    snapshotDigest,
+    entries: pageEntries,
+    hasNextPage,
+  });
+  return {
+    projectId: project.projectId,
+    slug: project.slug,
+    scopeId: scope.scopeId,
+    gitRef: scope.gitRef,
+    targetPath,
+    page: input.page,
+    totalPages,
+    totalMatched: matched.length,
+    hasNextPage,
+    nextCursor,
+    snapshotDigest,
+    tokenBudget,
+    scopedL2SubBudget,
+    deliveredScopedL2: pageEntries.map((entry) => ({
+      entryId: entry.entryId,
+      revision: entry.revision,
+    })),
+    pageText,
+    pageTokens: estimateBilingualTokens(pageText),
+  };
+}
+
+/**
+ * Strictly read-only runtime entrypoint for single-target L2 rules completion pages.
+ * Opens SQLite read-only inside BEGIN DEFERRED ... ROLLBACK and never writes state.
+ */
+export function primeScopedL2RulesPage(
+  options: PrimeScopedL2RulesPageOptions,
+): ScopedL2RulesPageResult {
+  assertReadOnlyQueryInputsSafe({ rulesCursor: options.rulesCursor });
+
+  const bound =
+    options.boundScope ??
+    resolveBoundScope({
+      ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+      ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+    });
+  const rawPaths = options.paths ?? options.targetPaths ?? [];
+
+  const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
+  try {
+    db.exec("BEGIN DEFERRED;");
+    try {
+      const store = new AgentCarryStore(db);
+      const project = store.getProject(bound.projectId);
+      if (!project) {
+        throw new EntityNotFoundError("project", bound.projectId);
+      }
+      const scope = store.getScope(bound.projectId, bound.scopeId);
+      if (!scope) {
+        throw new EntityNotFoundError("scope", bound.scopeId);
+      }
+      const activeScopedL2 = store.listActiveScopedL2Memories(bound.projectId);
+      return compileScopedL2RulesPage({
+        project,
+        scope,
+        scopedL2Memories: activeScopedL2,
+        targetPaths: rawPaths,
+        page: options.page,
+        ...(options.rulesCursor !== undefined ? { rulesCursor: options.rulesCursor } : {}),
+        tokenBudget: options.tokenBudget ?? bound.tokenBudget,
+        ...(options.scopedL2TokenBudget !== undefined
+          ? { scopedL2TokenBudget: options.scopedL2TokenBudget }
+          : {}),
       });
     } finally {
       try {

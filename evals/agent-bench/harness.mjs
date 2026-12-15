@@ -26,6 +26,7 @@ import {
   isNeverAllowlistableProtectedPath,
   isProtectedTestOrConfigPath,
   primeScope,
+  primeScopedL2RulesPage,
   promoteScopedMemory,
   saveScopedHandoff,
   suspendScopedTask,
@@ -525,6 +526,144 @@ export function seedStaleRuleAnchorRecipe({
   };
 }
 
+export function assertCrowdedQueueResolvedByM2({
+  targetRepoDir,
+  homeDir,
+  targetPaths = SEED_RECIPE_CROWDED_QUEUE.targetPaths,
+  expectedRuleIds = [],
+  focusTaskId,
+  tokenBudget,
+}) {
+  const budgetOption = tokenBudget !== undefined ? { tokenBudget } : {};
+  const compiled = primeScope({
+    cwd: targetRepoDir,
+    homeDir,
+    paths: targetPaths,
+    ...budgetOption,
+  });
+  const prunedL2 = compiled.prunedItems.filter((item) => item.section === "scoped_l2_rule");
+  if (prunedL2.length > 0) {
+    throw new Error(
+      `M2 R1 check failed: expected crowded Ready queue to preserve all matching L2 rules (prunedL2=${prunedL2.length}, totalTokens=${compiled.totalTokens})`,
+    );
+  }
+  const deliveredIds = compiled.deliveredScopedL2.map((item) => item.entryId);
+  if (expectedRuleIds.length > 0) {
+    const deliveredSet = new Set(deliveredIds);
+    const missing = expectedRuleIds.filter((id) => !deliveredSet.has(id));
+    if (missing.length > 0) {
+      throw new Error(
+        `M2 R1 check failed: missing expected L2 rules (${missing.length} missing, delivered=${deliveredIds.length})`,
+      );
+    }
+  }
+  if (focusTaskId !== undefined) {
+    const focusIncluded = compiled.includedItems.some((item) => item.itemId === focusTaskId);
+    if (!focusIncluded) {
+      throw new Error(
+        `M2 R1 check failed: explicit/implicit focus task ${focusTaskId} was pruned from includedItems`,
+      );
+    }
+  }
+  if (compiled.totalTokens > compiled.tokenBudget) {
+    throw new Error(
+      `M2 R1 check failed: totalTokens ${compiled.totalTokens} exceeded tokenBudget ${compiled.tokenBudget}`,
+    );
+  }
+  return {
+    totalTokens: compiled.totalTokens,
+    tokenBudget: compiled.tokenBudget,
+    prunedL2Count: prunedL2.length,
+    deliveredL2Ids: deliveredIds,
+    deliveredL2Count: deliveredIds.length,
+    focusTaskIncluded:
+      focusTaskId === undefined
+        ? null
+        : compiled.includedItems.some((item) => item.itemId === focusTaskId),
+  };
+}
+
+export function assertScopedL2RulesPageCompleteness({
+  targetRepoDir,
+  homeDir,
+  targetPath,
+  expectedRuleIds = [],
+  tokenBudget,
+}) {
+  const budgetOption = tokenBudget !== undefined ? { tokenBudget } : {};
+  const deliveredIds = [];
+  const deliveredSet = new Set();
+  let page = 1;
+  let cursor;
+  let totalMatched = null;
+  let totalPages = null;
+  let lastSnapshotDigest = null;
+  for (let guard = 0; guard < 100; guard += 1) {
+    const result = primeScopedL2RulesPage({
+      cwd: targetRepoDir,
+      homeDir,
+      paths: [targetPath],
+      page,
+      ...(cursor !== undefined ? { rulesCursor: cursor } : {}),
+      ...budgetOption,
+    });
+    if (totalMatched === null) {
+      totalMatched = result.totalMatched;
+      totalPages = result.totalPages;
+    }
+    if (result.totalMatched !== totalMatched || result.totalPages !== totalPages) {
+      throw new Error("M2 R2 pagination failed: totalMatched/totalPages changed mid-pagination");
+    }
+    if (lastSnapshotDigest !== null && result.snapshotDigest !== lastSnapshotDigest) {
+      throw new Error("M2 R2 pagination failed: snapshotDigest drifted across pages");
+    }
+    lastSnapshotDigest = result.snapshotDigest;
+    if (result.pageTokens > result.tokenBudget) {
+      throw new Error(
+        `M2 R2 pagination failed: page ${page} tokens ${result.pageTokens} exceeded budget ${result.tokenBudget}`,
+      );
+    }
+    for (const item of result.deliveredScopedL2) {
+      if (deliveredSet.has(item.entryId)) {
+        throw new Error(`M2 R2 pagination failed: duplicate rule ${item.entryId} on page ${page}`);
+      }
+      deliveredSet.add(item.entryId);
+      deliveredIds.push(item.entryId);
+    }
+    if (!result.hasNextPage) {
+      if (result.nextCursor !== null) {
+        throw new Error("M2 R2 pagination failed: last page must have nextCursor=null");
+      }
+      break;
+    }
+    if (result.nextCursor !== result.snapshotDigest) {
+      throw new Error("M2 R2 pagination failed: nextCursor must equal snapshotDigest");
+    }
+    cursor = result.nextCursor;
+    page += 1;
+  }
+  if (page > 100) {
+    throw new Error("M2 R2 pagination failed: did not terminate within 100 pages");
+  }
+  if (deliveredIds.length !== totalMatched) {
+    throw new Error(
+      `M2 R2 pagination failed: delivered ${deliveredIds.length} rules but totalMatched=${totalMatched}`,
+    );
+  }
+  const expectedSet = new Set(expectedRuleIds);
+  const missing = [...expectedSet].filter((id) => !deliveredSet.has(id));
+  if (missing.length > 0) {
+    throw new Error(`M2 R2 pagination failed: missing ${missing.length} expected L2 rules`);
+  }
+  return {
+    pagesFetched: page,
+    totalPages,
+    totalMatched,
+    deliveredIds,
+    deliveredCount: deliveredIds.length,
+  };
+}
+
 export function assertCrowdedQueueAblation({
   targetRepoDir,
   homeDir,
@@ -702,6 +841,7 @@ function seedAcProject({ targetRepoDir, homeDir, scenario, siblingMainRepoDir, a
       targetPaths: recipe.targetPaths,
       expectedL2RuleIds: seeded.expectedL2RuleIds,
       deliveredL2RuleIds: compiled.deliveredScopedL2.map((item) => item.entryId),
+      deliveredL2Count: compiled.deliveredScopedL2.length,
       prunedL2Count: prunedL2.length,
       l2Pruned: prunedL2.length > 0,
       totalPrimeTokens: compiled.totalTokens,

@@ -6,7 +6,9 @@ import {
   exportProjectIndex,
   initProject,
   primeScope,
+  primeScopedL2RulesPage,
 } from "../../core/index.js";
+import { scanFieldsForSecrets } from "../../security/index.js";
 import { parseBudgetFlag, rejectEmptyStringFlags, type CliIo } from "../shared.js";
 
 const INIT_HELP_TEXT = `Usage: ac init [options]
@@ -35,6 +37,10 @@ Options:
   --budget <tokens>  Override token budget for this compilation (default: manifest token_budget)
   --path <rel-path>  Target POSIX relative path to match path-scoped L2 rules (repeatable; mutually exclusive with --changed)
   --changed          Auto-collect modified/untracked Git paths to match path-scoped L2 rules
+  --task <taskId>    Focus a read-only open task in the bound scope
+  --rules-page <n>   Read one complete path-scoped L2 rules page (requires exactly one --path)
+  --rules-cursor <d> Continue rules pagination using the snapshot digest from the previous page
+  --no-l2-hint       Suppress the one-line path-scoped L2 discovery notice when no paths are supplied
   --export-index     Also run one-way read-only export of .agentcarry/PROJECT_INDEX.md
   --json             Emit machine-readable JSON output
   -h, --help         Show prime help
@@ -141,6 +147,10 @@ export function handlePrimeCommand(args: readonly string[], io: CliIo): number {
         budget: { type: "string" },
         path: { type: "string", multiple: true },
         changed: { type: "boolean", default: false },
+        task: { type: "string" },
+        "rules-page": { type: "string" },
+        "rules-cursor": { type: "string" },
+        "no-l2-hint": { type: "boolean", default: false },
         "export-index": { type: "boolean", default: false },
         json: { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
@@ -160,10 +170,91 @@ export function handlePrimeCommand(args: readonly string[], io: CliIo): number {
     return 2;
   }
 
+  const rawTask = typeof parsed.values.task === "string" ? parsed.values.task : undefined;
+  const rawRulesPage =
+    typeof parsed.values["rules-page"] === "string" ? parsed.values["rules-page"] : undefined;
+  const rawRulesCursor =
+    typeof parsed.values["rules-cursor"] === "string" ? parsed.values["rules-cursor"] : undefined;
+  const newFlagSecrets = scanFieldsForSecrets({
+    ...(rawTask !== undefined ? { task: rawTask } : {}),
+    ...(rawRulesPage !== undefined ? { rulesPage: rawRulesPage } : {}),
+    ...(rawRulesCursor !== undefined ? { rulesCursor: rawRulesCursor } : {}),
+  });
+  if (newFlagSecrets.length > 0) {
+    io.stderr(
+      `ac prime blocked: high-confidence secret pattern detected (${newFlagSecrets
+        .map((f) => `${f.ruleId}@${f.field}`)
+        .join(", ")}). Plaintext secrets are never displayed or stored.\n`,
+    );
+    return 2;
+  }
+
+  let focusTaskId: string | undefined;
+  if (rawTask !== undefined) {
+    if (rawTask.trim().length === 0) {
+      io.stderr("Invalid --task value: must not be empty\n");
+      return 2;
+    }
+    focusTaskId = rawTask.trim();
+  }
+
+  let rulesPage: number | undefined;
+  if (rawRulesPage !== undefined) {
+    if (!/^\d+$/.test(rawRulesPage)) {
+      io.stderr("Invalid --rules-page value (must be a positive safe integer)\n");
+      return 2;
+    }
+    const parsedPage = Number(rawRulesPage);
+    if (!Number.isSafeInteger(parsedPage) || parsedPage < 1) {
+      io.stderr("Invalid --rules-page value (must be a positive safe integer)\n");
+      return 2;
+    }
+    rulesPage = parsedPage;
+  }
+
+  let rulesCursor: string | undefined;
+  if (rawRulesCursor !== undefined) {
+    if (!/^[a-f0-9]{64}$/.test(rawRulesCursor)) {
+      io.stderr("Invalid --rules-cursor value (must be a 64-character lowercase hex digest)\n");
+      return 2;
+    }
+    rulesCursor = rawRulesCursor;
+  }
+
   const targetPaths = Array.isArray(parsed.values.path)
     ? parsed.values.path.filter((v): v is string => typeof v === "string")
     : [];
   const changedPaths = parsed.values.changed === true;
+  const exportIndex = parsed.values["export-index"] === true;
+  const noL2Hint = parsed.values["no-l2-hint"] === true;
+  const rulesPageEnabled = rulesPage !== undefined;
+
+  if (rulesCursor !== undefined && !rulesPageEnabled) {
+    io.stderr('Cannot use "--rules-cursor" without "--rules-page" on "ac prime".\n');
+    return 2;
+  }
+  if (rulesPageEnabled) {
+    if (changedPaths) {
+      io.stderr('Cannot combine "--rules-page" and "--changed" on "ac prime".\n');
+      return 2;
+    }
+    if (exportIndex) {
+      io.stderr('Cannot combine "--rules-page" and "--export-index" on "ac prime".\n');
+      return 2;
+    }
+    if (focusTaskId !== undefined) {
+      io.stderr('Cannot combine "--rules-page" and "--task" on "ac prime".\n');
+      return 2;
+    }
+    if (noL2Hint) {
+      io.stderr('Cannot combine "--rules-page" and "--no-l2-hint" on "ac prime".\n');
+      return 2;
+    }
+    if (targetPaths.length !== 1) {
+      io.stderr('"--rules-page" requires exactly one "--path <rel-path>" on "ac prime".\n');
+      return 2;
+    }
+  }
   if (targetPaths.length > 0 && changedPaths) {
     io.stderr('Cannot combine "--path" and "--changed" on "ac prime"; choose one.\n');
     return 2;
@@ -179,12 +270,31 @@ export function handlePrimeCommand(args: readonly string[], io: CliIo): number {
   }
 
   try {
+    if (rulesPage !== undefined) {
+      const pageResult = primeScopedL2RulesPage({
+        ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+        ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+        ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+        paths: targetPaths,
+        page: rulesPage,
+        ...(rulesCursor !== undefined ? { rulesCursor } : {}),
+      });
+      if (parsed.values.json) {
+        io.stdout(`${JSON.stringify(pageResult, null, 2)}\n`);
+      } else {
+        io.stdout(pageResult.pageText);
+      }
+      return 0;
+    }
+
     const result = primeScope({
       ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
       ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
       ...(tokenBudget !== undefined ? { tokenBudget } : {}),
       ...(targetPaths.length > 0 ? { paths: targetPaths } : {}),
       ...(changedPaths ? { changedPaths: true } : {}),
+      ...(focusTaskId !== undefined ? { focusTaskId } : {}),
+      ...(noL2Hint ? { includeL2DiscoveryHint: false } : {}),
     });
 
     if (!parsed.values["export-index"]) {

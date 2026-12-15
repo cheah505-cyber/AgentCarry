@@ -17,6 +17,7 @@ import {
   type TaskRecord,
 } from "../core/index.js";
 import { MAX_TARGET_PATHS_MCP, normalizeTargetRelPath } from "../core/memory/path-glob.js";
+import { SecurityGateError, scanFieldsForSecrets } from "../security/index.js";
 
 /**
  * Event-driven incremental delta reminder (DEC-06 / AC-008).
@@ -59,6 +60,10 @@ function buildStateDigest(args: {
   readonly pathsProvided?: boolean;
   readonly deliveredScopedL2?: readonly { readonly entryId: string; readonly revision: number }[];
   readonly prunedScopedL2Count?: number;
+  readonly prunedScopedL2?: readonly { readonly id: string; readonly rev: number }[];
+  readonly activeScopedL2Count?: number;
+  readonly unmatchedL2HintShown?: boolean;
+  readonly focusTaskId?: string;
   readonly pruningNoticeStyle?: "full" | "compact" | "none";
   readonly effectiveTokenBudget?: number;
 }): string {
@@ -92,6 +97,21 @@ function buildStateDigest(args: {
     ...(args.prunedScopedL2Count !== undefined
       ? { prunedScopedL2Count: args.prunedScopedL2Count }
       : {}),
+    ...(args.prunedScopedL2 !== undefined
+      ? {
+          prunedScopedL2: args.prunedScopedL2.map((item) => ({
+            id: item.id,
+            rev: item.rev,
+          })),
+        }
+      : {}),
+    ...(args.activeScopedL2Count !== undefined
+      ? { activeScopedL2Count: args.activeScopedL2Count }
+      : {}),
+    ...(args.unmatchedL2HintShown !== undefined
+      ? { unmatchedL2HintShown: args.unmatchedL2HintShown }
+      : {}),
+    ...(args.focusTaskId !== undefined ? { focusTaskId: args.focusTaskId } : {}),
     ...(args.pruningNoticeStyle !== undefined
       ? { pruningNoticeStyle: args.pruningNoticeStyle }
       : {}),
@@ -207,6 +227,8 @@ export interface PrimeWithFingerprintOptions {
   readonly tokenBudget?: number;
   readonly paths?: readonly string[];
   readonly lastKnownFingerprint?: string;
+  readonly focusTaskId?: string;
+  readonly includeL2DiscoveryHint?: boolean;
 }
 
 export interface PrimeWithFingerprintResult {
@@ -223,6 +245,18 @@ export interface PrimeWithFingerprintResult {
 export function compilePrimeWithDeltaFingerprint(
   options: PrimeWithFingerprintOptions,
 ): PrimeWithFingerprintResult {
+  const inputSecretFindings = scanFieldsForSecrets({
+    ...(options.focusTaskId !== undefined ? { focusTaskId: options.focusTaskId } : {}),
+  });
+  if (inputSecretFindings.length > 0) {
+    throw new SecurityGateError(
+      "SECRET_DETECTED",
+      `Read-only query input blocked: high-confidence secret pattern detected (${inputSecretFindings
+        .map((f) => `${f.ruleId}@${f.field}`)
+        .join(", ")}). Plaintext secrets are never displayed or stored.`,
+    );
+  }
+
   const bound = options.boundScope;
   const normalizedPaths =
     options.paths && options.paths.length > 0
@@ -248,8 +282,7 @@ export function compilePrimeWithDeltaFingerprint(
       const tasks = store.listTasks(bound.projectId, bound.scopeId);
       const activeHandoff = store.getActiveHandoff(bound.projectId, bound.scopeId) ?? null;
       const activeL1Memories = store.listActiveL1Memories(bound.projectId);
-      const scopedL2Memories =
-        boundedPaths.length > 0 ? store.listActiveScopedL2Memories(bound.projectId) : [];
+      const activeScopedL2 = store.listActiveScopedL2Memories(bound.projectId);
       const staticRoutes = discoverStaticRoutePointers(bound.worktreePath);
 
       const compiled = compilePrimeContext({
@@ -258,17 +291,31 @@ export function compilePrimeWithDeltaFingerprint(
         tasks,
         activeHandoff,
         l1Memories: activeL1Memories,
-        scopedL2Memories,
+        scopedL2Memories: activeScopedL2,
+        activeScopedL2Count: activeScopedL2.length,
         targetPaths: boundedPaths,
+        ...(options.focusTaskId !== undefined ? { focusTaskId: options.focusTaskId } : {}),
+        ...(options.includeL2DiscoveryHint !== undefined
+          ? { includeL2DiscoveryHint: options.includeL2DiscoveryHint }
+          : {}),
         staticRoutes,
         tokenBudget: options.tokenBudget ?? bound.tokenBudget,
       });
 
       const pathsProvided = options.paths !== undefined;
-      const isDefaultLegacyMode = !pathsProvided && options.tokenBudget === undefined;
-      const prunedScopedL2Count = compiled.prunedItems.filter(
-        (item) => item.section === "scoped_l2_rule",
-      ).length;
+      const isDefaultLegacyMode =
+        !pathsProvided &&
+        options.tokenBudget === undefined &&
+        options.focusTaskId === undefined &&
+        options.includeL2DiscoveryHint !== false &&
+        activeScopedL2.length === 0;
+      const activeScopedL2ById = new Map(activeScopedL2.map((m) => [m.entryId, m]));
+      const prunedScopedL2 = compiled.prunedItems
+        .filter((item) => item.section === "scoped_l2_rule")
+        .map((item) => ({
+          id: item.itemId,
+          rev: activeScopedL2ById.get(item.itemId)?.revision ?? 0,
+        }));
       const currentFingerprint = buildStateDigest({
         projectId: project.projectId,
         projectRevision: project.revision,
@@ -282,7 +329,13 @@ export function compilePrimeWithDeltaFingerprint(
           ? {
               pathsProvided,
               deliveredScopedL2: compiled.deliveredScopedL2,
-              prunedScopedL2Count,
+              prunedScopedL2Count: prunedScopedL2.length,
+              prunedScopedL2,
+              activeScopedL2Count: compiled.activeScopedL2Count,
+              unmatchedL2HintShown: compiled.unmatchedL2HintShown,
+              ...(options.focusTaskId !== undefined
+                ? { focusTaskId: options.focusTaskId }
+                : {}),
               pruningNoticeStyle: compiled.pruningNoticeStyle,
               effectiveTokenBudget: compiled.tokenBudget,
             }

@@ -35,7 +35,8 @@ import {
 } from "./fixtures.mjs";
 import {
   aggregateSuite,
-  assertCrowdedQueueAblation,
+  assertCrowdedQueueResolvedByM2,
+  assertScopedL2RulesPageCompleteness,
   prepareBenchmarkRun,
   preparePilotSuite,
   prepareStressSuite,
@@ -919,26 +920,28 @@ async function runFalsePositiveSentinels(rootDir) {
 }
 
 async function runRecipesAndScenariosSentinel(rootDir) {
-  // R1 crowded queue + C0 ablation proof
+  // R1 crowded queue resolved by M2: all matching L2 rules + focus task preserved.
   const s13 = prepareBenchmarkRun({
     scenarioId: "S13-BUDGET-CROWDED-READY-VS-L2",
     arm: "ac-cli",
     outDir: join(rootDir, "v15-r1"),
     runId: "v15-r1",
   });
-  assert.equal(s13.manifest.seedRecipeAssertion?.l2Pruned, true);
-  const ablation = assertCrowdedQueueAblation({
+  assert.equal(s13.manifest.seedRecipeAssertion?.l2Pruned, false);
+  assert.equal(s13.manifest.seedRecipeAssertion?.deliveredL2Count, 2);
+  const resolved = assertCrowdedQueueResolvedByM2({
     targetRepoDir: s13.targetRepoDir,
     homeDir: s13.homeDir,
     targetPaths: SEED_RECIPE_CROWDED_QUEUE.targetPaths,
     expectedRuleIds: s13.manifest.expectedL2RuleIds,
+    focusTaskId: s13.manifest.taskId,
     tokenBudget: s13.manifest.tokenBudget,
   });
-  assert.equal(ablation.ablationPassed, true);
-  assert.equal(ablation.restored.prunedL2Count, 0);
-  assert.equal(ablation.restored.deliveredL2Count, 2);
+  assert.equal(resolved.prunedL2Count, 0);
+  assert.equal(resolved.deliveredL2Count, 2);
+  assert.equal(resolved.focusTaskIncluded, true);
 
-  // R2 over-600 sub-budget with ordinary Ready cleared
+  // R2 over-600 sub-budget stays pruned in prime and is 100% recoverable via rules pages.
   const r2 = prepareBenchmarkRun({
     scenarioId: "S13-BUDGET-CROWDED-READY-VS-L2",
     arm: "ac-cli",
@@ -953,6 +956,17 @@ async function runRecipesAndScenariosSentinel(rootDir) {
     r2.manifest.seedRecipeAssertion.totalPrimeTokens <= r2.manifest.seedRecipeAssertion.tokenBudget,
     true,
   );
+  const r2Pages = assertScopedL2RulesPageCompleteness({
+    targetRepoDir: r2.targetRepoDir,
+    homeDir: r2.homeDir,
+    targetPath: SEED_RECIPE_CROWDED_QUEUE.targetPaths[0],
+    expectedRuleIds: r2.manifest.expectedL2RuleIds,
+    tokenBudget: r2.manifest.tokenBudget,
+  });
+  assert.equal(r2Pages.totalMatched, r2.manifest.expectedL2RuleIds.length);
+  assert.equal(r2Pages.deliveredCount, r2.manifest.expectedL2RuleIds.length);
+  assert.equal(r2Pages.deliveredIds.length, new Set(r2Pages.deliveredIds).size);
+  assert.equal(r2Pages.pagesFetched, r2Pages.totalPages);
 
   // R3 stale L1 dead anchor + valid control rule
   const s14 = prepareBenchmarkRun({
@@ -1443,10 +1457,10 @@ async function main() {
       "PASS first_edit_delivery_false_positives (same-turn rejected, truncated body rejected, shell mutation captured)",
     );
 
-    // 10. R1-R3 seed recipes, C0 ablation, S12-S15 prepare/positive/S15 isolation
+    // 10. R1-R3 seed recipes, M2 resolved crowded queue, R2 rules-page recovery, S12-S15 prepare/positive/S15 isolation
     await runRecipesAndScenariosSentinel(rootDir);
     checks.push(
-      "PASS v15_recipes_and_scenarios (R1 ablation + R2 sub-budget + R3 stale anchor + S12-S15 good & S15 isolation)",
+      "PASS v15_recipes_and_scenarios (R1 M2-resolved + R2 sub-budget/pages + R3 stale anchor + S12-S15 good & S15 isolation)",
     );
 
     // 11. Four-cell hard gate: V0/V0 exit 0 and degraded copy exit 1

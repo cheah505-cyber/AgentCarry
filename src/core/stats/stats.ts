@@ -159,6 +159,7 @@ function buildPrimeBudgetStats(args: {
     readonly tasks: TaskRecord[];
     readonly activeHandoff: HandoffRecord | null;
     readonly l1Memories: MemoryEntryRecord[];
+    readonly activeScopedL2: MemoryEntryRecord[];
   };
   try {
     const project = store.getProject(bound.projectId);
@@ -174,6 +175,7 @@ function buildPrimeBudgetStats(args: {
         ? (store.getActiveHandoff(bound.projectId, bound.scopeId) ?? null)
         : null,
       l1Memories: store.listActiveL1Memories(bound.projectId),
+      activeScopedL2: store.listActiveScopedL2Memories(bound.projectId),
     };
   } catch (error) {
     return {
@@ -184,7 +186,7 @@ function buildPrimeBudgetStats(args: {
     };
   }
 
-  const { project, scope, tasks, activeHandoff, l1Memories } = snapshot;
+  const { project, scope, tasks, activeHandoff, l1Memories, activeScopedL2 } = snapshot;
   const l1ActiveSlots = l1Memories.length;
   const l1EstimatedTokens = l1Memories.reduce((sum, entry) => sum + entry.tokenCount, 0);
   const l1MaxSlots = DEFAULT_MAX_L1_MEMORY_SLOTS;
@@ -203,6 +205,8 @@ function buildPrimeBudgetStats(args: {
       tasks,
       activeHandoff,
       l1Memories,
+      scopedL2Memories: activeScopedL2,
+      activeScopedL2Count: activeScopedL2.length,
       staticRoutes,
       tokenBudget: bound.tokenBudget,
     });

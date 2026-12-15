@@ -203,6 +203,9 @@ export {
 export {
   DELTA_TAIL_MARKER,
   buildIncrementalDeltaReminder,
+  compilePrimeWithDeltaFingerprint,
+  type PrimeWithFingerprintOptions,
+  type PrimeWithFingerprintResult,
   type ScopeDeltaOptions,
   type ScopeDeltaResult,
 } from "./delta-reminder.js";

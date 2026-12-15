@@ -14,6 +14,7 @@ import {
   completeScopedTask,
   extractControlledAuditDetails,
   listScopedTasks,
+  primeScopedL2RulesPage,
   resolveBoundScope,
   saveScopedHandoff,
   showScopedHandoff,
@@ -31,7 +32,11 @@ import {
   normalizePathGlobs,
   normalizeTargetRelPath,
 } from "../core/memory/path-glob.js";
-import { SECURITY_BOUNDARY_NOTICE, sanitizeSafeErrorMessage } from "../security/index.js";
+import {
+  SECURITY_BOUNDARY_NOTICE,
+  sanitizeSafeErrorMessage,
+  scanTextForSecrets,
+} from "../security/index.js";
 
 /**
  * Strictly isolated stdio MCP server (NO-03 / DEC-04 / DEC-05 / AC-008).
@@ -136,6 +141,28 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
           items: { type: "string", minLength: 1, maxLength: MAX_TARGET_PATH_LENGTH },
           description:
             "Optional repository-relative POSIX file paths being edited/inspected, to inject matching L4-verified path-scoped L2_WARM rules into the dynamic section.",
+        },
+        focus_task_id: {
+          type: "string",
+          minLength: 1,
+          description:
+            "Optional read-only focus task id to protect from budget pruning within the bound scope.",
+        },
+        rules_page: {
+          type: "integer",
+          minimum: 1,
+          description:
+            "Optional 1-based complete path-scoped L2 rules page number (requires exactly one paths entry).",
+        },
+        rules_cursor: {
+          type: "string",
+          description:
+            "Optional snapshot digest cursor from the previous rules page (required for rules_page >= 2).",
+        },
+        include_l2_hint: {
+          type: "boolean",
+          description:
+            "Optional flag (default true) controlling the single-line path-scoped L2 discovery notice.",
         },
       },
     },
@@ -247,7 +274,15 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
 ];
 
 const TOOL_ALLOWED_KEYS: Readonly<Record<string, ReadonlySet<string>>> = {
-  carry_prime: new Set(["token_budget", "last_fingerprint", "paths"]),
+  carry_prime: new Set([
+    "token_budget",
+    "last_fingerprint",
+    "paths",
+    "focus_task_id",
+    "rules_page",
+    "rules_cursor",
+    "include_l2_hint",
+  ]),
   carry_handoff_show: new Set([]),
   carry_handoff_save: new Set([
     "done_summary",
@@ -415,6 +450,26 @@ function optionalNonEmptyStringArg(
   return { ok: true, value: val.trim() };
 }
 
+function scanStringArgForSecrets(
+  args: Record<string, unknown>,
+  key: string,
+): CallToolResult | null {
+  const val = args[key];
+  if (typeof val !== "string" || val.length === 0) {
+    return null;
+  }
+  const findings = scanTextForSecrets(val, key);
+  if (findings.length > 0) {
+    return mcpError(
+      "SECRET_DETECTED",
+      `Argument "${key}" contains a high-confidence secret pattern (${findings
+        .map((f) => f.ruleId)
+        .join(", ")}) and was blocked. Plaintext secrets are never displayed or stored.`,
+    );
+  }
+  return null;
+}
+
 function optionalPositiveIntArg(
   args: Record<string, unknown>,
   key: string,
@@ -516,10 +571,37 @@ export function createAgentCarryMcpServer(
 
       switch (toolName) {
         case "carry_prime": {
+          const focusSecret = scanStringArgForSecrets(args, "focus_task_id");
+          if (focusSecret !== null) return focusSecret;
+          const cursorSecret = scanStringArgForSecrets(args, "rules_cursor");
+          if (cursorSecret !== null) return cursorSecret;
+
           const budget = optionalPositiveIntArg(args, "token_budget");
           if (!budget.ok) return budget.result;
           const lastFp = optionalNonEmptyStringArg(args, "last_fingerprint");
           if (!lastFp.ok) return lastFp.result;
+          const focusTask = optionalNonEmptyStringArg(args, "focus_task_id");
+          if (!focusTask.ok) return focusTask.result;
+          const rulesPage = optionalPositiveIntArg(args, "rules_page");
+          if (!rulesPage.ok) return rulesPage.result;
+          const rulesCursor = optionalNonEmptyStringArg(args, "rules_cursor");
+          if (!rulesCursor.ok) return rulesCursor.result;
+          if (rulesCursor.value !== undefined && !/^[a-f0-9]{64}$/.test(rulesCursor.value)) {
+            return mcpError(
+              "INVALID_MCP_ARGUMENT",
+              'Argument "rules_cursor" must be a 64-character lowercase hex digest',
+            );
+          }
+          let includeL2Hint: boolean | undefined;
+          if (args.include_l2_hint !== undefined) {
+            if (typeof args.include_l2_hint !== "boolean") {
+              return mcpError(
+                "INVALID_MCP_ARGUMENT",
+                'Argument "include_l2_hint" must be a boolean',
+              );
+            }
+            includeL2Hint = args.include_l2_hint;
+          }
 
           let normalizedPaths: string[] | undefined;
           if (args.paths !== undefined) {
@@ -540,12 +622,65 @@ export function createAgentCarryMcpServer(
             }
           }
 
+          if (rulesCursor.value !== undefined && rulesPage.value === undefined) {
+            return mcpError(
+              "INVALID_MCP_ARGUMENT",
+              'Argument "rules_cursor" requires "rules_page"',
+            );
+          }
+          if (rulesPage.value !== undefined) {
+            if (focusTask.value !== undefined) {
+              return mcpError(
+                "INVALID_MCP_ARGUMENT",
+                'Argument "rules_page" cannot be combined with "focus_task_id"',
+              );
+            }
+            if (lastFp.value !== undefined) {
+              return mcpError(
+                "INVALID_MCP_ARGUMENT",
+                'Argument "rules_page" cannot be combined with "last_fingerprint"',
+              );
+            }
+            if (includeL2Hint !== undefined) {
+              return mcpError(
+                "INVALID_MCP_ARGUMENT",
+                'Argument "rules_page" cannot be combined with "include_l2_hint"',
+              );
+            }
+            const pageResult = primeScopedL2RulesPage({
+              ...base,
+              ...(budget.value !== undefined ? { tokenBudget: budget.value } : {}),
+              paths: normalizedPaths ?? [],
+              page: rulesPage.value,
+              ...(rulesCursor.value !== undefined ? { rulesCursor: rulesCursor.value } : {}),
+            });
+            return mcpJsonOk({
+              ...pageResult,
+              securityBoundary: SECURITY_BOUNDARY_NOTICE,
+            });
+          }
+
           const result = compilePrimeWithDeltaFingerprint({
             ...base,
             ...(budget.value !== undefined ? { tokenBudget: budget.value } : {}),
             ...(normalizedPaths !== undefined ? { paths: normalizedPaths } : {}),
             ...(lastFp.value !== undefined ? { lastKnownFingerprint: lastFp.value } : {}),
+            ...(focusTask.value !== undefined ? { focusTaskId: focusTask.value } : {}),
+            ...(includeL2Hint !== undefined ? { includeL2DiscoveryHint: includeL2Hint } : {}),
           });
+
+          const prunedSummary = {
+            activeScopedL2Count: result.compiled.activeScopedL2Count,
+            unmatchedL2HintShown: result.compiled.unmatchedL2HintShown,
+            prunedScopedL2Ids: result.compiled.prunedScopedL2Ids,
+            prunedReadyTaskIds: result.compiled.prunedReadyTaskIds,
+            ...(result.compiled.focusTaskId !== undefined
+              ? { focusTaskId: result.compiled.focusTaskId }
+              : {}),
+            ...(result.compiled.focusTaskWarning !== undefined
+              ? { focusTaskWarning: result.compiled.focusTaskWarning }
+              : {}),
+          };
 
           if (lastFp.value !== undefined && !result.changed) {
             return mcpJsonOk({
@@ -554,6 +689,7 @@ export function createAgentCarryMcpServer(
               scopeId: result.compiled.scopeId,
               gitRef: result.compiled.gitRef,
               deliveredScopedL2: result.compiled.deliveredScopedL2,
+              ...prunedSummary,
               securityBoundary: SECURITY_BOUNDARY_NOTICE,
             });
           }
@@ -577,6 +713,7 @@ export function createAgentCarryMcpServer(
             prunedItems: compiled.prunedItems,
             pruningNoticeStyle: compiled.pruningNoticeStyle,
             deliveredScopedL2: compiled.deliveredScopedL2,
+            ...prunedSummary,
             ...(compiled.truncatedPathCount !== undefined
               ? { truncatedPathCount: compiled.truncatedPathCount }
               : {}),
