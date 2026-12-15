@@ -18,6 +18,7 @@
       "https://www.reddit.com/r/ClaudeAI/comments/1yh3fbt/built_a_localfirst_cli_for_claude_code/"
     ],
     "x_twitter": [
+      "https://x.com/cheah505/status/2132771630657179850",
       "https://x.com/cheah505/status/2132329816057876545",
       "https://x.com/cheah505/status/2130798752286097869",
       "https://x.com/cheah505/status/2130803937091715136"
@@ -35,7 +36,7 @@
     "rules": [
       "每次平台巡检自动顺带检索 X 近 24h 活跃相关帖，筛选 2-3 条不同博主的帖子并起草回复草稿",
       "严格 0 外链、单条 <=280 字符、先给独立工程干货且不复读模板句式",
-      "仅在原帖明确询问方案/工具时顺带提及 AgentCarry（靠已置顶 v1.3.0 推文与 Bio/Website 承接）",
+      "仅在原帖明确询问方案/工具时顺带提及 AgentCarry（靠已置顶 v1.4.1 推文与 Bio/Website 承接）",
       "列出候选帖与草稿经用户确认后再通过 browse 发送，绝不静默群发"
     ]
   },

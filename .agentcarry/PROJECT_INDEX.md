@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=9c6b91b38a0b6215dcef01c6b2e7d2153ad38d0155f26530febed34595d4690b -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=497bb9dd179e689d44ac8616cbc1659cafdb83adf42f551472dfd6fc63ed98e7 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -21,8 +21,8 @@
 - (none)
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_749e9a83-4c9a-4734-ab08-66d73761c240` (from: `cli:local`)
-- next_first_action: Upgrade global CLI via npm i -g @agentcarry/cli@1.4.1 once npm CDN propagates; optionally run real API cache smoke sample.
+- handoff_id: `hoff_ff39d572-f502-4c72-b1d8-b23ba1169485` (from: `cli:local`)
+- next_first_action: Enter 7-14 day DOGFOOD-14D with ac@1.4.1 and ac ui Prime Budget dashboard; track Reddit r/ClaudeAI mod queue or evaluate v1.5 opt-in hooks based on real usage.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
