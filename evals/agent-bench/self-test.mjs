@@ -1126,6 +1126,36 @@ async function runFalsePositiveSentinels(rootDir) {
       parseVisiblePrimeOutput(truncatedWhyTrig, expectedWhyTrig).deliveredRuleIds,
       [],
     );
+
+    // OpenAI R5 prefix false-positive: longer body containing ` (trigger: release) only` must NOT match `Run tests.`.
+    const longerBodyWithTrigger = [
+      "### Verified Path-Scoped L2 Rules",
+      "- [convention] `mem_why_trig` **Check** (paths: `src/**`): Run tests. (trigger: release) only (trigger: Edit | why: Quality)",
+    ].join("\n");
+    assert.deepEqual(
+      parseVisiblePrimeOutput(longerBodyWithTrigger, expectedWhyTrig).deliveredRuleIds,
+      [],
+    );
+    assert.deepEqual(
+      parseVisiblePrimeOutput(
+        JSON.stringify({ fullText: longerBodyWithTrigger }),
+        expectedWhyTrig,
+      ).deliveredRuleIds,
+      [],
+    );
+    // Exact full-metadata match succeeds unambiguously even when body contains nested `(trigger: ...)`.
+    assert.deepEqual(
+      parseVisiblePrimeOutput(longerBodyWithTrigger, [
+        {
+          entryId: "mem_why_trig",
+          title: "Check",
+          body: "Run tests. (trigger: release) only",
+          triggerCond: "Edit",
+          originWhy: "Quality",
+        },
+      ]).deliveredRuleIds,
+      ["mem_why_trig"],
+    );
   }
 }
 

@@ -172,3 +172,13 @@
 - **OpenAI 第 4 轮终审结果**：`R2-03`、`R2-04`、`R3-02`（正文示例）、`R3-03`（`compact_l2`）**4/5 `CLOSED`**（**M2 产品代码 `src/` 全部 100% CLOSED**）；仅剩 2 项 M1 微点：
   1. **R3-01 残余**：两份均无 `acBuildDigestScheme` 的历史 trace（`d5a4029` 入口哈希 × `38558a8` 模块树哈希）不应默认归为同一方案而放行 → `evals/agent-bench/four-cell.mjs` 引入 `KNOWN_BUILD_DIGEST_SCHEMES`（`dist-tree-v1` / `single-file-v1`），缺失方案统一标 `"unknown"`，仅双臂均声明同一已知方案时才允许凭 sha 不等认定不同构建，否则报 `INCOMPATIBLE_BUILD_DIGEST_SCHEME` 并 exit 1；`self-test.mjs` 新增双未知方案不同哈希阻断哨兵。
   2. **R4-01**：`originWhy` 含 `(trigger: release)` 时 `lastIndexOf(" (trigger: ")` 落入 `why` 内部 → `evals/agent-bench/trace-utils.mjs` `matchExpectedRuleLine` 直接按 `${expectedBody} (trigger: ` 字面起点校验正文边界并复核 `tail.includes(" | why: ") && tail.endsWith(")")`；`self-test.mjs` 新增 Markdown + JSON + 截断对照三组断言。
+
+---
+
+## 十、第 5 轮签收复核收口（R3-01 `CLOSED`，R4-01 前缀歧义彻底消除）
+
+- **OpenAI 第 5 轮复核**：`R3-01` **正式 `CLOSED`**（双未知方案 exit 1 `INCOMPATIBLE_BUILD_DIGEST_SCHEME`、同 `dist-tree-v1` 不同构建 exit 0、同构建异址副本 exit 1 `SAME_BINARY_BOTH_ARMS` 全部实测通过）；针对 `R4-01` 检出最后 1 处正文前缀误报（更长正文 `Run tests. (trigger: release) only` 被短预期 `Run tests.` 误命中）。
+- **彻底收口**：`evals/agent-bench/trace-utils.mjs` `matchExpectedRuleLine`（配合 `VERIFIER_VERSION = "1.5.0-audit5"`）：
+  1. 当期望规则含完整 `triggerCond` 与 `originWhy`（所有真实 harness 夹具均携带）时，直接要求 `bodyAndTail === "${expectedBody} (trigger: ${expectedTrigger} | why: ${expectedWhy})"` 逐字精确相等，零分隔符歧义；
+  2. 当仅提供最小三元组 `{ entryId, title, body }` 时，严格校验 `triggerPart` 不得含 `" (trigger: "` 且不存在重复 `" | why: "`（歧义一律 fail-closed）；
+  3. `evals/agent-bench/self-test.mjs` 新增 `Run tests. (trigger: release) only` Markdown + JSON 拒绝断言及完整元数据精确命中断言。

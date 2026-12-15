@@ -52,7 +52,13 @@ const SCOPED_L2_RULE_LINE_RE =
   /^- \[[^\]]+\] `([^`]+)` \*\*(.+?)\*\* \(paths: `[^`]*`\): (.+) \(trigger: .* \| why: .*\)$/;
 const SCOPED_L2_LINE_PREFIX_RE = /^- \[[^\]]+\] `([^`]+)` \*\*/;
 
-function matchExpectedRuleLine(line, expectedId, expectedTitle, expectedBody) {
+function matchExpectedRuleLine(line, expectedRule) {
+  const expectedId = String(expectedRule?.entryId ?? expectedRule?.id ?? "");
+  const expectedTitle = normalizeInlineRuleText(expectedRule?.title);
+  const expectedBody = normalizeInlineRuleText(expectedRule?.body);
+  if (!expectedId || !expectedTitle || !expectedBody) {
+    return false;
+  }
   const prefixMatch = line.match(SCOPED_L2_LINE_PREFIX_RE);
   if (!prefixMatch || prefixMatch[1] !== expectedId) {
     return false;
@@ -68,12 +74,47 @@ function matchExpectedRuleLine(line, expectedId, expectedTitle, expectedBody) {
     return false;
   }
   const bodyAndTail = afterPathsOpen.slice(pathsCloseIdx + 4);
+  const expectedTrigger =
+    expectedRule?.triggerCond !== undefined && expectedRule?.triggerCond !== null
+      ? normalizeInlineRuleText(expectedRule.triggerCond)
+      : "";
+  const expectedWhy =
+    expectedRule?.originWhy !== undefined && expectedRule?.originWhy !== null
+      ? normalizeInlineRuleText(expectedRule.originWhy)
+      : "";
+
+  // When full expected metadata is provided (all harness manifests), require an exact
+  // verbatim match of `body (trigger: <triggerCond> | why: <originWhy>)` — zero delimiter ambiguity.
+  if (expectedTrigger && expectedWhy) {
+    return bodyAndTail === `${expectedBody} (trigger: ${expectedTrigger} | why: ${expectedWhy})`;
+  }
+
+  // Fallback for minimal expected rules `{ entryId, title, body }` without trigger/why metadata:
+  // require unambiguous ` (trigger: <trigger> | why: <why>)` directly after `expectedBody`,
+  // rejecting longer bodies that happen to embed ` (trigger: ...)` before the real trigger marker.
   const expectedBodyWithTrigger = `${expectedBody} (trigger: `;
-  if (!bodyAndTail.startsWith(expectedBodyWithTrigger)) {
+  if (!bodyAndTail.startsWith(expectedBodyWithTrigger) || !bodyAndTail.endsWith(")")) {
     return false;
   }
-  const tail = bodyAndTail.slice(expectedBody.length);
-  return tail.includes(" | why: ") && tail.endsWith(")");
+  const inner = bodyAndTail.slice(expectedBodyWithTrigger.length, -1);
+  const whyIdx = inner.indexOf(" | why: ");
+  if (whyIdx <= 0) {
+    return false;
+  }
+  // Fail closed on ambiguous duplicate ` | why: ` markers.
+  if (inner.indexOf(" | why: ", whyIdx + 1) !== -1) {
+    return false;
+  }
+  const triggerPart = inner.slice(0, whyIdx);
+  const whyPart = inner.slice(whyIdx + " | why: ".length);
+  if (!triggerPart.trim() || !whyPart.trim()) {
+    return false;
+  }
+  // Reject prefix false-positives where a longer body contained ` (trigger: ...)` prior to the real trigger.
+  if (triggerPart.includes(" (trigger: ")) {
+    return false;
+  }
+  return true;
 }
 
 function extractCandidatePrimeText(visibleStdout) {
@@ -146,7 +187,7 @@ export function parseVisiblePrimeOutput(visibleStdout, expectedL2Rules = []) {
       const body = normalizeInlineRuleText(rule?.body);
       if (!title || !body) continue;
       const matchedLine = sectionLines.some((line) =>
-        matchExpectedRuleLine(line, id, title, body),
+        matchExpectedRuleLine(line, rule),
       );
       if (matchedLine) {
         delivered.add(id);

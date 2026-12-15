@@ -35,7 +35,7 @@ import {
   parseVisiblePrimeOutput,
 } from "./trace-utils.mjs";
 
-export const VERIFIER_VERSION = "1.5.0-audit4";
+export const VERIFIER_VERSION = "1.5.0-audit5";
 const ORACLE_TIMEOUT_MS = 20_000;
 
 export function hashFileSha256(filePath) {
