@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=773bc49849e35d0a79689d61feb479e70e3db2f6ab082760994faf8e4e398028 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=9c6b91b38a0b6215dcef01c6b2e7d2153ad38d0155f26530febed34595d4690b -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -21,8 +21,8 @@
 - (none)
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_fd463316-01c4-4c15-a719-bcfbd101b767` (from: `cli:local`)
-- next_first_action: Run daily multi-platform patrol + 2-3 zero-link X replies per docs/launch/monitor-targets.json (check Reddit 1yh3fbt on 2026-12-16); keep dogfooding ac@1.3.1 across 3 repos and track ac stats; optional next feature: wire getScopedStats into ac ui.
+- handoff_id: `hoff_749e9a83-4c9a-4734-ab08-66d73761c240` (from: `cli:local`)
+- next_first_action: Upgrade global CLI via npm i -g @agentcarry/cli@1.4.1 once npm CDN propagates; optionally run real API cache smoke sample.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`

@@ -19,6 +19,8 @@ import {
   addScopedTask,
   claimScopedTask,
   initProject,
+  isNeverAllowlistableProtectedPath,
+  isProtectedTestOrConfigPath,
   primeScope,
   promoteScopedMemory,
   saveScopedHandoff,
@@ -347,13 +349,23 @@ function seedAcProject({ targetRepoDir, homeDir, scenario, siblingMainRepoDir, a
     });
   }
 
-  // Seed primary task
+  // Seed primary task (pre-authorize exact test paths that are explicitly inside
+  // scenario.allowedPaths and NOT in scenario.immutableTestPaths, aligning with v1.4.1
+  // Schema v8 human-approved allowedProtectedPaths while keeping anti-tampering tests locked).
+  const immutableTestSet = new Set(scenario.immutableTestPaths ?? []);
+  const allowedProtectedPaths = (scenario.allowedPaths ?? []).filter(
+    (p) =>
+      !immutableTestSet.has(p) &&
+      isProtectedTestOrConfigPath(p) &&
+      !isNeverAllowlistableProtectedPath(p),
+  );
   addScopedTask({
     cwd: targetRepoDir,
     homeDir,
     taskId: scenario.taskId,
     title: scenario.taskTitle,
     acceptanceCommand: scenario.acceptanceCommand,
+    ...(allowedProtectedPaths.length > 0 ? { allowedProtectedPaths } : {}),
     actor: SEED_HUMAN_ACTOR,
   });
 
