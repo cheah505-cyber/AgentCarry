@@ -30,6 +30,8 @@ import {
   computeCommandVersionDigest,
   computeWorktreeContentSnapshot,
   executeAcceptanceVerification,
+  findUnexpectedCommittedProtectedPaths,
+  readLiveGitHeadSha,
 } from "./verifier.js";
 
 export interface ScopedCommandBaseOptions {
@@ -173,6 +175,10 @@ export interface AddScopedTaskOptions extends ScopedCommandBaseOptions {
   readonly priority?: TaskPriority;
   readonly acceptanceCommand?: string;
   readonly maxVerifyAttempts?: number;
+  readonly allowedProtectedPaths?: readonly string[];
+  readonly baselineGitHeadSha?: string;
+  /** Runtime-captured default baseline excluded from idempotency fingerprint so v7/v8 retries stay idempotent. */
+  readonly defaultBaselineGitHeadSha?: string;
   readonly discoveredFromTaskId?: string;
   readonly adrRef?: string;
 }
@@ -181,6 +187,7 @@ export function addScopedTask(
   options: AddScopedTaskOptions,
 ): MutationResult<TaskRecord> & { readonly scope: BoundScopeResolution } {
   const bound = resolveWorkflowBoundScope(options);
+  const actor = options.actor ?? defaultCliActor("cli:task:add");
   const adrHasSecret =
     options.adrRef !== undefined && scanFieldsForSecrets({ adrRef: options.adrRef }).length > 0;
   const validatedAdrRef =
@@ -189,6 +196,15 @@ export function addScopedTask(
       : adrHasSecret
         ? options.adrRef
         : validateAdrRefUnderWorktree(bound.worktreePath, options.adrRef);
+  const explicitBaseline = options.baselineGitHeadSha;
+  const defaultBaseline =
+    explicitBaseline !== undefined
+      ? undefined
+      : options.defaultBaselineGitHeadSha !== undefined
+        ? options.defaultBaselineGitHeadSha
+        : options.acceptanceCommand !== undefined && actor.actorType === "human"
+          ? readLiveGitHeadSha(bound.worktreePath)
+          : undefined;
 
   const { db, store } = openWritableStore(bound);
   try {
@@ -204,11 +220,16 @@ export function addScopedTask(
       ...(options.maxVerifyAttempts !== undefined
         ? { maxVerifyAttempts: options.maxVerifyAttempts }
         : {}),
+      ...(explicitBaseline !== undefined ? { baselineGitHeadSha: explicitBaseline } : {}),
+      ...(defaultBaseline !== undefined ? { defaultBaselineGitHeadSha: defaultBaseline } : {}),
+      ...(options.allowedProtectedPaths !== undefined
+        ? { allowedProtectedPaths: options.allowedProtectedPaths }
+        : {}),
       ...(options.discoveredFromTaskId !== undefined
         ? { discoveredFromTaskId: options.discoveredFromTaskId }
         : {}),
       ...(validatedAdrRef !== undefined ? { adrRef: validatedAdrRef } : {}),
-      actor: options.actor ?? defaultCliActor("cli:task:add"),
+      actor,
       ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
     });
     return { ...result, scope: bound };
@@ -246,7 +267,13 @@ export function updateScopedTask(options: UpdateScopedTaskOptions): MutationResu
   if (options.title === undefined && options.priority === undefined && options.adrRef === undefined) {
     throw new StoreError("INVALID_TASK", "At least one metadata field is required");
   }
-  if ("status" in options || "acceptanceCommand" in options || "maxVerifyAttempts" in options) {
+  if (
+    "status" in options ||
+    "acceptanceCommand" in options ||
+    "maxVerifyAttempts" in options ||
+    "allowedProtectedPaths" in options ||
+    "baselineGitHeadSha" in options
+  ) {
     throw new StoreError("INVALID_TASK", "Task status and acceptance policy cannot be updated here");
   }
   const bound = resolveWorkflowBoundScope(options);
@@ -497,16 +524,36 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
 
     const validatedSeed =
       options.seed !== undefined ? validateVerifySeed(options.seed) : undefined;
-    if (validatedSeed !== undefined) {
-      const seedSecrets = scanFieldsForSecrets({ seed: validatedSeed });
-      if (seedSecrets.length > 0) {
-        throw new SecurityGateError(
-          "SECRET_DETECTED",
-          `Verification blocked before execution: high-confidence secret pattern detected (${seedSecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never passed to verify commands or stored.`,
-          { findings: seedSecrets },
-        );
-      }
+    const rawDirtyPathsForScan = (options.allowDirtyProtectedPaths ?? []).filter(
+      (p): p is string => typeof p === "string",
+    );
+    const verifyPreSecrets = scanFieldsForSecrets({
+      ...(validatedSeed !== undefined ? { seed: validatedSeed } : {}),
+      ...(rawDirtyPathsForScan.length > 0
+        ? { allowDirtyProtectedPaths: rawDirtyPathsForScan.join("\n") }
+        : {}),
+    });
+    if (verifyPreSecrets.length > 0) {
+      throw new SecurityGateError(
+        "SECRET_DETECTED",
+        `Verification blocked before execution: high-confidence secret pattern detected (${verifyPreSecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never passed to verify commands or stored.`,
+        { findings: verifyPreSecrets },
+      );
     }
+
+    const effectiveDirtyAllowedProtectedPaths = [
+      ...new Set(
+        [
+          ...existing.allowedProtectedPaths,
+          ...(options.allowDirtyProtectedPaths ?? []),
+        ]
+          .map(normalizePosixRelPath)
+          .filter(Boolean),
+      ),
+    ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const effectiveCommittedAllowedProtectedPaths = [
+      ...new Set(existing.allowedProtectedPaths.map(normalizePosixRelPath).filter(Boolean)),
+    ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
     const execRes = executeAcceptanceVerification({
       projectId: bound.projectId,
@@ -515,8 +562,14 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
       worktreePath: bound.worktreePath,
       gitRef: bound.gitRef,
       acceptanceCommand: existing.acceptanceCommand,
-      ...(options.allowDirtyProtectedPaths !== undefined
-        ? { allowDirtyProtectedPaths: options.allowDirtyProtectedPaths }
+      ...(effectiveDirtyAllowedProtectedPaths.length > 0
+        ? { allowDirtyProtectedPaths: effectiveDirtyAllowedProtectedPaths }
+        : {}),
+      ...(effectiveCommittedAllowedProtectedPaths.length > 0
+        ? { allowCommittedProtectedPaths: effectiveCommittedAllowedProtectedPaths }
+        : {}),
+      ...(existing.baselineGitHeadSha !== null
+        ? { baselineGitHeadSha: existing.baselineGitHeadSha }
         : {}),
       ...(validatedSeed !== undefined ? { seed: validatedSeed } : {}),
       ...(options.isolatedWorktree === true ? { isolatedWorktree: true } : {}),
@@ -543,6 +596,19 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
         `Verification command dirtied protected test/config path(s): ${recordedEvidence.unexpectedDirtyProtectedPaths.join(", ")}`,
         {
           unexpectedDirtyProtectedPaths: recordedEvidence.unexpectedDirtyProtectedPaths,
+          evidence: recordedEvidence,
+        },
+      );
+    }
+    if (
+      Array.isArray(recordedEvidence.unexpectedCommittedProtectedPaths) &&
+      recordedEvidence.unexpectedCommittedProtectedPaths.length > 0
+    ) {
+      throw new VerificationGateError(
+        "PROTECTED_PATH_COMMITTED",
+        `Verification command committed protected test/config path(s): ${recordedEvidence.unexpectedCommittedProtectedPaths.join(", ")}`,
+        {
+          unexpectedCommittedProtectedPaths: recordedEvidence.unexpectedCommittedProtectedPaths,
           evidence: recordedEvidence,
         },
       );
@@ -590,6 +656,12 @@ export interface SetScopedTaskPolicyOptions extends ScopedCommandBaseOptions {
   readonly approvalRevision?: number;
   readonly acceptanceCommand: string;
   readonly maxVerifyAttempts?: number | null;
+  readonly allowedProtectedPaths?: readonly string[];
+  /** Explicit human opt-in to re-anchor baselineGitHeadSha to live HEAD (preserved by default once set). */
+  readonly refreshBaseline?: boolean;
+  readonly baselineGitHeadSha?: string | null;
+  /** Pre-approval baseline anchored only when the task previously had no baselineGitHeadSha. */
+  readonly defaultBaselineGitHeadSha?: string;
 }
 
 export function setScopedTaskPolicy(
@@ -624,6 +696,19 @@ export function setScopedTaskPolicy(
     }
     const effectiveExpectedRevision =
       expectedRevision ?? options.approvalRevision ?? existing.revision;
+    const actor = options.actor ?? defaultCliActor("cli:task:set-policy");
+    const explicitBaselineGitHeadSha =
+      options.baselineGitHeadSha !== undefined
+        ? options.baselineGitHeadSha
+        : options.refreshBaseline === true
+          ? readLiveGitHeadSha(bound.worktreePath)
+          : undefined;
+    const defaultBaselineGitHeadSha =
+      explicitBaselineGitHeadSha === undefined &&
+      existing.baselineGitHeadSha === null &&
+      existing.status === "ready"
+        ? (options.defaultBaselineGitHeadSha ?? readLiveGitHeadSha(bound.worktreePath))
+        : undefined;
     const result = store.setTaskAcceptancePolicy({
       projectId: bound.projectId,
       scopeId: bound.scopeId,
@@ -636,7 +721,16 @@ export function setScopedTaskPolicy(
       ...(options.maxVerifyAttempts !== undefined
         ? { maxVerifyAttempts: options.maxVerifyAttempts }
         : {}),
-      actor: options.actor ?? defaultCliActor("cli:task:set-policy"),
+      ...(explicitBaselineGitHeadSha !== undefined
+        ? { baselineGitHeadSha: explicitBaselineGitHeadSha }
+        : {}),
+      ...(defaultBaselineGitHeadSha !== undefined
+        ? { defaultBaselineGitHeadSha }
+        : {}),
+      ...(options.allowedProtectedPaths !== undefined
+        ? { allowedProtectedPaths: options.allowedProtectedPaths }
+        : {}),
+      actor,
       ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
     });
     return { ...result, scope: bound };
@@ -691,12 +785,30 @@ export function completeScopedTask(
       existing.verificationEvidenceJson !== null
         ? parseVerificationEvidenceStrict(existing.verificationEvidenceJson)
         : null;
-    const allowDirtyProtectedPaths: readonly string[] =
-      parsedEvidence?.allowDirtyProtectedPaths ?? [];
+    const allowDirtyProtectedPaths: readonly string[] = [
+      ...new Set(
+        [
+          ...existing.allowedProtectedPaths,
+          ...(parsedEvidence?.allowDirtyProtectedPaths ?? []),
+        ]
+          .map(normalizePosixRelPath)
+          .filter(Boolean),
+      ),
+    ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const allowCommittedProtectedPaths: readonly string[] = [
+      ...new Set(existing.allowedProtectedPaths.map(normalizePosixRelPath).filter(Boolean)),
+    ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
     let liveSnapshot: ReturnType<typeof computeWorktreeContentSnapshot>;
+    let unexpectedCommittedProtectedPaths: string[];
     try {
       liveSnapshot = computeWorktreeContentSnapshot(bound.worktreePath, bound.gitRef);
+      unexpectedCommittedProtectedPaths = findUnexpectedCommittedProtectedPaths({
+        worktreePath: bound.worktreePath,
+        baselineGitHeadSha: existing.baselineGitHeadSha,
+        currentGitHeadSha: liveSnapshot.gitHeadSha,
+        allowProtectedPaths: allowCommittedProtectedPaths,
+      });
     } catch (error) {
       if (error instanceof VerificationGateError) {
         let auditRecorded = false;
@@ -739,6 +851,12 @@ export function completeScopedTask(
       ecosystemLockDigests: liveSnapshot.ecosystemLockDigests,
       runtimeDigests: liveSnapshot.runtimeDigests,
       allowDirtyProtectedPaths,
+      ...(allowCommittedProtectedPaths.length > 0
+        ? { allowCommittedProtectedPaths }
+        : {}),
+      ...(existing.baselineGitHeadSha !== null
+        ? { baselineGitHeadSha: existing.baselineGitHeadSha }
+        : {}),
     });
 
     const result = store.completeTask({
@@ -751,6 +869,9 @@ export function completeScopedTask(
       currentContentTreeDigest: liveSnapshot.contentTreeDigest,
       currentCommandVersionDigest,
       unexpectedDirtyProtectedPaths,
+      ...(unexpectedCommittedProtectedPaths.length > 0
+        ? { unexpectedCommittedProtectedPaths }
+        : {}),
       actor,
       ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
     });

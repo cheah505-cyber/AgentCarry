@@ -43,7 +43,12 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
     button.danger { border-color: var(--err); color: var(--err); }
     pre { white-space: pre-wrap; word-break: break-word; background: #090c10; border: 1px solid var(--border); padding: 10px; border-radius: 6px; font-size: 12px; margin: 8px 0; }
     .grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-    @media (max-width: 900px) { main { grid-template-columns: 1fr; } .grid2 { grid-template-columns: 1fr; } }
+    .stat-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; margin-top: 10px; }
+    .stat-box { background: #090c10; border: 1px solid var(--border); border-radius: 6px; padding: 10px; }
+    .stat-label { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.4px; }
+    .stat-val { font-size: 15px; font-weight: 600; margin-top: 4px; }
+    select { background: #21262d; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; }
+    @media (max-width: 900px) { main { grid-template-columns: 1fr; } .grid2 { grid-template-columns: 1fr; } .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
   </style>
 </head>
 <body>
@@ -71,6 +76,7 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
     const APPROVALS_ENABLED = ${safeApprovalsEnabled};
     let selectedProjectId = null;
     let cachedApprovalSecret = "";
+    let detailRequestSeq = 0;
 
     document.getElementById("modeBadge").textContent = APPROVALS_ENABLED ? "Approvals Enabled (Out-of-Band Secret)" : "Read-Only Mode";
 
@@ -90,7 +96,16 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
 
     async function apiGet(path) {
       const res = await fetch(path, { credentials: "same-origin" });
-      if (!res.ok) throw new Error(await res.text());
+      if (!res.ok) {
+        const text = await res.text();
+        let message = text || ("HTTP " + res.status);
+        try {
+          const parsed = JSON.parse(text);
+          if (parsed && typeof parsed.error === "string") message = parsed.error;
+          else if (parsed && parsed.error && typeof parsed.error.message === "string") message = parsed.error.message;
+        } catch {}
+        throw new Error(message);
+      }
       return res.json();
     }
 
@@ -216,10 +231,77 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
       }
     }
 
+    function renderStatsCard(stats) {
+      const box = el("div", { className: "card" });
+      if (!stats) {
+        box.append(el("div", { className: "mono", text: "Read-only stats unavailable for this project." }));
+        return box;
+      }
+      const pb = stats.primeBudget;
+      let pbClass = "pill";
+      let pbBadge = "n/a";
+      let pbDetail = "";
+      if (pb.status === "ok") {
+        pbClass = pb.activeHandoffDropped ? "pill err" : (pb.budgetUsagePct >= 85 || pb.prunedItemCount > 0 ? "pill warn" : "pill ok");
+        pbBadge = pb.estimatedTotalTokens + "/" + pb.tokenBudget + " tok (" + pb.budgetUsagePct + "%)";
+        pbDetail = "static_prefix=" + pb.estimatedStaticPrefixTokens +
+          " | L1=" + pb.l1ActiveSlots + "/" + pb.l1MaxSlots + " (" + pb.l1EstimatedTokens + "/" + pb.l1MaxTokens + " tok)" +
+          " | L2_stored=" + pb.l2ScopedActiveSlots + "/" + pb.l2MaxSlots + " (cap=" + pb.l2PerPrimeBudget + ", paths_not_evaluated)" +
+          " | pruned=" + pb.prunedItemCount +
+          (pb.activeHandoffDropped ? " | WARNING: ACTIVE HANDOFF DROPPED" : "");
+      } else if (pb.status === "over_budget") {
+        pbClass = "pill err";
+        pbBadge = "OVER BUDGET (" + pb.requiredTokens + "/" + pb.tokenBudget + " tok)";
+        pbDetail = "WARNING: PRIME COULD NOT BE COMPILED" + (pb.activeHandoffDropped ? "; ACTIVE HANDOFF NOT DELIVERED" : "") +
+          " | static_prefix=" + pb.estimatedStaticPrefixTokens +
+          " | L1=" + pb.l1ActiveSlots + "/" + pb.l1MaxSlots + " (" + pb.l1EstimatedTokens + "/" + pb.l1MaxTokens + " tok)";
+      } else {
+        pbBadge = pb.status + " (" + pb.reason + ")";
+        pbDetail = "Prime budget preview is evaluated for a single live worktree scope.";
+      }
+
+      const passRateText = stats.verification.passRatePct === null ? "n/a" : (stats.verification.passRatePct + "%");
+      const rejEntries = Object.entries(stats.verification.completeRejectionReasons || {});
+      const rejSummary = rejEntries.length > 0 ? rejEntries.map(([k, v]) => k + "=" + v).join(", ") : "none";
+
+      box.append(
+        el("div", { className: "row" },
+          el("strong", { text: "Governance Stats & Prime Budget (" + (stats.scopeMode === "all_scopes" ? "all scopes" : (stats.scope.scopeId + " · " + stats.scope.gitRef)) + (stats.windowDays ? " · events: last " + stats.windowDays + "d" : " · events: all time") + ")" }),
+          el("span", { className: pbClass, text: "Prime: " + pbBadge })
+        ),
+        el("div", { className: "mono", style: "margin-top:6px;", text: pbDetail }),
+        el("div", { className: "stat-grid" },
+          el("div", { className: "stat-box" },
+            el("div", { className: "stat-label", text: "Tasks (current)" }),
+            el("div", { className: "stat-val", text: stats.tasks.done + "/" + stats.tasks.total + " done" }),
+            el("div", { className: "mono", text: "in_prog=" + stats.tasks.inProgress + " ready=" + stats.tasks.ready + " susp=" + stats.tasks.suspended })
+          ),
+          el("div", { className: "stat-box" },
+            el("div", { className: "stat-label", text: "Verification (events)" }),
+            el("div", { className: "stat-val", text: passRateText + " (" + stats.verification.passed + "P/" + stats.verification.failed + "F)" }),
+            el("div", { className: "mono", text: "done=" + stats.verification.completed + " rej=" + stats.verification.completeRejected + " (" + rejSummary + ")" })
+          ),
+          el("div", { className: "stat-box" },
+            el("div", { className: "stat-label", text: "Memory (current) & Handoffs" }),
+            el("div", { className: "stat-val", text: "L1=" + stats.memories.l1Active + " · L2=" + stats.memories.l2ScopedActive }),
+            el("div", { className: "mono", text: "prop=" + stats.memories.proposed + " quar=" + stats.memories.quarantined + " hoff=" + stats.handoffs.active + " (" + stats.handoffs.savedEvents + " saved)" })
+          ),
+          el("div", { className: "stat-box" },
+            el("div", { className: "stat-label", text: "Security & Audit (events)" }),
+            el("div", { className: "stat-val", text: stats.totalAuditEvents + " events" }),
+            el("div", { className: "mono", text: "secret_blk=" + stats.security.secretBlocks + " mem_quar=" + stats.security.memoryQuarantines + " trap=" + stats.security.promptInjectionQuarantines })
+          )
+        )
+      );
+      return box;
+    }
+
     async function loadProjectDetail(projectId) {
+      const detailSeq = ++detailRequestSeq;
       const pane = document.getElementById("detailPane");
       pane.textContent = "Loading...";
       const d = await apiGet("/api/projects/" + encodeURIComponent(projectId));
+      if (detailSeq !== detailRequestSeq) return;
       pane.textContent = "";
 
       pane.append(el("div", { className: "card" },
@@ -229,6 +311,54 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
         ),
         el("div", { className: "mono", text: "Root: " + d.project.canonicalRootPath + " | Budget: " + d.project.tokenBudget + " tokens | Scopes: " + d.scopes.length })
       ));
+
+      const statsHost = el("div", {});
+      const scopeSelect = el("select", {});
+      for (const s of d.scopes) {
+        const opt = el("option", { value: s.scopeId, text: s.scopeId + " (" + s.gitRef + ")" });
+        if (d.stats && d.stats.scopeMode === "current_scope" && d.stats.scope.scopeId === s.scopeId) {
+          opt.selected = true;
+        }
+        scopeSelect.append(opt);
+      }
+      const allOpt = el("option", { value: "__ALL__", text: "All Scopes" });
+      if (!d.stats || d.stats.scopeMode === "all_scopes") allOpt.selected = true;
+      scopeSelect.append(allOpt);
+
+      const daysSelect = el("select", {});
+      for (const [val, label] of [["", "Events: All Time"], ["7", "Events: Last 7d"], ["14", "Events: Last 14d"], ["30", "Events: Last 30d"]]) {
+        daysSelect.append(el("option", { value: val, text: label }));
+      }
+
+      let statsRequestSeq = 0;
+      async function reloadStats() {
+        const seq = ++statsRequestSeq;
+        const qs = new URLSearchParams();
+        if (scopeSelect.value === "__ALL__") qs.set("allScopes", "1");
+        else if (scopeSelect.value) qs.set("scopeId", scopeSelect.value);
+        if (daysSelect.value) qs.set("days", daysSelect.value);
+        try {
+          const fresh = await apiGet("/api/projects/" + encodeURIComponent(projectId) + "/stats?" + qs.toString());
+          if (seq !== statsRequestSeq || detailSeq !== detailRequestSeq) return;
+          statsHost.textContent = "";
+          statsHost.append(renderStatsCard(fresh));
+        } catch (err) {
+          if (seq !== statsRequestSeq || detailSeq !== detailRequestSeq) return;
+          statsHost.textContent = "";
+          statsHost.append(el("div", { className: "card mono", text: "Stats error: " + err.message }));
+        }
+      }
+      scopeSelect.addEventListener("change", reloadStats);
+      daysSelect.addEventListener("change", reloadStats);
+
+      pane.append(
+        el("div", { className: "row", style: "margin-bottom:8px;" },
+          el("h2", { style: "margin:0;", text: "Read-Only Governance Stats & Prime Budget" }),
+          el("div", { className: "row" }, scopeSelect, daysSelect)
+        ),
+        statsHost
+      );
+      statsHost.append(renderStatsCard(d.stats));
 
       pane.append(el("h2", { text: "Memory Proposals & L1 Governance (" + d.memories.length + ")" }));
       if (!d.memories.length) {

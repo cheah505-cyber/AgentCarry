@@ -77,6 +77,10 @@ export interface TaskRecord {
   readonly claimedAt: string | null;
   readonly acceptanceCommand: string | null;
   readonly maxVerifyAttempts: number | null;
+  /** Git HEAD SHA anchored when task acceptance policy was set; guards against unauthorized committed protected-path edits. */
+  readonly baselineGitHeadSha: string | null;
+  /** Human-approved exact protected test/config paths authorized for modification under this task. */
+  readonly allowedProtectedPaths: readonly string[];
   readonly verificationEvidenceJson: string | null;
   readonly resumeTrigger: string | null;
   readonly discoveredFromTaskId: string | null;
@@ -202,6 +206,10 @@ export interface CreateTaskInput {
   readonly priority?: TaskPriority;
   readonly acceptanceCommand?: string;
   readonly maxVerifyAttempts?: number;
+  readonly baselineGitHeadSha?: string;
+  /** Runtime-captured default baseline excluded from idempotency fingerprint so v7/v8 retries stay idempotent. */
+  readonly defaultBaselineGitHeadSha?: string;
+  readonly allowedProtectedPaths?: readonly string[];
   readonly discoveredFromTaskId?: string;
   readonly adrRef?: string;
   readonly actor: ActorContext;
@@ -228,6 +236,7 @@ export interface CompleteTaskInput {
   readonly currentContentTreeDigest: string;
   readonly currentCommandVersionDigest: string;
   readonly unexpectedDirtyProtectedPaths: readonly string[];
+  readonly unexpectedCommittedProtectedPaths?: readonly string[];
   readonly actor: ActorContext;
   readonly idempotencyKey?: string;
 }
@@ -290,6 +299,13 @@ export interface SetTaskAcceptancePolicyInput {
   readonly approvalRevision?: number;
   readonly acceptanceCommand: string;
   readonly maxVerifyAttempts?: number | null;
+  readonly baselineGitHeadSha?: string | null;
+  /**
+   * Implicit baseline anchored only when the task previously had no baselineGitHeadSha.
+   * Excluded from the idempotency fingerprint so identical replays without `--refresh-baseline` succeed.
+   */
+  readonly defaultBaselineGitHeadSha?: string;
+  readonly allowedProtectedPaths?: readonly string[];
   readonly actor: ActorContext;
   readonly idempotencyKey?: string;
 }

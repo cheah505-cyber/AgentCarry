@@ -2,6 +2,8 @@ export const MAX_ACCEPTANCE_COMMAND_LENGTH = 512;
 export const MAX_VERIFY_SEED_LENGTH = 128;
 export const MAX_VERIFY_ATTEMPTS_LIMIT = 1000;
 export const MAX_FUTURE_CLOCK_SKEW_MS = 5 * 60 * 1000;
+export const MAX_ALLOWED_PROTECTED_PATHS = 32;
+export const MAX_ALLOWED_PROTECTED_PATH_LENGTH = 256;
 
 const SAFE_ENTITY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
 
@@ -44,6 +46,8 @@ export type VerificationGateErrorCode =
   | "ISOLATED_WORKTREE_REQUIRES_CLEAN_TREE"
   | "GIT_INDEX_FLAGGED_PATHS"
   | "PROTECTED_PATH_DIRTY"
+  | "PROTECTED_PATH_COMMITTED"
+  | "INVALID_ALLOWED_PROTECTED_PATH"
   | "VERIFICATION_EVIDENCE_STALE"
   | "INVALID_VERIFICATION_TIMESTAMP"
   | "INVALID_VERIFICATION_EVIDENCE"
@@ -63,6 +67,8 @@ export const VERIFICATION_GATE_ERROR_CODES: ReadonlySet<VerificationGateErrorCod
   "ISOLATED_WORKTREE_REQUIRES_CLEAN_TREE",
   "GIT_INDEX_FLAGGED_PATHS",
   "PROTECTED_PATH_DIRTY",
+  "PROTECTED_PATH_COMMITTED",
+  "INVALID_ALLOWED_PROTECTED_PATH",
   "VERIFICATION_EVIDENCE_STALE",
   "INVALID_VERIFICATION_TIMESTAMP",
   "INVALID_VERIFICATION_EVIDENCE",
@@ -203,14 +209,29 @@ export function parseVerificationEvidenceStrict(rawJson: string): VerificationEv
   if (obj.isolatedWorktree !== undefined && typeof obj.isolatedWorktree !== "boolean") {
     return null;
   }
+  if (
+    obj.baselineGitHeadSha !== undefined &&
+    obj.baselineGitHeadSha !== null &&
+    typeof obj.baselineGitHeadSha !== "string"
+  ) {
+    return null;
+  }
+  if (
+    obj.unexpectedCommittedProtectedPaths !== undefined &&
+    !isStringArray(obj.unexpectedCommittedProtectedPaths)
+  ) {
+    return null;
+  }
   // Contradictory passing evidence (e.g. passed=true with non-zero exitCode, non-null signal,
-  // content mutation, or dirty protected paths) cannot be produced by the real verifier.
+  // content mutation, or unexpected dirty/committed protected paths) cannot be produced by the real verifier.
   if (
     obj.passed === true &&
     (obj.exitCode !== 0 ||
       obj.signal !== null ||
       obj.mutatedDuringVerify === true ||
-      (obj.unexpectedDirtyProtectedPaths as readonly string[]).length > 0)
+      (obj.unexpectedDirtyProtectedPaths as readonly string[]).length > 0 ||
+      (Array.isArray(obj.unexpectedCommittedProtectedPaths) &&
+        obj.unexpectedCommittedProtectedPaths.length > 0))
   ) {
     return null;
   }
@@ -262,6 +283,10 @@ export interface VerificationEvidence {
   readonly seed?: string | null;
   /** True when acceptance verification executed inside a detached temporary Git worktree ([VERIFY-02]). */
   readonly isolatedWorktree?: boolean;
+  /** Task-anchored baseline Git HEAD SHA used to audit committed protected-path changes since task policy setup. */
+  readonly baselineGitHeadSha?: string | null;
+  /** Protected test/config paths modified in commits between baselineGitHeadSha and HEAD without human authorization. */
+  readonly unexpectedCommittedProtectedPaths?: readonly string[];
 }
 
 export function validateVerifySeed(rawSeed: string): string {
@@ -540,4 +565,118 @@ export function findUnexpectedDirtyProtectedPaths(
     }
   }
   return [...new Set(unexpected)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+const VALID_GIT_SHA_RE = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
+export function validateBaselineGitHeadSha(rawSha: string): string {
+  if (typeof rawSha !== "string") {
+    throw new VerificationGateError(
+      "INVALID_VERIFICATION_EVIDENCE",
+      "baselineGitHeadSha must be a string",
+    );
+  }
+  const trimmed = rawSha.trim();
+  if (trimmed === "UNBORN" || VALID_GIT_SHA_RE.test(trimmed)) {
+    return trimmed;
+  }
+  throw new VerificationGateError(
+    "INVALID_VERIFICATION_EVIDENCE",
+    'Invalid baselineGitHeadSha: expected 40/64-hex Git SHA or "UNBORN"',
+  );
+}
+
+/**
+ * Governance manifests and CI workflow pipelines are permanently non-exemptible
+ * in task-level allowedProtectedPaths policy.
+ */
+export function isNeverAllowlistableProtectedPath(normalizedPath: string): boolean {
+  const lower = normalizedPath.toLowerCase();
+  return (
+    lower === ".agentcarry" ||
+    lower.startsWith(".agentcarry/") ||
+    lower.startsWith(".github/workflows/")
+  );
+}
+
+/**
+ * Validates and deterministically normalizes human-approved task-level allowed
+ * protected paths (exact repo-relative POSIX paths only; no wildcards, no traversal,
+ * no control/Bidi chars, and never governance manifests or CI workflow files).
+ */
+export function validateAllowedProtectedPaths(rawPaths: readonly string[]): string[] {
+  if (!Array.isArray(rawPaths)) {
+    throw new VerificationGateError(
+      "INVALID_ALLOWED_PROTECTED_PATH",
+      "allowedProtectedPaths must be an array of strings",
+    );
+  }
+  if (rawPaths.length > MAX_ALLOWED_PROTECTED_PATHS) {
+    throw new VerificationGateError(
+      "INVALID_ALLOWED_PROTECTED_PATH",
+      `allowedProtectedPaths cannot exceed ${MAX_ALLOWED_PROTECTED_PATHS} entries`,
+    );
+  }
+  const normalizedSet = new Set<string>();
+  for (const raw of rawPaths) {
+    if (typeof raw !== "string") {
+      throw new VerificationGateError(
+        "INVALID_ALLOWED_PROTECTED_PATH",
+        "Each allowed protected path must be a string",
+      );
+    }
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) {
+      throw new VerificationGateError(
+        "INVALID_ALLOWED_PROTECTED_PATH",
+        "Allowed protected path must not be empty",
+      );
+    }
+    if (trimmed.length > MAX_ALLOWED_PROTECTED_PATH_LENGTH) {
+      throw new VerificationGateError(
+        "INVALID_ALLOWED_PROTECTED_PATH",
+        `Allowed protected path exceeds ${MAX_ALLOWED_PROTECTED_PATH_LENGTH} characters`,
+      );
+    }
+    if (UNSAFE_COMMAND_CONTROL_OR_BIDI_RE.test(trimmed)) {
+      throw new VerificationGateError(
+        "INVALID_ALLOWED_PROTECTED_PATH",
+        "Allowed protected path must not contain control, newline, NUL, or bidirectional override characters",
+      );
+    }
+    if (trimmed.includes("\\") || trimmed.startsWith("/") || /^[A-Za-z]:/.test(trimmed)) {
+      throw new VerificationGateError(
+        "INVALID_ALLOWED_PROTECTED_PATH",
+        `Allowed protected path "${trimmed}" must be a repository-relative POSIX path`,
+      );
+    }
+    if (/[*?[\]{}]/.test(trimmed)) {
+      throw new VerificationGateError(
+        "INVALID_ALLOWED_PROTECTED_PATH",
+        `Allowed protected path "${trimmed}" must be an exact file path (wildcards/globs are forbidden)`,
+      );
+    }
+    const norm = normalizePosixRelPath(trimmed);
+    const segments = norm.split("/");
+    if (norm.length === 0 || segments.some((s) => s.length === 0 || s === "." || s === "..")) {
+      throw new VerificationGateError(
+        "INVALID_ALLOWED_PROTECTED_PATH",
+        `Allowed protected path "${trimmed}" contains invalid path traversal or empty segments`,
+      );
+    }
+    if (isNeverAllowlistableProtectedPath(norm)) {
+      throw new VerificationGateError(
+        "INVALID_ALLOWED_PROTECTED_PATH",
+        `Governance/CI path "${norm}" cannot be allowlisted in task policy`,
+      );
+    }
+    if (!isProtectedTestOrConfigPath(norm)) {
+      throw new VerificationGateError(
+        "INVALID_ALLOWED_PROTECTED_PATH",
+        `Path "${norm}" is not a protected test/config path and does not require allowlisting`,
+      );
+    }
+    normalizedSet.add(norm);
+  }
+  return [...normalizedSet].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 }

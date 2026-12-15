@@ -18,7 +18,9 @@ import {
   suspendScopedTask,
   updateScopedTask,
   VerificationGateError,
+  readLiveGitHeadSha,
   validateAcceptanceCommand,
+  validateAllowedProtectedPaths,
   verifyScopedTask,
   type BoundScopeResolution,
   type TaskPriority,
@@ -140,11 +142,11 @@ Save Options:
 `;
 
 const TASK_HELP_TEXT = `Usage:
-  ac task add <title> [--id <id>] [--priority P0|P1|P2|P3] [--acceptance <cmd> [--max-attempts <n> | --strict-first-pass] --human-approved-policy] [--discovered-from <taskId>] [--adr-ref <path>] [common]
+  ac task add <title> [--id <id>] [--priority P0|P1|P2|P3] [--acceptance <cmd> [--max-attempts <n> | --strict-first-pass] [--allow-protected-path <path>...] --human-approved-policy] [--discovered-from <taskId>] [--adr-ref <path>] [common]
   ac task list [--all | --status ready|in_progress|suspended|done|archived] [common]
                                    (defaults to active tasks: in_progress, ready, suspended; MCP carry_task_list returns all statuses)
   ac task update <taskId> --expected-revision <n> [--title <text>] [--priority P0|P1|P2|P3] [--adr-ref <path> | --clear-adr-ref] [common]
-  ac task set-policy <taskId> --acceptance <cmd> [--max-attempts <n> | --strict-first-pass | --clear-max-attempts] --human-approved-policy [--expected-revision <n>] [common]
+  ac task set-policy <taskId> --acceptance <cmd> [--max-attempts <n> | --strict-first-pass | --clear-max-attempts] [--allow-protected-path <path>... | --clear-allowed-protected-paths] [--refresh-baseline] --human-approved-policy [--expected-revision <n>] [common]
   ac task cancel <taskId> --reason <text> [--expected-revision <n>] [common]
   ac task show <taskId> [common]
   ac task claim <taskId> [--expected-revision <n>] [common]
@@ -386,15 +388,27 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
     ? parsed.values["allow-dirty-path"].filter((v): v is string => typeof v === "string")
     : [];
 
+  if (allowDirtyPaths.length > 0) {
+    const dirtyPathSecrets = scanFieldsForSecrets({
+      allowDirtyProtectedPaths: allowDirtyPaths.join("\n"),
+    });
+    if (dirtyPathSecrets.length > 0) {
+      io.stderr(
+        `ac verify blocked: high-confidence secret pattern detected (${dirtyPathSecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never displayed or stored.\n`,
+      );
+      return 1;
+    }
+  }
+
   const actor = buildCliActor({
     io,
     humanApprovedPolicy: parsed.values["human-approved-policy"] === true,
     approvalRequest: {
       action: "task.verify.allow_dirty_protected_paths",
-      summary: `Allow dirty protected test/config paths while verifying task "${taskId}"`,
+      summary: `Allow dirty protected test/config paths while verifying task "${sanitizeTerminalInline(taskId)}"`,
       details:
         allowDirtyPaths.length > 0
-          ? allowDirtyPaths.map((p) => `allow_dirty_path=${p}`)
+          ? allowDirtyPaths.map((p) => `allow_dirty_path=${sanitizeTerminalInline(p)}`)
           : ["(no dirty paths specified)"],
     },
     ...(typeof parsed.values["actor-id"] === "string"
@@ -463,6 +477,11 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
             : []),
           ...(ev.seed ? [`  Seed:    ${ev.seed}`] : []),
           ...(ev.isolatedWorktree ? ["  Isolated: true (detached worktree)"] : []),
+          ...(result.record.baselineGitHeadSha === null
+            ? [
+                `  Baseline: (none — legacy task; committed protected-path audit inactive until: ac task set-policy ${sanitizeTerminalInline(result.record.taskId)} --acceptance "<cmd>" --refresh-baseline --human-approved-policy)`,
+              ]
+            : []),
           `  Rev:     ${result.record.revision}`,
           ...failureOutputLines,
           "Note: Verification binds content tree and command version; governance guardrails are not an OS sandbox.",
@@ -518,6 +537,7 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
           acceptance: { type: "string" },
           "max-attempts": { type: "string" },
           "strict-first-pass": { type: "boolean", default: false },
+          "allow-protected-path": { type: "string", multiple: true },
           "human-approved-policy": { type: "boolean", default: false },
           "discovered-from": { type: "string" },
           "adr-ref": { type: "string" },
@@ -566,12 +586,25 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
       typeof parsedRetryPolicy.maxVerifyAttempts === "number"
         ? parsedRetryPolicy.maxVerifyAttempts
         : undefined;
+    const rawAllowedProtectedPaths = Array.isArray(parsed.values["allow-protected-path"])
+      ? parsed.values["allow-protected-path"].filter((v): v is string => typeof v === "string")
+      : [];
+    let validatedAllowedProtectedPaths: string[] | undefined;
+
+    if (rawAllowedProtectedPaths.length > 0 && typeof parsed.values.acceptance !== "string") {
+      io.stderr(`"ac task add": --allow-protected-path requires --acceptance <cmd>\n`);
+      return 2;
+    }
 
     let preloadedAddScope: BoundScopeResolution | undefined;
+    let addBaselineHead: string | undefined;
     if (parsed.values["human-approved-policy"] === true) {
       const addPreSecrets = scanFieldsForSecrets({
         title,
         ...(typeof parsed.values.acceptance === "string" ? { acceptance: parsed.values.acceptance } : {}),
+        ...(rawAllowedProtectedPaths.length > 0
+          ? { allowedProtectedPaths: rawAllowedProtectedPaths.join("\n") }
+          : {}),
         ...(typeof parsed.values.id === "string" ? { taskId: parsed.values.id } : {}),
         ...(typeof parsed.values["discovered-from"] === "string"
           ? { discoveredFrom: parsed.values["discovered-from"] }
@@ -596,11 +629,22 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
           return 1;
         }
       }
+      if (rawAllowedProtectedPaths.length > 0) {
+        try {
+          validatedAllowedProtectedPaths = validateAllowedProtectedPaths(rawAllowedProtectedPaths);
+        } catch (error) {
+          io.stderr(`ac task add failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
+          return 1;
+        }
+      }
       try {
         preloadedAddScope = resolveBoundScope({
           ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
           ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
         });
+        if (typeof parsed.values.acceptance === "string") {
+          addBaselineHead = readLiveGitHeadSha(preloadedAddScope.worktreePath);
+        }
       } catch (error) {
         io.stderr(`ac task add failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
         return 1;
@@ -619,6 +663,10 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
           ...(preloadedAddScope ? formatScopeApprovalDetails(preloadedAddScope) : []),
           `acceptance_command=${typeof parsed.values.acceptance === "string" ? sanitizeTerminalInline(parsed.values.acceptance) : "(none)"}`,
           ...(maxVerifyAttempts !== undefined ? [`max_verify_attempts=${maxVerifyAttempts}`] : []),
+          ...(validatedAllowedProtectedPaths && validatedAllowedProtectedPaths.length > 0
+            ? [`allowed_protected_paths=${validatedAllowedProtectedPaths.map(sanitizeTerminalInline).join(", ")}`]
+            : []),
+          ...(addBaselineHead !== undefined ? [`baseline_git_head=${addBaselineHead}`] : []),
           ...(typeof parsed.values.id === "string" ? [`task_id=${sanitizeTerminalInline(parsed.values.id)}`] : []),
         ],
       },
@@ -656,6 +704,12 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
           ? { acceptanceCommand: parsed.values.acceptance }
           : {}),
         ...(maxVerifyAttempts !== undefined ? { maxVerifyAttempts } : {}),
+        ...(addBaselineHead !== undefined ? { defaultBaselineGitHeadSha: addBaselineHead } : {}),
+        ...(validatedAllowedProtectedPaths !== undefined
+          ? { allowedProtectedPaths: validatedAllowedProtectedPaths }
+          : rawAllowedProtectedPaths.length > 0
+            ? { allowedProtectedPaths: rawAllowedProtectedPaths }
+            : {}),
         ...(typeof parsed.values["discovered-from"] === "string"
           ? { discoveredFromTaskId: parsed.values["discovered-from"] }
           : {}),
@@ -839,6 +893,9 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
           "max-attempts": { type: "string" },
           "strict-first-pass": { type: "boolean", default: false },
           "clear-max-attempts": { type: "boolean", default: false },
+          "allow-protected-path": { type: "string", multiple: true },
+          "clear-allowed-protected-paths": { type: "boolean", default: false },
+          "refresh-baseline": { type: "boolean", default: false },
           "human-approved-policy": { type: "boolean", default: false },
           "expected-revision": { type: "string" },
           "actor-id": { type: "string" },
@@ -896,6 +953,17 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
       return 2;
     }
     const maxVerifyAttempts = parsedRetryPolicy.maxVerifyAttempts;
+    const rawPolicyAllowedPaths = Array.isArray(parsed.values["allow-protected-path"])
+      ? parsed.values["allow-protected-path"].filter((v): v is string => typeof v === "string")
+      : [];
+    const clearAllowedProtectedPaths = parsed.values["clear-allowed-protected-paths"] === true;
+    const refreshBaseline = parsed.values["refresh-baseline"] === true;
+    if (clearAllowedProtectedPaths && rawPolicyAllowedPaths.length > 0) {
+      io.stderr(
+        `"ac task set-policy": --clear-allowed-protected-paths cannot be combined with --allow-protected-path\n`,
+      );
+      return 2;
+    }
     if (parsed.values["human-approved-policy"] !== true) {
       io.stderr(
         `"ac task set-policy" requires --human-approved-policy (interactive human TTY approval)\n`,
@@ -908,6 +976,9 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
     const preApprovalSecrets = scanFieldsForSecrets({
       taskId,
       acceptanceCommand,
+      ...(rawPolicyAllowedPaths.length > 0
+        ? { allowedProtectedPaths: rawPolicyAllowedPaths.join("\n") }
+        : {}),
       ...(typeof parsed.values["actor-id"] === "string" ? { actorId: parsed.values["actor-id"] } : {}),
       ...(typeof parsed.values["idempotency-key"] === "string"
         ? { idempotencyKey: parsed.values["idempotency-key"] }
@@ -925,6 +996,17 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
     } catch (error) {
       io.stderr(`ac task set-policy failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
       return 1;
+    }
+    let validatedPolicyAllowedPaths: string[] | undefined;
+    if (clearAllowedProtectedPaths) {
+      validatedPolicyAllowedPaths = [];
+    } else if (rawPolicyAllowedPaths.length > 0) {
+      try {
+        validatedPolicyAllowedPaths = validateAllowedProtectedPaths(rawPolicyAllowedPaths);
+      } catch (error) {
+        io.stderr(`ac task set-policy failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
+        return 1;
+      }
     }
 
     // Preload full scope + task snapshot read-only before prompting human for APPROVE so
@@ -971,6 +1053,22 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
       return 1;
     }
 
+    const shouldAutoAnchorBaseline =
+      !refreshBaseline &&
+      preloadedTask.baselineGitHeadSha === null &&
+      preloadedTask.status === "ready";
+    let liveHeadForPrompt: string | undefined;
+    if (refreshBaseline || shouldAutoAnchorBaseline) {
+      try {
+        liveHeadForPrompt = readLiveGitHeadSha(preloadedScope.worktreePath);
+      } catch (error) {
+        io.stderr(
+          `ac task set-policy failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`,
+        );
+        return 1;
+      }
+    }
+
     const actor = buildCliActor({
       io,
       humanApprovedPolicy: true,
@@ -988,6 +1086,26 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
             : maxVerifyAttempts !== undefined
               ? [`max_verify_attempts=${maxVerifyAttempts}`]
               : []),
+          ...(validatedPolicyAllowedPaths !== undefined
+            ? [
+                `allowed_protected_paths=${validatedPolicyAllowedPaths.length > 0 ? validatedPolicyAllowedPaths.map(sanitizeTerminalInline).join(", ") : "(cleared)"}`,
+              ]
+            : []),
+          ...(refreshBaseline && liveHeadForPrompt !== undefined
+            ? [
+                `baseline_git_head=${preloadedTask.baselineGitHeadSha ?? "(none)"} -> ${liveHeadForPrompt}`,
+                `baseline_warning=WARNING: anchoring/refreshing baseline to live HEAD treats all commits up to ${liveHeadForPrompt.slice(0, 12)} as authorized`,
+              ]
+            : shouldAutoAnchorBaseline && liveHeadForPrompt !== undefined
+              ? [
+                  `baseline_git_head=(none) -> ${liveHeadForPrompt}`,
+                  `baseline_note=Initial baseline anchor treats commits up to ${liveHeadForPrompt.slice(0, 12)} as authorized`,
+                ]
+              : preloadedTask.baselineGitHeadSha === null
+                ? [
+                    `baseline_git_head=(none; preserved on ${preloadedTask.status} legacy task — pass --refresh-baseline after reviewing prior commits to anchor)`,
+                  ]
+                : []),
         ],
       },
       ...(typeof parsed.values["actor-id"] === "string"
@@ -1020,6 +1138,14 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
         approvalRevision: preloadedTask.revision,
         acceptanceCommand: validatedAcceptance,
         ...(maxVerifyAttempts !== undefined ? { maxVerifyAttempts } : {}),
+        ...(validatedPolicyAllowedPaths !== undefined
+          ? { allowedProtectedPaths: validatedPolicyAllowedPaths }
+          : {}),
+        ...(refreshBaseline && liveHeadForPrompt !== undefined
+          ? { refreshBaseline: true, baselineGitHeadSha: liveHeadForPrompt }
+          : shouldAutoAnchorBaseline && liveHeadForPrompt !== undefined
+            ? { defaultBaselineGitHeadSha: liveHeadForPrompt }
+            : {}),
         actor,
         ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
       });
@@ -1079,6 +1205,12 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
             `  Claimed By: ${t.claimedByActorId ?? "none"}`,
             `  Acceptance: ${t.acceptanceCommand ?? "none"}`,
             ...(t.maxVerifyAttempts !== null ? [`  Max Attempts: ${t.maxVerifyAttempts}`] : []),
+            ...(t.baselineGitHeadSha !== null
+              ? [`  Baseline HEAD: ${t.baselineGitHeadSha}`]
+              : []),
+            ...(t.allowedProtectedPaths.length > 0
+              ? [`  Allowed Protected Paths: ${t.allowedProtectedPaths.join(", ")}`]
+              : []),
             ...(t.adrRef ? [`  ADR Ref:    ${t.adrRef}`] : []),
             ...(t.discoveredFromTaskId ? [`  From Task:  ${t.discoveredFromTaskId}`] : []),
             ...(t.resumeTrigger ? [`  Resume:     ${t.resumeTrigger}`] : []),

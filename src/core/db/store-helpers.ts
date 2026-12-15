@@ -113,6 +113,20 @@ export function mapScopeRow(row: Record<string, unknown>): ScopeRecord {
 }
 
 export function mapTaskRow(row: Record<string, unknown>): TaskRecord {
+  let allowedProtectedPaths: string[] = [];
+  if (
+    typeof row.allowed_protected_paths_json === "string" &&
+    row.allowed_protected_paths_json.length > 0
+  ) {
+    try {
+      const parsed: unknown = JSON.parse(row.allowed_protected_paths_json);
+      if (Array.isArray(parsed)) {
+        allowedProtectedPaths = parsed.filter((p): p is string => typeof p === "string");
+      }
+    } catch {
+      allowedProtectedPaths = [];
+    }
+  }
   return {
     taskId: String(row.task_id),
     workspaceId: String(row.workspace_id),
@@ -128,6 +142,11 @@ export function mapTaskRow(row: Record<string, unknown>): TaskRecord {
       row.max_verify_attempts === null || row.max_verify_attempts === undefined
         ? null
         : Number(row.max_verify_attempts),
+    baselineGitHeadSha:
+      row.baseline_git_head_sha === null || row.baseline_git_head_sha === undefined
+        ? null
+        : String(row.baseline_git_head_sha),
+    allowedProtectedPaths,
     verificationEvidenceJson:
       row.verification_evidence_json === null ? null : String(row.verification_evidence_json),
     resumeTrigger: row.resume_trigger === null ? null : String(row.resume_trigger),
@@ -383,6 +402,10 @@ export function computeTaskContentHash(args: {
   readonly acceptanceCommand: string | null;
   /** Omitted (undefined) when null so v6 task content_hash values remain 100% compatible after v7 upgrade. */
   readonly maxVerifyAttempts?: number;
+  /** Omitted (undefined) when null so v7 task content_hash values remain 100% compatible after v8 upgrade. */
+  readonly baselineGitHeadSha?: string;
+  /** Omitted (undefined) when empty so v7 task content_hash values remain 100% compatible after v8 upgrade. */
+  readonly allowedProtectedPathsJson?: string;
   readonly verificationEvidenceJson: string | null;
   readonly resumeTrigger: string | null;
   readonly discoveredFromTaskId: string | null;

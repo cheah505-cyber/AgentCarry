@@ -21,6 +21,7 @@ const GIT_ENV_STRIP_KEYS = [
   "GIT_SUPER_PREFIX",
   "GIT_CEILING_DIRECTORIES",
   "GIT_DISCOVERY_ACROSS_FILESYSTEM",
+  "GIT_REPLACE_REF_BASE",
 ] as const;
 
 const CLONE_INSTANCE_FILE = "agentcarry-clone-id";
@@ -65,6 +66,8 @@ export function buildSanitizedGitEnv(): NodeJS.ProcessEnv {
   }
   // Prevent read-only git probes from acquiring optional index locks (SG-01).
   env.GIT_OPTIONAL_LOCKS = "0";
+  // Disable `git replace` object spoofing so baseline/HEAD diffs always inspect real Git objects.
+  env.GIT_NO_REPLACE_OBJECTS = "1";
   return env;
 }
 

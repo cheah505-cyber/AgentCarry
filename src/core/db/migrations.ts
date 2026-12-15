@@ -18,7 +18,7 @@ export interface MigrationRunResult {
   readonly currentVersion: number;
 }
 
-export const SCHEMA_VERSION = 7;
+export const SCHEMA_VERSION = 8;
 
 function runV2Upgrade(db: DbAdapter): void {
   const scopeCols = db.all<{ name: string }>("PRAGMA table_info(scopes)");
@@ -392,6 +392,19 @@ function runV7Upgrade(db: DbAdapter): void {
   }
 }
 
+function runV8Upgrade(db: DbAdapter): void {
+  const cols = db.all<{ name: string }>("PRAGMA table_info(tasks)");
+  const colNames = new Set(cols.map((c) => String(c.name)));
+  if (!colNames.has("baseline_git_head_sha")) {
+    db.exec("ALTER TABLE tasks ADD COLUMN baseline_git_head_sha TEXT NULL;");
+  }
+  if (!colNames.has("allowed_protected_paths_json")) {
+    db.exec(
+      "ALTER TABLE tasks ADD COLUMN allowed_protected_paths_json TEXT NOT NULL DEFAULT '[]';",
+    );
+  }
+}
+
 export const CORE_MIGRATIONS: readonly Migration[] = [
   {
     version: 1,
@@ -553,6 +566,11 @@ export const CORE_MIGRATIONS: readonly Migration[] = [
     version: 7,
     name: "v121_task_verify_attempts_policy",
     up: runV7Upgrade,
+  },
+  {
+    version: 8,
+    name: "v15_task_protected_path_policy",
+    up: runV8Upgrade,
   },
 ];
 

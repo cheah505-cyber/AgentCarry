@@ -9,19 +9,26 @@ import {
   EntityNotFoundError,
   RevisionConflictError,
   StoreError,
+  computeScopedStatsInReadTx,
+  deriveScopeId,
   estimatePrimeBaseOverheadTokens,
   exportProjectIndex,
   openNodeSqliteAdapter,
+  readExistingManifest,
+  readLocalInstanceIdentity,
   resolveAgentCarryHome,
+  resolveGitContext,
   resolveProjectDbPath,
   runDoctor,
   runMigrations,
   type ActorContext,
   type AuditEventRecord,
+  type BoundScopeResolution,
   type CapsuleRecord,
   type MemoryEntryRecord,
   type ProjectRecord,
   type ScopeRecord,
+  type ScopedStatsSummary,
   type TaskRecord,
 } from "../core/index.js";
 import { SecurityGateError } from "../security/index.js";
@@ -68,6 +75,7 @@ export interface UiProjectDetail {
   readonly memories: readonly MemoryEntryRecord[];
   readonly capsules: readonly CapsuleRecord[];
   readonly auditEvents: readonly AuditEventRecord[];
+  readonly stats: ScopedStatsSummary | null;
 }
 
 export interface StartLocalUiServerOptions {
@@ -265,7 +273,171 @@ function listAllRegisteredProjects(homeDir?: string): UiProjectSummary[] {
   return summaries;
 }
 
-function loadProjectDetail(projectId: string, homeDir?: string): UiProjectDetail | null {
+function buildUiBoundScope(args: {
+  readonly project: ProjectRecord;
+  readonly scope: ScopeRecord | null;
+  readonly dbPath: string;
+}): BoundScopeResolution {
+  const { project, scope, dbPath } = args;
+  const worktreePath = scope?.worktreePath ?? project.canonicalRootPath;
+  const cloneRootPath = scope?.cloneRootPath ?? project.canonicalRootPath;
+  // Honor live manifest tokenBudget when available on disk (matching `ac prime` & `ac stats`),
+  // falling back cleanly to the stored project.tokenBudget when the worktree is absent.
+  let tokenBudget = project.tokenBudget;
+  if (existsSync(worktreePath)) {
+    try {
+      const existing = readExistingManifest(worktreePath);
+      if (existing && existing.manifest.projectId === project.projectId) {
+        tokenBudget = existing.manifest.tokenBudget;
+      }
+    } catch {
+      // Keep DB tokenBudget on unreadable/legacy manifest without mutating disk.
+    }
+  }
+  return {
+    projectId: project.projectId,
+    slug: project.slug,
+    tokenBudget,
+    scopeId: scope?.scopeId ?? "ui_readonly_all_scopes",
+    cloneInstanceId: scope?.cloneInstanceId ?? "ui_readonly_all_scopes",
+    worktreeInstanceId: scope?.worktreeInstanceId ?? "ui_readonly_all_scopes",
+    worktreePath,
+    cloneRootPath,
+    gitRef: scope?.gitRef ?? "HEAD",
+    dbPath,
+  };
+}
+
+function selectPreferredScope(args: {
+  readonly projectId: string;
+  readonly scopes: readonly ScopeRecord[];
+  readonly preferredScopeId?: string;
+  readonly preferredCwd?: string;
+}): ScopeRecord | null {
+  const { projectId, scopes, preferredScopeId, preferredCwd } = args;
+  if (scopes.length === 0) {
+    return null;
+  }
+  if (preferredScopeId !== undefined) {
+    return scopes.find((s) => s.scopeId === preferredScopeId) ?? null;
+  }
+  if (preferredCwd) {
+    try {
+      // Strictly filesystem/Git read-only scope derivation matched directly against the
+      // already-loaded `scopes` array — opens ZERO additional SQLite connections so the
+      // entire HTTP request stays strictly within one BEGIN DEFERRED read snapshot.
+      const git = resolveGitContext(preferredCwd);
+      const manifest = readExistingManifest(git.worktreePath)?.manifest;
+      if (manifest && manifest.projectId === projectId) {
+        const instance = readLocalInstanceIdentity(git);
+        if (instance) {
+          const liveScopeId = deriveScopeId({
+            projectId,
+            cloneInstanceId: instance.cloneInstanceId,
+            worktreeInstanceId: instance.worktreeInstanceId,
+            cloneRootPath: git.cloneRootPath,
+            worktreePath: git.worktreePath,
+            gitRef: git.gitRef,
+          });
+          const exactMatch = scopes.find((s) => s.scopeId === liveScopeId);
+          if (exactMatch) {
+            return exactMatch;
+          }
+        }
+      }
+    } catch {
+      // Fall back to direct worktreePath matching when preferredCwd is not a bound Git repo.
+    }
+    const cwdMatch = scopes.find((s) => s.worktreePath === preferredCwd);
+    if (cwdMatch) {
+      return cwdMatch;
+    }
+  }
+  const existingOnDisk = scopes.find((s) => existsSync(s.worktreePath));
+  return existingOnDisk ?? scopes[0] ?? null;
+}
+
+function loadProjectStats(args: {
+  readonly projectId: string;
+  readonly homeDir?: string;
+  readonly preferredCwd?: string;
+  readonly scopeId?: string;
+  readonly allScopes?: boolean;
+  readonly days?: number;
+}): { readonly ok: true; readonly stats: ScopedStatsSummary } | { readonly ok: false; readonly status: number; readonly error: string } {
+  const { projectId, homeDir, preferredCwd, scopeId, allScopes, days } = args;
+  if (!SAFE_PROJECT_ID_RE.test(projectId)) {
+    return { ok: false, status: 400, error: "Invalid or malformed projectId" };
+  }
+  let dbPath: string;
+  try {
+    dbPath = resolveProjectDbPath(projectId, homeDir);
+  } catch {
+    return { ok: false, status: 400, error: "Unsafe project DB path" };
+  }
+  if (!existsSync(dbPath)) {
+    return { ok: false, status: 404, error: `Project not found: ${projectId}` };
+  }
+  const db = openNodeSqliteAdapter(dbPath, { readOnly: true });
+  let inReadTx = false;
+  try {
+    db.exec("BEGIN DEFERRED");
+    inReadTx = true;
+    const store = new AgentCarryStore(db);
+    const project = store.getProject(projectId);
+    if (!project) {
+      return { ok: false, status: 404, error: `Project not found: ${projectId}` };
+    }
+    const scopes = store.listScopes(projectId);
+    const effectiveAllScopes = allScopes === true || scopes.length === 0;
+    let chosenScope: ScopeRecord | null = null;
+    if (!effectiveAllScopes) {
+      chosenScope = selectPreferredScope({
+        projectId,
+        scopes,
+        ...(scopeId !== undefined ? { preferredScopeId: scopeId } : {}),
+        ...(preferredCwd !== undefined ? { preferredCwd } : {}),
+      });
+      if (scopeId !== undefined && !chosenScope) {
+        return { ok: false, status: 404, error: `Scope not found in project: ${scopeId}` };
+      }
+    }
+    const boundScope = buildUiBoundScope({
+      project,
+      scope: chosenScope,
+      dbPath,
+    });
+    const stats = computeScopedStatsInReadTx(db, boundScope, {
+      allScopes: effectiveAllScopes,
+      ...(days !== undefined ? { days } : {}),
+    });
+    return { ok: true, stats };
+  } catch (error) {
+    if (error instanceof StoreError && error.code === "INVALID_STATS_WINDOW") {
+      return { ok: false, status: 400, error: error.message };
+    }
+    return {
+      ok: false,
+      status: 500,
+      error: error instanceof Error ? error.message : String(error),
+    };
+  } finally {
+    if (inReadTx) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback errors on read-only snapshot close.
+      }
+    }
+    db.close();
+  }
+}
+
+function loadProjectDetail(
+  projectId: string,
+  homeDir?: string,
+  preferredCwd?: string,
+): UiProjectDetail | null {
   if (!SAFE_PROJECT_ID_RE.test(projectId)) {
     return null;
   }
@@ -279,7 +451,10 @@ function loadProjectDetail(projectId: string, homeDir?: string): UiProjectDetail
     return null;
   }
   const db = openNodeSqliteAdapter(dbPath, { readOnly: true });
+  let inReadTx = false;
   try {
+    db.exec("BEGIN DEFERRED");
+    inReadTx = true;
     const store = new AgentCarryStore(db);
     const project = store.getProject(projectId);
     if (!project) {
@@ -293,8 +468,31 @@ function loadProjectDetail(projectId: string, homeDir?: string): UiProjectDetail
     const memories = store.listMemoryEntries(projectId);
     const capsules = store.listCapsules(projectId);
     const auditEvents = store.listAuditEvents(projectId).slice(-50).reverse();
-    return { project, scopes, tasks, memories, capsules, auditEvents };
+
+    let stats: ScopedStatsSummary | null = null;
+    try {
+      const chosenScope = selectPreferredScope({
+        projectId,
+        scopes,
+        ...(preferredCwd !== undefined ? { preferredCwd } : {}),
+      });
+      const boundScope = buildUiBoundScope({ project, scope: chosenScope, dbPath });
+      stats = computeScopedStatsInReadTx(db, boundScope, {
+        allScopes: chosenScope === null,
+      });
+    } catch {
+      stats = null;
+    }
+
+    return { project, scopes, tasks, memories, capsules, auditEvents, stats };
   } finally {
+    if (inReadTx) {
+      try {
+        db.exec("ROLLBACK");
+      } catch {
+        // Ignore rollback errors on read-only snapshot close.
+      }
+    }
     db.close();
   }
 }
@@ -309,6 +507,7 @@ export async function startLocalUiServer(
   options: StartLocalUiServerOptions = {},
 ): Promise<LocalUiServerHandle> {
   const requestedPort = options.port ?? DEFAULT_UI_PORT;
+  const effectiveCwd = options.cwd ?? process.cwd();
   const allowPortFallback =
     options.fallbackOnPortInUse ?? (options.port === undefined);
   const approvalsEnabled = options.enableApprovals === true;
@@ -349,7 +548,7 @@ export async function startLocalUiServer(
 
         if (method === "GET" && pathname === "/api/doctor") {
           const report = runDoctor({
-            ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+            cwd: effectiveCwd,
             ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
             skipDefaultGlobalConfigs: true,
           });
@@ -364,12 +563,53 @@ export async function startLocalUiServer(
             sendJson(res, 400, { error: "Malformed URL encoding in projectId" });
             return;
           }
-          const detail = loadProjectDetail(projectId, options.homeDir);
+          const detail = loadProjectDetail(projectId, options.homeDir, effectiveCwd);
           if (!detail) {
             sendJson(res, 404, { error: `Project not found: ${projectId}` });
             return;
           }
           sendJson(res, 200, detail);
+          return;
+        }
+
+        const statsMatch = /^\/api\/projects\/([^/]+)\/stats$/.exec(pathname);
+        if (method === "GET" && statsMatch) {
+          const projectId = safeDecodePathSegment(statsMatch[1]!);
+          if (!projectId) {
+            sendJson(res, 400, { error: "Malformed URL encoding in projectId" });
+            return;
+          }
+          const allScopesParam = parsedUrl.searchParams.get("allScopes");
+          const allScopes = allScopesParam === "1" || allScopesParam === "true";
+          const rawScopeId = parsedUrl.searchParams.get("scopeId");
+          const scopeId =
+            rawScopeId !== null && rawScopeId.trim().length > 0 ? rawScopeId.trim() : undefined;
+          if (allScopes && scopeId !== undefined) {
+            sendJson(res, 400, { error: "allScopes=1 cannot be combined with scopeId" });
+            return;
+          }
+          const rawDays = parsedUrl.searchParams.get("days");
+          let days: number | undefined;
+          if (rawDays !== null && rawDays.trim().length > 0) {
+            if (!/^\d+$/.test(rawDays.trim())) {
+              sendJson(res, 400, { error: "days must be a positive integer" });
+              return;
+            }
+            days = Number.parseInt(rawDays.trim(), 10);
+          }
+          const statsRes = loadProjectStats({
+            projectId,
+            ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+            preferredCwd: effectiveCwd,
+            ...(scopeId !== undefined ? { scopeId } : {}),
+            allScopes,
+            ...(days !== undefined ? { days } : {}),
+          });
+          if (!statsRes.ok) {
+            sendJson(res, statsRes.status, { error: statsRes.error });
+            return;
+          }
+          sendJson(res, 200, statsRes.stats);
           return;
         }
 

@@ -286,6 +286,8 @@ export {
 } from "./provenance/provenance.js";
 export {
   MAX_ACCEPTANCE_COMMAND_LENGTH,
+  MAX_ALLOWED_PROTECTED_PATHS,
+  MAX_ALLOWED_PROTECTED_PATH_LENGTH,
   MAX_FUTURE_CLOCK_SKEW_MS,
   MAX_VERIFY_ATTEMPTS_LIMIT,
   MAX_VERIFY_SEED_LENGTH,
@@ -293,10 +295,13 @@ export {
   VerificationGateError,
   extractControlledAuditDetails,
   findUnexpectedDirtyProtectedPaths,
+  isNeverAllowlistableProtectedPath,
   isProtectedTestOrConfigPath,
   normalizePosixRelPath,
   parseVerificationEvidenceStrict,
   validateAcceptanceCommand,
+  validateAllowedProtectedPaths,
+  validateBaselineGitHeadSha,
   validateEntityId,
   validateMaxVerifyAttempts,
   validateVerificationTimestamp,
@@ -310,6 +315,8 @@ export {
   computeCommandVersionDigest,
   computeWorktreeContentSnapshot,
   executeAcceptanceVerification,
+  findUnexpectedCommittedProtectedPaths,
+  readLiveGitHeadSha,
   type DirtyFileFingerprint,
   type ExecuteAcceptanceVerificationInput,
   type ExecuteAcceptanceVerificationResult,
@@ -361,6 +368,7 @@ export {
   type ShowScopedMemoryOptions,
 } from "./memory/workflow.js";
 export {
+  computeScopedStatsInReadTx,
   getScopedStats,
   type GetScopedStatsOptions,
   type ScopedPrimeBudgetStats,

@@ -6,6 +6,8 @@ import {
   VerificationGateError,
   parseVerificationEvidenceStrict,
   validateAcceptanceCommand,
+  validateAllowedProtectedPaths,
+  validateBaselineGitHeadSha,
   validateEntityId,
   validateMaxVerifyAttempts,
   validateVerificationTimestamp,
@@ -74,6 +76,47 @@ function assertSafeAdrRefShape(adrRef: string): void {
   }
 }
 
+function policyHashFields(task: {
+  readonly maxVerifyAttempts: number | null;
+  readonly baselineGitHeadSha: string | null;
+  readonly allowedProtectedPaths: readonly string[];
+}): {
+  readonly maxVerifyAttempts?: number;
+  readonly baselineGitHeadSha?: string;
+  readonly allowedProtectedPathsJson?: string;
+} {
+  return {
+    ...(task.maxVerifyAttempts !== null ? { maxVerifyAttempts: task.maxVerifyAttempts } : {}),
+    ...(task.baselineGitHeadSha !== null ? { baselineGitHeadSha: task.baselineGitHeadSha } : {}),
+    ...(task.allowedProtectedPaths.length > 0
+      ? { allowedProtectedPathsJson: JSON.stringify(task.allowedProtectedPaths) }
+      : {}),
+  };
+}
+
+/**
+ * Normalizes historical pre-v8 `audit_events.after_json` task snapshots on idempotent
+ * replay so callers always observe the current v8 `TaskRecord` contract without mutating
+ * append-only audit history.
+ */
+function normalizeReplayedTaskRecord(
+  replay: MutationResult<TaskRecord>,
+): MutationResult<TaskRecord> {
+  const raw = replay.record as Partial<TaskRecord>;
+  return {
+    ...replay,
+    record: {
+      ...replay.record,
+      maxVerifyAttempts: raw.maxVerifyAttempts ?? null,
+      baselineGitHeadSha: raw.baselineGitHeadSha ?? null,
+      allowedProtectedPaths: Array.isArray(raw.allowedProtectedPaths)
+        ? [...raw.allowedProtectedPaths]
+        : [],
+      adrRef: raw.adrRef ?? null,
+    },
+  };
+}
+
 export class TaskRepository {
   readonly #core: StoreCore;
 
@@ -129,24 +172,28 @@ export class TaskRepository {
     const priority = input.priority ?? "P1";
     const rawAcceptanceCommand = input.acceptanceCommand ?? null;
     const rawMaxVerifyAttempts = input.maxVerifyAttempts ?? null;
+    const rawBaselineGitHeadSha = input.baselineGitHeadSha ?? null;
+    const rawDefaultBaselineGitHeadSha = input.defaultBaselineGitHeadSha ?? null;
+    const rawAllowedProtectedPaths = input.allowedProtectedPaths ?? [];
     const discoveredFromTaskId = input.discoveredFromTaskId ?? null;
     const adrRef = input.adrRef?.trim() ? input.adrRef.trim() : null;
-    if ((rawAcceptanceCommand !== null || rawMaxVerifyAttempts !== null) && input.actor.actorType !== "human") {
+    if (
+      (rawAcceptanceCommand !== null ||
+        rawMaxVerifyAttempts !== null ||
+        rawAllowedProtectedPaths.length > 0 ||
+        rawBaselineGitHeadSha !== null ||
+        rawDefaultBaselineGitHeadSha !== null) &&
+      input.actor.actorType !== "human"
+    ) {
       throw new StoreError(
         "UNTRUSTED_ACCEPTANCE_POLICY",
-        `Only human-verified policy may set acceptanceCommand or maxVerifyAttempts on task creation (actorType=${input.actor.actorType})`,
+        `Only human-verified policy may set acceptanceCommand, maxVerifyAttempts, baselineGitHeadSha, or allowedProtectedPaths on task creation (actorType=${input.actor.actorType})`,
       );
     }
-    const acceptanceCommand =
-      rawAcceptanceCommand === null ? null : validateAcceptanceCommand(rawAcceptanceCommand);
-    if (rawMaxVerifyAttempts !== null && acceptanceCommand === null) {
-      throw new VerificationGateError(
-        "MISSING_ACCEPTANCE_COMMAND",
-        "maxVerifyAttempts requires an acceptanceCommand on task creation",
-      );
-    }
-    const maxVerifyAttempts =
-      rawMaxVerifyAttempts === null ? null : validateMaxVerifyAttempts(rawMaxVerifyAttempts);
+    const trimmedRawAcceptance =
+      typeof rawAcceptanceCommand === "string" ? rawAcceptanceCommand.trim() : rawAcceptanceCommand;
+    const trimmedRawBaseline =
+      typeof rawBaselineGitHeadSha === "string" ? rawBaselineGitHeadSha.trim() : rawBaselineGitHeadSha;
     const fingerprint = sha256Hex({
       op: "createTask",
       taskId: input.taskId ?? null,
@@ -155,8 +202,12 @@ export class TaskRepository {
       scopeId: input.scopeId,
       title: input.title,
       priority,
-      acceptanceCommand,
-      ...(maxVerifyAttempts !== null ? { maxVerifyAttempts } : {}),
+      acceptanceCommand: trimmedRawAcceptance,
+      ...(rawMaxVerifyAttempts !== null ? { maxVerifyAttempts: rawMaxVerifyAttempts } : {}),
+      ...(trimmedRawBaseline !== null ? { baselineGitHeadSha: trimmedRawBaseline } : {}),
+      ...(Array.isArray(rawAllowedProtectedPaths) && rawAllowedProtectedPaths.length > 0
+        ? { allowedProtectedPaths: [...rawAllowedProtectedPaths] }
+        : {}),
       discoveredFromTaskId,
       adrRef,
       actor: actorFingerprint(input.actor),
@@ -169,7 +220,7 @@ export class TaskRepository {
     const outcome: TaskCreateOutcome = this.#core.db.transaction(() => {
       const replay = this.#core.findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
       if (replay) {
-        return { kind: "result", value: replay };
+        return { kind: "result", value: normalizeReplayedTaskRecord(replay) };
       }
 
       this.#core.requireScope(input.projectId, input.scopeId);
@@ -177,10 +228,26 @@ export class TaskRepository {
         this.#core.requireTaskInScope(input.projectId, input.scopeId, discoveredFromTaskId);
       }
 
+      // Scan raw untrusted fields for secrets BEFORE field validation so secret material
+      // is audited as `task.write_blocked_secret` and never echoed in validation errors (DEC-04).
+      const rawAllowedPathStrings = Array.isArray(rawAllowedProtectedPaths)
+        ? rawAllowedProtectedPaths.filter((p): p is string => typeof p === "string")
+        : [];
       const taskSecrets = scanFieldsForSecrets({
         ...(input.taskId ? { taskId: input.taskId } : {}),
         title: input.title,
-        ...(acceptanceCommand ? { acceptanceCommand } : {}),
+        ...(typeof rawAcceptanceCommand === "string"
+          ? { acceptanceCommand: rawAcceptanceCommand }
+          : {}),
+        ...(typeof rawBaselineGitHeadSha === "string"
+          ? { baselineGitHeadSha: rawBaselineGitHeadSha }
+          : {}),
+        ...(typeof rawDefaultBaselineGitHeadSha === "string"
+          ? { defaultBaselineGitHeadSha: rawDefaultBaselineGitHeadSha }
+          : {}),
+        ...(rawAllowedPathStrings.length > 0
+          ? { allowedProtectedPaths: rawAllowedPathStrings.join("\n") }
+          : {}),
         ...(adrRef ? { adrRef } : {}),
         ...(discoveredFromTaskId ? { discoveredFromTaskId } : {}),
         actorId: input.actor.actorId,
@@ -220,6 +287,34 @@ export class TaskRepository {
         };
       }
 
+      const acceptanceCommand =
+        rawAcceptanceCommand === null ? null : validateAcceptanceCommand(rawAcceptanceCommand);
+      if (rawMaxVerifyAttempts !== null && acceptanceCommand === null) {
+        throw new VerificationGateError(
+          "MISSING_ACCEPTANCE_COMMAND",
+          "maxVerifyAttempts requires an acceptanceCommand on task creation",
+        );
+      }
+      if (
+        Array.isArray(rawAllowedProtectedPaths) &&
+        rawAllowedProtectedPaths.length > 0 &&
+        acceptanceCommand === null
+      ) {
+        throw new VerificationGateError(
+          "MISSING_ACCEPTANCE_COMMAND",
+          "allowedProtectedPaths requires an acceptanceCommand on task creation",
+        );
+      }
+      const maxVerifyAttempts =
+        rawMaxVerifyAttempts === null ? null : validateMaxVerifyAttempts(rawMaxVerifyAttempts);
+      const effectiveRawBaseline = rawBaselineGitHeadSha ?? rawDefaultBaselineGitHeadSha;
+      const baselineGitHeadSha =
+        effectiveRawBaseline === null ? null : validateBaselineGitHeadSha(effectiveRawBaseline);
+      const allowedProtectedPaths =
+        Array.isArray(rawAllowedProtectedPaths) && rawAllowedProtectedPaths.length === 0
+          ? []
+          : validateAllowedProtectedPaths(rawAllowedProtectedPaths);
+
       if (adrRef !== null) {
         assertSafeAdrRefShape(adrRef);
       }
@@ -236,7 +331,7 @@ export class TaskRepository {
         priority,
         claimedByActorId: null,
         acceptanceCommand,
-        ...(maxVerifyAttempts !== null ? { maxVerifyAttempts } : {}),
+        ...policyHashFields({ maxVerifyAttempts, baselineGitHeadSha, allowedProtectedPaths }),
         verificationEvidenceJson: null,
         resumeTrigger: null,
         discoveredFromTaskId,
@@ -248,9 +343,10 @@ export class TaskRepository {
         `INSERT INTO tasks (
           task_id, workspace_id, project_id, scope_id, title, status, priority,
           claimed_by_actor_id, claimed_at, acceptance_command, max_verify_attempts,
+          baseline_git_head_sha, allowed_protected_paths_json,
           verification_evidence_json, resume_trigger, discovered_from_task_id, adr_ref,
           revision, schema_version, content_hash, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, 'ready', ?, NULL, NULL, ?, ?, NULL, NULL, ?, ?, 1, ?, ?, ?, ?)`,
+        ) VALUES (?, ?, ?, ?, ?, 'ready', ?, NULL, NULL, ?, ?, ?, ?, NULL, NULL, ?, ?, 1, ?, ?, ?, ?)`,
         [
           taskId,
           workspaceId,
@@ -260,6 +356,8 @@ export class TaskRepository {
           priority,
           acceptanceCommand,
           maxVerifyAttempts,
+          baselineGitHeadSha,
+          JSON.stringify(allowedProtectedPaths),
           discoveredFromTaskId,
           adrRef,
           SCHEMA_VERSION,
@@ -320,7 +418,7 @@ export class TaskRepository {
     const outcome: ClaimOutcome = this.#core.db.transaction(() => {
       const replay = this.#core.findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
       if (replay) {
-        return { kind: "result", value: replay };
+        return { kind: "result", value: normalizeReplayedTaskRecord(replay) };
       }
 
       const before = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
@@ -382,7 +480,7 @@ export class TaskRepository {
         priority: before.priority,
         claimedByActorId: input.actor.actorId,
         acceptanceCommand: before.acceptanceCommand,
-        ...(before.maxVerifyAttempts !== null ? { maxVerifyAttempts: before.maxVerifyAttempts } : {}),
+        ...policyHashFields(before),
         verificationEvidenceJson: before.verificationEvidenceJson,
         resumeTrigger: before.resumeTrigger,
         discoveredFromTaskId: before.discoveredFromTaskId,
@@ -488,7 +586,7 @@ export class TaskRepository {
     const outcome: TaskUpdateOutcome = this.#core.db.transaction(() => {
       const replay = this.#core.findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
       if (replay) {
-        return { kind: "result", value: replay };
+        return { kind: "result", value: normalizeReplayedTaskRecord(replay) };
       }
 
       const before = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
@@ -578,7 +676,7 @@ export class TaskRepository {
         priority,
         claimedByActorId,
         acceptanceCommand: before.acceptanceCommand,
-        ...(before.maxVerifyAttempts !== null ? { maxVerifyAttempts: before.maxVerifyAttempts } : {}),
+        ...policyHashFields(before),
         verificationEvidenceJson,
         resumeTrigger,
         discoveredFromTaskId: before.discoveredFromTaskId,
@@ -667,7 +765,7 @@ export class TaskRepository {
     type Outcome = { kind: "result"; value: MutationResult<TaskRecord> } | { kind: "throw"; error: Error };
     const outcome: Outcome = this.#core.db.transaction(() => {
       const replay = this.#core.findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
-      if (replay) return { kind: "result", value: replay };
+      if (replay) return { kind: "result", value: normalizeReplayedTaskRecord(replay) };
       const before = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
       if (before.revision !== input.expectedRevision) throw new RevisionConflictError(before.taskId, input.expectedRevision, before.revision);
       const secrets = scanFieldsForSecrets({ reason, actorId: input.actor.actorId, sourceOrigin: input.actor.sourceOrigin, ...(idempotencyKey ? { idempotencyKey } : {}) });
@@ -700,7 +798,7 @@ export class TaskRepository {
         taskId: before.taskId, workspaceId: before.workspaceId, projectId: before.projectId, scopeId: before.scopeId,
         title: before.title, status: "archived", priority: before.priority, claimedByActorId: before.claimedByActorId,
         acceptanceCommand: before.acceptanceCommand,
-        ...(before.maxVerifyAttempts !== null ? { maxVerifyAttempts: before.maxVerifyAttempts } : {}),
+        ...policyHashFields(before),
         verificationEvidenceJson: before.verificationEvidenceJson, resumeTrigger: before.resumeTrigger,
         discoveredFromTaskId: before.discoveredFromTaskId, adrRef: before.adrRef, revision,
       });
@@ -755,7 +853,7 @@ export class TaskRepository {
     const outcome: RecordVerifyOutcome = this.#core.db.transaction(() => {
       const replay = this.#core.findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
       if (replay) {
-        return { kind: "result", value: replay };
+        return { kind: "result", value: normalizeReplayedTaskRecord(replay) };
       }
 
       const before = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
@@ -860,7 +958,7 @@ export class TaskRepository {
         priority: before.priority,
         claimedByActorId: before.claimedByActorId,
         acceptanceCommand: before.acceptanceCommand,
-        ...(before.maxVerifyAttempts !== null ? { maxVerifyAttempts: before.maxVerifyAttempts } : {}),
+        ...policyHashFields(before),
         verificationEvidenceJson: evidenceJson,
         resumeTrigger: before.resumeTrigger,
         discoveredFromTaskId: before.discoveredFromTaskId,
@@ -945,13 +1043,15 @@ export class TaskRepository {
     if (input.actor.actorType !== "human") {
       throw new StoreError(
         "UNTRUSTED_ACCEPTANCE_POLICY",
-        `Only human-verified policy may set acceptanceCommand or maxVerifyAttempts (actorType=${input.actor.actorType})`,
+        `Only human-verified policy may set acceptanceCommand, maxVerifyAttempts, baselineGitHeadSha, or allowedProtectedPaths (actorType=${input.actor.actorType})`,
       );
     }
 
     const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
     const rawAcceptanceCommand = input.acceptanceCommand;
     const rawMaxVerifyAttempts = input.maxVerifyAttempts;
+    const rawBaselineGitHeadSha = input.baselineGitHeadSha;
+    const rawAllowedProtectedPaths = input.allowedProtectedPaths;
 
     const fingerprint = sha256Hex({
       op: "setTaskAcceptancePolicy",
@@ -961,6 +1061,10 @@ export class TaskRepository {
       expectedRevision: input.expectedRevision,
       acceptanceCommand: rawAcceptanceCommand,
       ...(rawMaxVerifyAttempts !== undefined ? { maxVerifyAttempts: rawMaxVerifyAttempts } : {}),
+      ...(rawBaselineGitHeadSha !== undefined ? { baselineGitHeadSha: rawBaselineGitHeadSha } : {}),
+      ...(rawAllowedProtectedPaths !== undefined
+        ? { allowedProtectedPaths: [...rawAllowedProtectedPaths] }
+        : {}),
       actor: actorFingerprint(input.actor),
     });
 
@@ -971,7 +1075,7 @@ export class TaskRepository {
     const outcome: PolicyUpdateOutcome = this.#core.db.transaction(() => {
       const replay = this.#core.findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
       if (replay) {
-        return { kind: "result", value: replay };
+        return { kind: "result", value: normalizeReplayedTaskRecord(replay) };
       }
 
       const before = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
@@ -991,6 +1095,15 @@ export class TaskRepository {
       // Scan secrets before command validation so untrusted input is never echoed in errors.
       const policySecrets = scanFieldsForSecrets({
         acceptanceCommand: rawAcceptanceCommand,
+        ...(typeof rawBaselineGitHeadSha === "string"
+          ? { baselineGitHeadSha: rawBaselineGitHeadSha }
+          : {}),
+        ...(typeof input.defaultBaselineGitHeadSha === "string"
+          ? { defaultBaselineGitHeadSha: input.defaultBaselineGitHeadSha }
+          : {}),
+        ...(rawAllowedProtectedPaths && rawAllowedProtectedPaths.length > 0
+          ? { allowedProtectedPaths: rawAllowedProtectedPaths.join("\n") }
+          : {}),
         actorId: input.actor.actorId,
         sourceOrigin: input.actor.sourceOrigin,
         ...(idempotencyKey ? { idempotencyKey } : {}),
@@ -1035,6 +1148,20 @@ export class TaskRepository {
           : rawMaxVerifyAttempts === null
             ? null
             : validateMaxVerifyAttempts(rawMaxVerifyAttempts);
+      const baselineGitHeadSha =
+        rawBaselineGitHeadSha !== undefined
+          ? rawBaselineGitHeadSha === null
+            ? null
+            : validateBaselineGitHeadSha(rawBaselineGitHeadSha)
+          : before.baselineGitHeadSha !== null
+            ? before.baselineGitHeadSha
+            : input.defaultBaselineGitHeadSha !== undefined
+              ? validateBaselineGitHeadSha(input.defaultBaselineGitHeadSha)
+              : null;
+      const allowedProtectedPaths =
+        rawAllowedProtectedPaths === undefined
+          ? before.allowedProtectedPaths
+          : validateAllowedProtectedPaths(rawAllowedProtectedPaths);
 
       const now = new Date().toISOString();
       const nextRevision = before.revision + 1;
@@ -1049,7 +1176,7 @@ export class TaskRepository {
         priority: before.priority,
         claimedByActorId: before.claimedByActorId,
         acceptanceCommand,
-        ...(maxVerifyAttempts !== null ? { maxVerifyAttempts } : {}),
+        ...policyHashFields({ maxVerifyAttempts, baselineGitHeadSha, allowedProtectedPaths }),
         verificationEvidenceJson: null,
         resumeTrigger: before.resumeTrigger,
         discoveredFromTaskId: before.discoveredFromTaskId,
@@ -1061,6 +1188,8 @@ export class TaskRepository {
         `UPDATE tasks
          SET acceptance_command = ?,
              max_verify_attempts = ?,
+             baseline_git_head_sha = ?,
+             allowed_protected_paths_json = ?,
              verification_evidence_json = NULL,
              revision = ?,
              content_hash = ?,
@@ -1072,6 +1201,8 @@ export class TaskRepository {
         [
           acceptanceCommand,
           maxVerifyAttempts,
+          baselineGitHeadSha,
+          JSON.stringify(allowedProtectedPaths),
           nextRevision,
           contentHash,
           now,
@@ -1105,6 +1236,10 @@ export class TaskRepository {
           hadPreviousAcceptanceCommand: before.acceptanceCommand !== null,
           clearedVerificationEvidence: hadEvidence,
           ...(maxVerifyAttempts !== null ? { maxVerifyAttempts } : {}),
+          ...(baselineGitHeadSha !== null ? { baselineGitHeadSha } : {}),
+          ...(allowedProtectedPaths.length > 0
+            ? { allowedProtectedPathCount: allowedProtectedPaths.length }
+            : {}),
         },
         now,
       });
@@ -1126,6 +1261,7 @@ export class TaskRepository {
    */
   completeTask(input: CompleteTaskInput): MutationResult<TaskRecord> {
     const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    const unexpectedCommitted = input.unexpectedCommittedProtectedPaths ?? [];
     const fingerprint = sha256Hex({
       op: "completeTask",
       projectId: input.projectId,
@@ -1137,6 +1273,9 @@ export class TaskRepository {
       currentContentTreeDigest: input.currentContentTreeDigest,
       currentCommandVersionDigest: input.currentCommandVersionDigest,
       unexpectedDirtyProtectedPaths: [...input.unexpectedDirtyProtectedPaths],
+      ...(unexpectedCommitted.length > 0
+        ? { unexpectedCommittedProtectedPaths: [...unexpectedCommitted] }
+        : {}),
       actor: actorFingerprint(input.actor),
     });
 
@@ -1177,7 +1316,7 @@ export class TaskRepository {
     const outcome: CompleteTaskOutcome = this.#core.db.transaction(() => {
       const replay = this.#core.findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
       if (replay) {
-        return { kind: "result", value: replay };
+        return { kind: "result", value: normalizeReplayedTaskRecord(replay) };
       }
 
       const before = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
@@ -1224,6 +1363,19 @@ export class TaskRepository {
             { unexpectedDirtyProtectedPaths: [...input.unexpectedDirtyProtectedPaths] },
           ),
           { dirtyProtectedPathCount: input.unexpectedDirtyProtectedPaths.length },
+        );
+      }
+      if (unexpectedCommitted.length > 0) {
+        const committedMessage =
+          before.baselineGitHeadSha === "UNBORN"
+            ? `Cannot complete task ${before.taskId}: task baseline was anchored on an UNBORN repository and HEAD now contains committed protected path(s) (${unexpectedCommitted.join(", ")}). Review the initial commit and run: ac task set-policy ${before.taskId} --acceptance "<cmd>" --refresh-baseline --human-approved-policy`
+            : `Cannot complete task ${before.taskId}: unauthorized committed protected test/config path(s) since task baseline: ${unexpectedCommitted.join(", ")}`;
+        return rejectWithAudit(
+          before,
+          new VerificationGateError("PROTECTED_PATH_COMMITTED", committedMessage, {
+            unexpectedCommittedProtectedPaths: [...unexpectedCommitted],
+          }),
+          { committedProtectedPathCount: unexpectedCommitted.length },
         );
       }
       if (before.verificationEvidenceJson === null || !ev) {
@@ -1289,6 +1441,19 @@ export class TaskRepository {
             `Stored verification evidence recorded unexpected dirty protected paths: ${ev.unexpectedDirtyProtectedPaths.join(", ")}`,
           ),
           { dirtyProtectedPathCount: ev.unexpectedDirtyProtectedPaths.length },
+        );
+      }
+      if (
+        Array.isArray(ev.unexpectedCommittedProtectedPaths) &&
+        ev.unexpectedCommittedProtectedPaths.length > 0
+      ) {
+        return rejectWithAudit(
+          before,
+          new VerificationGateError(
+            "PROTECTED_PATH_COMMITTED",
+            `Stored verification evidence recorded unauthorized committed protected paths: ${ev.unexpectedCommittedProtectedPaths.join(", ")}`,
+          ),
+          { committedProtectedPathCount: ev.unexpectedCommittedProtectedPaths.length },
         );
       }
 
@@ -1397,7 +1562,7 @@ export class TaskRepository {
         priority: before.priority,
         claimedByActorId: before.claimedByActorId,
         acceptanceCommand: before.acceptanceCommand,
-        ...(before.maxVerifyAttempts !== null ? { maxVerifyAttempts: before.maxVerifyAttempts } : {}),
+        ...policyHashFields(before),
         verificationEvidenceJson: before.verificationEvidenceJson,
         resumeTrigger: null,
         discoveredFromTaskId: before.discoveredFromTaskId,

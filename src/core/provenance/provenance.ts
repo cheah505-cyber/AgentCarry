@@ -23,6 +23,7 @@ import {
 import { assertNoNestedManifestAmbiguity, readExistingManifest } from "../scope/manifest.js";
 import {
   findUnexpectedDirtyProtectedPaths,
+  normalizePosixRelPath,
   validateAcceptanceCommand,
   validateEntityId,
   validateVerificationTimestamp,
@@ -31,6 +32,7 @@ import {
 import {
   computeCommandVersionDigest,
   computeWorktreeContentSnapshot,
+  findUnexpectedCommittedProtectedPaths,
 } from "../verify/verifier.js";
 
 export const PROVENANCE_TASK_TRAILER_KEY = "AgentCarry-Task";
@@ -265,15 +267,46 @@ export function generateProvenanceTrailer(
     }
 
     const liveSnapshot = computeWorktreeContentSnapshot(bound.worktreePath, bound.gitRef);
+    const effectiveDirtyAllowedProtectedPaths = [
+      ...new Set(
+        [...task.allowedProtectedPaths, ...ev.allowDirtyProtectedPaths]
+          .map(normalizePosixRelPath)
+          .filter(Boolean),
+      ),
+    ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+    const effectiveCommittedAllowedProtectedPaths = [
+      ...new Set(task.allowedProtectedPaths.map(normalizePosixRelPath).filter(Boolean)),
+    ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     const liveUnexpectedDirtyProtected = findUnexpectedDirtyProtectedPaths(
       liveSnapshot.dirtyPaths,
-      ev.allowDirtyProtectedPaths,
+      effectiveDirtyAllowedProtectedPaths,
     );
     if (liveUnexpectedDirtyProtected.length > 0) {
       return buildResult(
         false,
         "unverified",
         `Protected paths are dirty: ${liveUnexpectedDirtyProtected.join(", ")}`,
+      );
+    }
+    try {
+      const liveUnexpectedCommitted = findUnexpectedCommittedProtectedPaths({
+        worktreePath: bound.worktreePath,
+        baselineGitHeadSha: task.baselineGitHeadSha,
+        currentGitHeadSha: liveSnapshot.gitHeadSha,
+        allowProtectedPaths: effectiveCommittedAllowedProtectedPaths,
+      });
+      if (liveUnexpectedCommitted.length > 0) {
+        return buildResult(
+          false,
+          "unverified",
+          `Unauthorized committed protected paths since baseline: ${liveUnexpectedCommitted.join(", ")}`,
+        );
+      }
+    } catch (error) {
+      return buildResult(
+        false,
+        "unverified",
+        error instanceof Error ? error.message : String(error),
       );
     }
     const liveCmdDigest = computeCommandVersionDigest({
@@ -283,7 +316,13 @@ export function generateProvenanceTrailer(
       nodeModulesLockDigest: liveSnapshot.nodeModulesLockDigest,
       ecosystemLockDigests: liveSnapshot.ecosystemLockDigests,
       runtimeDigests: liveSnapshot.runtimeDigests,
-      allowDirtyProtectedPaths: ev.allowDirtyProtectedPaths,
+      allowDirtyProtectedPaths: effectiveDirtyAllowedProtectedPaths,
+      ...(effectiveCommittedAllowedProtectedPaths.length > 0
+        ? { allowCommittedProtectedPaths: effectiveCommittedAllowedProtectedPaths }
+        : {}),
+      ...(task.baselineGitHeadSha !== null
+        ? { baselineGitHeadSha: task.baselineGitHeadSha }
+        : {}),
     });
     const staleReasons: string[] = [];
     if (ev.commandVersionDigest !== liveCmdDigest) {

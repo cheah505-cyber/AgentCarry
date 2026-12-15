@@ -438,7 +438,7 @@ function computeWorktreeContentSnapshotInternal(
 
   assertNoHiddenGitIndexFlags(worktreePath);
 
-  const gitHeadSha = tryRunGitUtf8(worktreePath, ["rev-parse", "--verify", "HEAD"]) ?? "UNBORN";
+  const gitHeadSha = readLiveGitHeadSha(worktreePath);
   const porcelainRaw = runGitBuffer(worktreePath, [
     "status",
     "--porcelain=v1",
@@ -476,7 +476,7 @@ function computeWorktreeContentSnapshotInternal(
       });
       continue;
     }
-    const subHead = tryRunGitUtf8(subAbsPath, ["rev-parse", "--verify", "HEAD"]) ?? "UNBORN";
+    const subHead = readLiveGitHeadSha(subAbsPath);
     const subRef = resolveSubmoduleGitRef(subAbsPath, subHead);
     const subSnap = computeWorktreeContentSnapshotInternal(subAbsPath, subRef, depth + 1, budget);
     submoduleEntries.push({
@@ -573,6 +573,164 @@ export function computeWorktreeContentSnapshot(
   return computeWorktreeContentSnapshotInternal(worktreePath, gitRef, 0, budget);
 }
 
+/**
+ * Reads the live Git HEAD commit SHA in `worktreePath`, returning `"UNBORN"` ONLY
+ * when Git confirms a valid working tree whose symbolic `HEAD` points to an unborn
+ * branch. Fails closed on timeouts, spawn failures, corrupted repos, or non-repos.
+ */
+export function readLiveGitHeadSha(worktreePath: string): string {
+  let insideWorkTree: string;
+  try {
+    insideWorkTree = runGitBuffer(worktreePath, ["rev-parse", "--is-inside-work-tree"])
+      .toString("utf8")
+      .trim();
+  } catch (error) {
+    throw new VerificationGateError(
+      "INVALID_VERIFICATION_EVIDENCE",
+      "Unable to inspect Git repository state while reading live HEAD",
+      { cause: error instanceof Error ? error.name : "GitError" },
+    );
+  }
+  if (insideWorkTree !== "true") {
+    throw new VerificationGateError(
+      "INVALID_VERIFICATION_EVIDENCE",
+      "Target worktree is not a valid Git working tree while reading live HEAD",
+    );
+  }
+
+  try {
+    // Use HEAD^{commit} so a branch ref pointing to a missing/dangling Git object fails closed
+    // instead of returning an unresolvable SHA.
+    const head = runGitBuffer(worktreePath, ["rev-parse", "--verify", "HEAD^{commit}"])
+      .toString("utf8")
+      .replace(/\r?\n$/, "");
+    if (head.length > 0) {
+      return head;
+    }
+  } catch (error) {
+    const errObj = error as
+      | { status?: number | null; code?: string; killed?: boolean }
+      | undefined;
+    if (errObj?.killed || errObj?.code === "ETIMEDOUT" || errObj?.code === "ENOENT") {
+      throw new VerificationGateError(
+        "INVALID_VERIFICATION_EVIDENCE",
+        "Git HEAD lookup timed out or failed to execute",
+      );
+    }
+    if (errObj?.status !== 128) {
+      throw new VerificationGateError(
+        "INVALID_VERIFICATION_EVIDENCE",
+        "Git HEAD lookup failed unexpectedly",
+      );
+    }
+    // Locale-independent unborn branch check: HEAD must be a valid symbolic branch ref
+    // whose target ref does not yet exist (`show-ref --verify --quiet` exits with status 1).
+    let sym = "";
+    try {
+      sym = runGitBuffer(worktreePath, ["symbolic-ref", "--quiet", "HEAD"])
+        .toString("utf8")
+        .trim();
+    } catch {
+      sym = "";
+    }
+    if (sym.startsWith("refs/heads/")) {
+      try {
+        runGitBuffer(worktreePath, ["show-ref", "--verify", "--quiet", sym]);
+        // Ref exists yet `rev-parse --verify HEAD` failed -> corrupt ref; fail closed.
+      } catch (showRefErr) {
+        const showErr = showRefErr as
+          | { status?: number | null; code?: string; killed?: boolean }
+          | undefined;
+        if (!showErr?.killed && showErr?.code !== "ETIMEDOUT" && showErr?.status === 1) {
+          return "UNBORN";
+        }
+      }
+    }
+  }
+
+  throw new VerificationGateError(
+    "INVALID_VERIFICATION_EVIDENCE",
+    "Unable to resolve live Git HEAD or unborn symbolic ref",
+  );
+}
+
+/**
+ * Inspects net committed tree differences between a task's anchored `baselineGitHeadSha`
+ * commit object and `currentGitHeadSha`, returning any protected test/config paths modified
+ * without explicit human authorization. Fails closed if the baseline commit object is
+ * missing from the local Git object store or HEAD became UNBORN.
+ */
+export function findUnexpectedCommittedProtectedPaths(args: {
+  readonly worktreePath: string;
+  readonly baselineGitHeadSha: string | null | undefined;
+  readonly currentGitHeadSha: string;
+  readonly allowProtectedPaths?: readonly string[];
+}): string[] {
+  const baseline = args.baselineGitHeadSha;
+  if (!baseline || baseline === args.currentGitHeadSha) {
+    return [];
+  }
+  const allowed = args.allowProtectedPaths ?? [];
+
+  if (baseline === "UNBORN") {
+    let rawTree: Buffer;
+    try {
+      rawTree = runGitBuffer(args.worktreePath, [
+        "ls-tree",
+        "-r",
+        "--name-only",
+        "-z",
+        args.currentGitHeadSha,
+      ]);
+    } catch {
+      throw new VerificationGateError(
+        "PROTECTED_PATH_COMMITTED",
+        `Refusing protected-path audit: unable to inspect committed tree at HEAD (${args.currentGitHeadSha}) relative to UNBORN task baseline`,
+      );
+    }
+    const paths = rawTree.toString("utf8").split("\0").filter((p) => p.length > 0);
+    return findUnexpectedDirtyProtectedPaths(paths, allowed);
+  }
+
+  if (args.currentGitHeadSha === "UNBORN") {
+    throw new VerificationGateError(
+      "PROTECTED_PATH_COMMITTED",
+      `Refusing protected-path audit: Git HEAD became UNBORN relative to task baseline ${baseline.slice(0, 12)}; human review and "ac task set-policy <taskId> --acceptance \\"<cmd>\\" --refresh-baseline --human-approved-policy" required`,
+    );
+  }
+
+  try {
+    runGitBuffer(args.worktreePath, ["cat-file", "-e", `${baseline}^{commit}`]);
+  } catch {
+    throw new VerificationGateError(
+      "PROTECTED_PATH_COMMITTED",
+      `Refusing protected-path audit: task baseline commit object ${baseline.slice(0, 12)} is missing in local Git object store (possible rebase/GC/rewrite); human review and "ac task set-policy <taskId> --acceptance \\"<cmd>\\" --refresh-baseline --human-approved-policy" required`,
+      { baselineGitHeadSha: baseline },
+    );
+  }
+
+  let rawDiff: Buffer;
+  try {
+    rawDiff = runGitBuffer(args.worktreePath, [
+      "diff",
+      "--name-only",
+      "--no-renames",
+      "-z",
+      baseline,
+      args.currentGitHeadSha,
+    ]);
+  } catch {
+    throw new VerificationGateError(
+      "PROTECTED_PATH_COMMITTED",
+      `Refusing protected-path audit: failed to diff committed changes between baseline ${baseline.slice(0, 12)} and HEAD ${args.currentGitHeadSha.slice(0, 12)}`,
+      { baselineGitHeadSha: baseline },
+    );
+  }
+
+  const changedPaths = rawDiff.toString("utf8").split("\0").filter((p) => p.length > 0);
+  return findUnexpectedDirtyProtectedPaths(changedPaths, allowed);
+}
+
 export function computeCommandVersionDigest(args: {
   readonly acceptanceCommand: string;
   readonly manifestDigest: string;
@@ -581,9 +739,14 @@ export function computeCommandVersionDigest(args: {
   readonly ecosystemLockDigests?: Readonly<Record<string, string>>;
   readonly runtimeDigests?: Readonly<Record<string, string>>;
   readonly allowDirtyProtectedPaths: readonly string[];
+  readonly allowCommittedProtectedPaths?: readonly string[];
+  readonly baselineGitHeadSha?: string | null;
 }): string {
   const normalizedAllowed = [
     ...new Set(args.allowDirtyProtectedPaths.map(normalizePosixRelPath).filter(Boolean)),
+  ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const normalizedCommittedAllowed = [
+    ...new Set((args.allowCommittedProtectedPaths ?? []).map(normalizePosixRelPath).filter(Boolean)),
   ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
   return sha256Text(
@@ -599,6 +762,10 @@ export function computeCommandVersionDigest(args: {
         ? { runtimeDigests: args.runtimeDigests }
         : {}),
       allowDirtyProtectedPaths: normalizedAllowed,
+      ...(normalizedCommittedAllowed.length > 0
+        ? { allowCommittedProtectedPaths: normalizedCommittedAllowed }
+        : {}),
+      ...(args.baselineGitHeadSha ? { baselineGitHeadSha: args.baselineGitHeadSha } : {}),
     }),
   );
 }
@@ -920,6 +1087,9 @@ export interface ExecuteAcceptanceVerificationInput {
   readonly gitRef: string;
   readonly acceptanceCommand: string;
   readonly allowDirtyProtectedPaths?: readonly string[];
+  /** Human-approved persistent task allowlist for committed protected paths (never includes one-shot --allow-dirty-path). */
+  readonly allowCommittedProtectedPaths?: readonly string[];
+  readonly baselineGitHeadSha?: string | null;
   readonly seed?: string;
   /** Execute command inside a temporary detached `git worktree add` checkout of HEAD ([VERIFY-02]). */
   readonly isolatedWorktree?: boolean;
@@ -945,6 +1115,9 @@ export function executeAcceptanceVerification(
   const normalizedAllowed = [
     ...new Set((input.allowDirtyProtectedPaths ?? []).map(normalizePosixRelPath).filter(Boolean)),
   ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  const normalizedCommittedAllowed = [
+    ...new Set((input.allowCommittedProtectedPaths ?? []).map(normalizePosixRelPath).filter(Boolean)),
+  ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
   const preSnapshot = computeWorktreeContentSnapshot(input.worktreePath, input.gitRef);
   const unexpectedPre = findUnexpectedDirtyProtectedPaths(
@@ -957,6 +1130,21 @@ export function executeAcceptanceVerification(
       `Refusing to run verification: unexpected dirty test/config path(s): ${unexpectedPre.join(", ")}`,
       { unexpectedDirtyProtectedPaths: unexpectedPre },
     );
+  }
+  const unexpectedCommittedPre = findUnexpectedCommittedProtectedPaths({
+    worktreePath: input.worktreePath,
+    baselineGitHeadSha: input.baselineGitHeadSha,
+    currentGitHeadSha: preSnapshot.gitHeadSha,
+    allowProtectedPaths: normalizedCommittedAllowed,
+  });
+  if (unexpectedCommittedPre.length > 0) {
+    const message =
+      input.baselineGitHeadSha === "UNBORN"
+        ? `Refusing to run verification: task baseline was anchored on an UNBORN repository and HEAD now contains committed protected path(s) (${unexpectedCommittedPre.join(", ")}). Review the initial commit and run: ac task set-policy ${input.taskId} --acceptance "<cmd>" --refresh-baseline --human-approved-policy`
+        : `Refusing to run verification: unauthorized committed protected test/config path(s) since baseline ${(input.baselineGitHeadSha ?? "").slice(0, 12)}: ${unexpectedCommittedPre.join(", ")}`;
+    throw new VerificationGateError("PROTECTED_PATH_COMMITTED", message, {
+      unexpectedCommittedProtectedPaths: unexpectedCommittedPre,
+    });
   }
 
   if (input.isolatedWorktree === true) {
@@ -988,6 +1176,7 @@ export function executeAcceptanceVerification(
   let isolatedDir: string | null = null;
   let isolatedPreDigest: string | null = null;
   let isolatedMutated = false;
+  let isolatedUnexpectedCommitted: string[] = [];
   let child: ReturnType<typeof spawnSync>;
   let durationMs = 0;
 
@@ -1029,6 +1218,12 @@ export function executeAcceptanceVerification(
       isolatedMutated =
         isoPost.contentTreeDigest !== isolatedPreDigest ||
         isoPost.gitHeadSha !== preSnapshot.gitHeadSha;
+      isolatedUnexpectedCommitted = findUnexpectedCommittedProtectedPaths({
+        worktreePath: isolatedDir,
+        baselineGitHeadSha: input.baselineGitHeadSha,
+        currentGitHeadSha: isoPost.gitHeadSha,
+        allowProtectedPaths: normalizedCommittedAllowed,
+      });
     }
   } finally {
     if (isolatedDir !== null) {
@@ -1055,6 +1250,15 @@ export function executeAcceptanceVerification(
     postSnapshot.dirtyPaths,
     normalizedAllowed,
   );
+  const mainUnexpectedCommittedPost = findUnexpectedCommittedProtectedPaths({
+    worktreePath: input.worktreePath,
+    baselineGitHeadSha: input.baselineGitHeadSha,
+    currentGitHeadSha: postSnapshot.gitHeadSha,
+    allowProtectedPaths: normalizedCommittedAllowed,
+  });
+  const unexpectedCommittedPost = [
+    ...new Set([...mainUnexpectedCommittedPost, ...isolatedUnexpectedCommitted]),
+  ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   const mutatedDuringVerify =
     isolatedMutated ||
     preSnapshot.contentTreeDigest !== postSnapshot.contentTreeDigest ||
@@ -1068,14 +1272,19 @@ export function executeAcceptanceVerification(
     ecosystemLockDigests: preSnapshot.ecosystemLockDigests,
     runtimeDigests: preSnapshot.runtimeDigests,
     allowDirtyProtectedPaths: normalizedAllowed,
+    ...(normalizedCommittedAllowed.length > 0
+      ? { allowCommittedProtectedPaths: normalizedCommittedAllowed }
+      : {}),
+    ...(input.baselineGitHeadSha ? { baselineGitHeadSha: input.baselineGitHeadSha } : {}),
   });
 
-  // Fail closed: any content mutation during verify invalidates the run (B1 / Codex Blocker 2).
+  // Fail closed: any content mutation or unexpected protected-path edit during verify invalidates the run.
   const passed =
     exitCode === 0 &&
     signal === null &&
     child.error === undefined &&
     unexpectedPost.length === 0 &&
+    unexpectedCommittedPost.length === 0 &&
     !mutatedDuringVerify;
   const verifiedAt = new Date().toISOString();
 
@@ -1091,6 +1300,10 @@ export function executeAcceptanceVerification(
     contentTreeDigest: preSnapshot.contentTreeDigest,
     allowDirtyProtectedPaths: normalizedAllowed,
     unexpectedDirtyProtectedPaths: unexpectedPost,
+    ...(input.baselineGitHeadSha ? { baselineGitHeadSha: input.baselineGitHeadSha } : {}),
+    ...(unexpectedCommittedPost.length > 0
+      ? { unexpectedCommittedProtectedPaths: unexpectedCommittedPost }
+      : {}),
     mutatedDuringVerify,
     passed,
     exitCode,
