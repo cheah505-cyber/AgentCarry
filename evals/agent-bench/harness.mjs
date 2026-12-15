@@ -948,11 +948,17 @@ export function prepareBenchmarkRun({
   promptStyle,
   recipeVariant = null,
   variant,
-  hostMode = "none",
+  hostMode = null,
   repeat = 1,
 }) {
   if (!ARMS.includes(arm)) {
     throw new Error(`Invalid arm '${arm}'. Expected one of: ${ARMS.join(", ")}`);
+  }
+  if (!Number.isSafeInteger(repeat) || repeat < 1) {
+    throw new Error(`Invalid repeat '${repeat}'. Expected a positive safe integer.`);
+  }
+  if (hostMode !== null && !["none", "hook", "bridge"].includes(hostMode)) {
+    throw new Error(`Invalid hostMode '${hostMode}'. Expected none|hook|bridge.`);
   }
   const scenario = getScenarioById(scenarioId);
   const resolvedPromptStyle = promptStyle ?? scenario.promptStyle ?? "guided";

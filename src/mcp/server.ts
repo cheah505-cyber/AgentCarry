@@ -686,6 +686,7 @@ export function createAgentCarryMcpServer(
             return mcpJsonOk({
               changed: false,
               currentFingerprint: result.currentFingerprint,
+              projectId: result.compiled.projectId,
               scopeId: result.compiled.scopeId,
               gitRef: result.compiled.gitRef,
               deliveredScopedL2: result.compiled.deliveredScopedL2,

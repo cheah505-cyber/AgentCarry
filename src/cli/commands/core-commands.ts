@@ -73,8 +73,8 @@ export function handleInitCommand(args: readonly string[], io: CliIo): number {
         help: { type: "boolean", short: "h", default: false },
       },
     });
-  } catch (error) {
-    io.stderr(`Invalid arguments for "ac init": ${(error as Error).message}\n`);
+  } catch {
+    io.stderr('Invalid arguments for "ac init" (unknown or malformed option); run "ac init --help" for usage.\n');
     return 2;
   }
 
@@ -156,8 +156,8 @@ export function handlePrimeCommand(args: readonly string[], io: CliIo): number {
         help: { type: "boolean", short: "h", default: false },
       },
     });
-  } catch (error) {
-    io.stderr(`Invalid arguments for "ac prime": ${(error as Error).message}\n`);
+  } catch {
+    io.stderr('Invalid arguments for "ac prime" (unknown or malformed option); run "ac prime --help" for usage.\n');
     return 2;
   }
 
@@ -371,8 +371,8 @@ export function handleExportIndexCommand(args: readonly string[], io: CliIo): nu
         help: { type: "boolean", short: "h", default: false },
       },
     });
-  } catch (error) {
-    io.stderr(`Invalid arguments for "ac export-index": ${(error as Error).message}\n`);
+  } catch {
+    io.stderr('Invalid arguments for "ac export-index" (unknown or malformed option); run "ac export-index --help" for usage.\n');
     return 2;
   }
 

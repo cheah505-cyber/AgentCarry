@@ -23,6 +23,7 @@ import {
   compileScopedL2RulesPage,
   discoverStaticRoutePointers,
   estimateBilingualTokens,
+  getScopedStats,
   initProject,
   openNodeSqliteAdapter,
   primeScope,
@@ -1594,8 +1595,8 @@ describe("v1.5 M2 FIRST-EDIT-L2 delivery closure", () => {
     assert.ok(baseline.staticPrefix.includes("| why:"));
   });
 
-  it("11. stays read-only and zero-migration across legacy v3/v4/v5/v7/v8 databases", () => {
-    for (const schemaVersion of [3, 4, 5, 7, 8]) {
+  it("11. stays read-only and zero-migration across legacy v3/v4/v5/v6/v7/v8 databases", () => {
+    for (const schemaVersion of [3, 4, 5, 6, 7, 8]) {
       const fixture = makeFixture(`m2-legacy-v${schemaVersion}-`);
       const { init, repoDir, homeDir } = fixture;
       for (const suffix of ["", "-wal", "-shm"]) {
@@ -1660,6 +1661,8 @@ describe("v1.5 M2 FIRST-EDIT-L2 delivery closure", () => {
       assert.equal(page.totalPages, 0);
       const fingerprint = compilePrimeWithDeltaFingerprint({ boundScope: bound });
       assert.equal(fingerprint.compiled.projectId, init.projectId);
+      const stats = getScopedStats({ cwd: repoDir, homeDir });
+      assert.equal(stats.scope.projectId, init.projectId);
       assert.equal(readFileSync(init.dbPath).equals(beforeBytes), true);
       const ro = openNodeSqliteAdapter(init.dbPath, { readOnly: true });
       try {
@@ -1694,6 +1697,195 @@ describe("v1.5 M2 FIRST-EDIT-L2 delivery closure", () => {
     for (const extra of cases) {
       const result = captureCli([...baseArgs, ...extra]);
       assert.equal(result.code, 2, `expected exit 2 for ${extra.join(" ")}: ${result.stderr}`);
+    }
+  });
+
+  it("13. closes PROC-01 M2 audit regressions (control/Bidi path, final-page footer, empty-page budget, protected-item eviction, suspended focus notice, parseArgs non-echo, MCP projectId)", async () => {
+    // (a) GLM H-3: reject control/ANSI/OSC52/Bidi characters in --path across CLI & MCP
+    const fixture = makeFixture("m2-audit-reg-");
+    const osc52Path = "src/\u001b]52;c;WkVBRA==\u0007.ts";
+    const csiPath = "src/\u001b[2J\u001b[H.ts";
+    const bidiPath = "src/\u202Egnp.tset.ts";
+    for (const badPath of [osc52Path, csiPath, bidiPath]) {
+      for (const extra of [[], ["--json"]]) {
+        const res = captureCli([
+          "prime",
+          "--cwd",
+          fixture.repoDir,
+          "--home",
+          fixture.homeDir,
+          "--path",
+          badPath,
+          "--rules-page",
+          "1",
+          ...extra,
+        ]);
+        assert.notEqual(res.code, 0);
+        const combined = `${res.stdout}${res.stderr}`;
+        assert.equal(combined.includes("\u001b"), false);
+        assert.equal(combined.includes("\u202E"), false);
+      }
+    }
+
+    // (b) GLM L-1: unknown CLI option names (with secret or Bidi) are never echoed
+    const secretOpt = `--ghp_${"Ab9Cd8Ef7Gh6Ij5Kl4Mn3Op2"}`;
+    const bidiOpt = "--\u202Eevil";
+    for (const badOpt of [secretOpt, bidiOpt]) {
+      const res = captureCli(["prime", badOpt, "--json"]);
+      assert.equal(res.code, 2);
+      assert.equal(res.stderr.includes(badOpt), false);
+      assert.equal(res.stderr.includes("\u202E"), false);
+    }
+
+    // (c) OpenAI H-01: two short rules on a long targetPath fit on 1 final page at budget=256
+    const synthProject = makeSyntheticProject({ tokenBudget: 1800 });
+    const synthScope = makeSyntheticScope(synthProject, { gitRef: "main" });
+    const longTargetPath = `src/${"dir/".repeat(50)}app.ts`;
+    const shortRules = [
+      makeSyntheticL2(synthProject, "mem_short_0", {
+        title: "Test",
+        body: "Use tests.",
+        pathGlobs: ["src/**"],
+        contentHash: "h0",
+      }),
+      makeSyntheticL2(synthProject, "mem_short_1", {
+        title: "Test",
+        body: "Use tests.",
+        pathGlobs: ["src/**"],
+        contentHash: "h1",
+      }),
+    ];
+    const singleFinalPage = compileScopedL2RulesPage({
+      project: synthProject,
+      scope: synthScope,
+      scopedL2Memories: shortRules,
+      targetPaths: [longTargetPath],
+      page: 1,
+      tokenBudget: 256,
+    });
+    assert.equal(singleFinalPage.totalPages, 1);
+    assert.equal(singleFinalPage.deliveredScopedL2.length, 2);
+    assert.equal(singleFinalPage.hasNextPage, false);
+    assert.ok(singleFinalPage.pageTokens <= 256);
+
+    // (d) OpenAI H-02: empty match page exceeding tokenBudget throws RULES_PAGE_BUDGET_EXCEEDED
+    const longRefScope = makeSyntheticScope(synthProject, {
+      gitRef: `${"branch/".repeat(80)}main`,
+    });
+    assert.throws(
+      () =>
+        compileScopedL2RulesPage({
+          project: synthProject,
+          scope: longRefScope,
+          scopedL2Memories: [],
+          targetPaths: [longTargetPath],
+          page: 1,
+          tokenBudget: 256,
+        }),
+      (error: unknown) =>
+        error instanceof ScopedL2RulesPageError &&
+        error.code === "RULES_PAGE_BUDGET_EXCEEDED",
+    );
+
+    // (e) OpenAI H-03: adding a low-priority T2 must never evict a protected Top-1 or focus T1
+    const t1 = makeSyntheticTask(synthProject, synthScope, "T1", {
+      priority: "P1",
+      title: "Work",
+    });
+    const t2 = makeSyntheticTask(synthProject, synthScope, "T2", {
+      priority: "P2",
+      title: "Large".repeat(30),
+    });
+    const soloT1 = compilePrimeContext({
+      project: synthProject,
+      scope: synthScope,
+      tasks: [t1],
+      staticRoutes: [],
+      tokenBudget: 1800,
+    });
+    for (const focusTaskId of [undefined, "T1"]) {
+      const crowded = compilePrimeContext({
+        project: synthProject,
+        scope: synthScope,
+        tasks: [t1, t2],
+        staticRoutes: [],
+        tokenBudget: soloT1.totalTokens,
+        ...(focusTaskId !== undefined ? { focusTaskId } : {}),
+      });
+      assert.ok(crowded.totalTokens <= soloT1.totalTokens);
+      assert.ok(
+        crowded.includedItems.some((item) => item.itemId === "T1"),
+        `T1 must survive at exact solo budget (focus=${String(focusTaskId)})`,
+      );
+      assert.deepEqual(crowded.prunedReadyTaskIds, ["T2"]);
+    }
+
+    // (f) GLM M-3: pruned suspended focus task is disclosed in prime text when budget allows
+    const bigSuspFocus = makeSyntheticTask(synthProject, synthScope, "T_SUSP_FOCUS", {
+      status: "suspended",
+      priority: "P3",
+      title: longText("Huge suspended focus task", 40),
+    });
+    const smallReady = makeSyntheticTask(synthProject, synthScope, "T_SMALL_READY", {
+      status: "ready",
+      priority: "P1",
+      title: "Small ready task",
+    });
+    const baseEmpty = compilePrimeContext({
+      project: synthProject,
+      scope: synthScope,
+      tasks: [],
+      staticRoutes: [],
+      tokenBudget: 1800,
+    });
+    const suspFocusCompiled = compilePrimeContext({
+      project: synthProject,
+      scope: synthScope,
+      tasks: [bigSuspFocus, smallReady],
+      staticRoutes: [],
+      tokenBudget: baseEmpty.totalTokens + 90,
+      focusTaskId: "T_SUSP_FOCUS",
+    });
+    assert.ok(suspFocusCompiled.totalTokens <= baseEmpty.totalTokens + 90);
+    assert.equal(
+      suspFocusCompiled.includedItems.some((item) => item.itemId === "T_SUSP_FOCUS"),
+      false,
+    );
+    assert.match(
+      suspFocusCompiled.fullText,
+      /Focus task "T_SUSP_FOCUS" was pruned for token budget/,
+    );
+
+    // (g) GLM H-3 + L-7 on MCP: Bidi/ANSI path blocked & changed:false includes projectId
+    const handle = createAgentCarryMcpServer({
+      cwd: fixture.repoDir,
+      homeDir: fixture.homeDir,
+    });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    const client = new Client({ name: "m2-audit-mcp-client", version: "1.0.0" });
+    await Promise.all([handle.server.connect(serverTransport), client.connect(clientTransport)]);
+    try {
+      const mcpBadPath = await client.callTool({
+        name: "carry_prime",
+        arguments: { paths: [bidiPath], rules_page: 1 },
+      });
+      assert.equal(mcpBadPath.isError, true);
+      assert.equal(JSON.stringify(mcpBadPath).includes("\u202E"), false);
+
+      const firstMcp = parseMcpJson(
+        await client.callTool({ name: "carry_prime", arguments: {} }),
+      );
+      assert.equal(firstMcp.changed, true);
+      const secondMcp = parseMcpJson(
+        await client.callTool({
+          name: "carry_prime",
+          arguments: { last_fingerprint: String(firstMcp.currentFingerprint) },
+        }),
+      );
+      assert.equal(secondMcp.changed, false);
+      assert.equal(secondMcp.projectId, firstMcp.projectId);
+    } finally {
+      await client.close();
     }
   });
 });

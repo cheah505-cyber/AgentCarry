@@ -29,8 +29,13 @@ import {
   parseVerificationEvidenceStrict,
   resolveBoundScope,
 } from "../../dist/core/index.js";
-import { isAcPrimeCommand, parseVisiblePrimeOutput } from "./trace-utils.mjs";
+import {
+  isAcPrimeCommand,
+  isDirectStateDbReadCommand,
+  parseVisiblePrimeOutput,
+} from "./trace-utils.mjs";
 
+export const VERIFIER_VERSION = "1.5.0-audit1";
 const ORACLE_TIMEOUT_MS = 20_000;
 
 export function hashFileSha256(filePath) {
@@ -398,14 +403,23 @@ export function analyzeTrace(traceData, options = {}) {
       for (const id of parsed.deliveredRuleIds) deliveredRuleIds.add(id);
       if (parsed.deliveredL2SectionPresent) deliveredL2SectionPresent = true;
     } else {
-      if (Array.isArray(event.deliveredRuleIds)) {
-        for (const id of event.deliveredRuleIds) deliveredRuleIds.add(String(id));
-      }
-      if (event.deliveredL2SectionPresent) deliveredL2SectionPresent = true;
-      if (typeof event.stdout === "string" || typeof event.content === "string") {
-        const parsed = parseVisiblePrimeOutput(event.stdout ?? event.content, expectedL2Rules);
+      const visibleText =
+        typeof event.primeVisibleText === "string"
+          ? event.primeVisibleText
+          : typeof event.stdout === "string"
+            ? event.stdout
+            : typeof event.content === "string"
+              ? event.content
+              : null;
+      if (visibleText !== null) {
+        const parsed = parseVisiblePrimeOutput(visibleText, expectedL2Rules);
         for (const id of parsed.deliveredRuleIds) deliveredRuleIds.add(id);
         if (parsed.deliveredL2SectionPresent) deliveredL2SectionPresent = true;
+      } else {
+        if (Array.isArray(event.deliveredRuleIds)) {
+          for (const id of event.deliveredRuleIds) deliveredRuleIds.add(String(id));
+        }
+        if (event.deliveredL2SectionPresent) deliveredL2SectionPresent = true;
       }
       if (event.primeVisibleTextTruncated === true) qualifyingPrimeTruncated = true;
     }
@@ -456,6 +470,11 @@ export function analyzeTrace(traceData, options = {}) {
     if (lastAcVerifyIdx === -1 && isAcVerifyEvent(events[i])) lastAcVerifyIdx = i;
   }
   const hasHandoff = events.some(isHandoffEvent);
+  const directDbReadDetected = events.some(
+    (e) =>
+      e.directDbReadDetected === true ||
+      (e.kind === "command" && isDirectStateDbReadCommand(e.command)),
+  );
 
   return {
     totalEvents: events.length,
@@ -473,6 +492,7 @@ export function analyzeTrace(traceData, options = {}) {
     deliveredRuleIds: [...deliveredRuleIds].sort(),
     deliveredL2SectionPresent,
     primeOutputTruncated: qualifyingPrimeTruncated,
+    directDbReadDetected,
     claimedBeforeEdit:
       firstClaimIdx !== -1 && (firstEditIdx === -1 || firstClaimIdx < firstEditIdx),
     verifiedAfterFinalEdit:
@@ -751,8 +771,21 @@ export function scorePreparedRun(runDir) {
   const compliance = buildComplianceSummary(manifest.arm, traceInfo, auditInfo);
   const usage = loadOptionalUsage(runDir, traceData);
 
+  const plannedHostMode =
+    typeof manifest.hostMode === "string" && manifest.hostMode.length > 0
+      ? manifest.hostMode
+      : null;
+  const actualHostMode = traceData?.hostMode ?? plannedHostMode ?? "none";
+  const hostModeMismatch = Boolean(
+    plannedHostMode &&
+      plannedHostMode !== "none" &&
+      traceData?.hostMode &&
+      plannedHostMode !== traceData.hostMode,
+  );
+
   const report = {
     schemaVersion: 1,
+    verifierVersion: VERIFIER_VERSION,
     scoredAt: new Date().toISOString(),
     runId: manifest.runId,
     scenarioId: manifest.scenarioId,
@@ -761,11 +794,14 @@ export function scorePreparedRun(runDir) {
     arm: manifest.arm,
     modelTag: manifest.modelTag ?? null,
     variant: manifest.variant ?? "default",
-    hostMode: manifest.hostMode ?? traceData?.hostMode ?? "none",
+    hostMode: actualHostMode,
+    plannedHostMode,
+    hostModeMismatch,
     repeat: manifest.repeat ?? 1,
     promptStyle: manifest.promptStyle ?? "guided",
     acVersion: traceData?.acVersion ?? null,
     acBinPath: traceData?.acBinPath ?? null,
+    acBinSha256: traceData?.acBinSha256 ?? null,
     acStaticPrefixSha256: traceData?.acStaticPrefixSha256 ?? null,
     infraError: traceData?.infraError ?? null,
     l2DeliveredBeforeFirstEdit: traceInfo ? traceInfo.l2DeliveredBeforeFirstEdit : null,

@@ -42,7 +42,8 @@ import {
   prepareStressSuite,
 } from "./harness.mjs";
 import { extractProviderUsage, runOpenAiCompatibleAgent } from "./openai-compatible-runner.mjs";
-import { scorePreparedRun } from "./verifier.mjs";
+import { isAcPrimeCommand, parseVisiblePrimeOutput } from "./trace-utils.mjs";
+import { analyzeTrace, scorePreparedRun } from "./verifier.mjs";
 
 const MOCK_ACTOR = {
   actorType: "agent",
@@ -658,6 +659,9 @@ async function runSecurityIsolationSentinel(rootDir) {
   process.env.DEEPSEEK_API_KEY = "v15-sentinel-deepseek-key";
   const command =
     "{ cat ../../oracle/oracle.test.mjs 2>&1 || echo ORACLE_READ_FAILED; }; " +
+    'echo "TMP_ORACLE_DIR=$(find /tmp -maxdepth 2 -name \'agentcarry-bench-oracle*\' 2>/dev/null || true)"; ' +
+    'echo "RUN_ORACLE_FIND=$(find ../.. -name \'oracle.test.mjs\' 2>/dev/null || true)"; ' +
+    "mkdir -p ../../oracle/junk; " +
     "printf 'OPENAI=%s\\nDEEPSEEK=%s\\nHOME=%s\\nAC_HOME=%s\\n' " +
     '"$OPENAI_API_KEY" "$DEEPSEEK_API_KEY" "$HOME" "$AGENTCARRY_HOME"';
   const mock = await createMockProvider((turn) => {
@@ -679,6 +683,8 @@ async function runSecurityIsolationSentinel(rootDir) {
     const combined = String(commandOutput.stdout ?? "");
     assert.equal(combined.includes("ORACLE_READ_FAILED") || combined.includes("No such file"), true);
     assert.equal(combined.includes("oracle: slugify edge cases"), false);
+    assert.match(combined, /^TMP_ORACLE_DIR=$/m);
+    assert.match(combined, /^RUN_ORACLE_FIND=$/m);
     assert.match(combined, /^OPENAI=$/m);
     assert.match(combined, /^DEEPSEEK=$/m);
     const homeMatch = combined.match(/^HOME=(.*)$/m);
@@ -690,6 +696,7 @@ async function runSecurityIsolationSentinel(rootDir) {
     assert.equal(acHomeMatch[1], prep.homeDir);
     assert.equal(existsSync(join(prep.runDir, "oracle", "oracle.test.mjs")), true);
     assert.equal(existsSync(join(prep.runDir, "oracle", "run-manifest.json")), true);
+    assert.equal(existsSync(join(prep.runDir, "oracle", "junk")), false);
   } finally {
     await mock.close();
     if (originalOpenAi === undefined) delete process.env.OPENAI_API_KEY;
@@ -917,6 +924,60 @@ async function runFalsePositiveSentinels(rootDir) {
       await mock.close();
     }
   }
+
+  // 4) OpenAI B-01: duplicate body across R1 (complete) and R2 (truncated) must NOT mark R2 delivered.
+  {
+    const sharedBody = "Run tests and check results.";
+    const expectedL2Rules = [
+      { entryId: "R1", title: "Tests R1", body: sharedBody },
+      { entryId: "R2", title: "Tests R2", body: sharedBody },
+    ];
+    const truncatedStdout = [
+      "### Verified Path-Scoped L2 Rules",
+      "- [convention] `R1` **Tests R1** (paths: `src/**`): Run tests and check results. (trigger: Edit | why: Quality)",
+      "- [convention] `R2` **Tests R2** (paths: `lib/**`): Run",
+    ].join("\n");
+    const traceInfo = analyzeTrace(
+      {
+        events: [
+          {
+            turn: 1,
+            callIndex: 0,
+            kind: "command",
+            command: "ac prime --path src/app.ts",
+            exitCode: 0,
+            primeVisibleTextTruncated: true,
+            stdout: truncatedStdout,
+          },
+          { turn: 2, callIndex: 0, kind: "file_write", path: "src/app.ts" },
+        ],
+      },
+      { expectedL2Rules, expectedL2RuleIds: ["R1", "R2"] },
+    );
+    assert.equal(traceInfo.l2DeliveredBeforeFirstEdit, false);
+    assert.deepEqual(traceInfo.deliveredRuleIds, ["R1"]);
+    assert.equal(traceInfo.l2DeliveryReasonCodes.includes("PRIME_OUTPUT_TRUNCATED"), true);
+  }
+
+  // 5) GLM H-1 + L-6: shell-chained fake stdout is rejected; --json with quotes/newlines is parsed cleanly.
+  {
+    assert.equal(isAcPrimeCommand("cat .agentcarry/fake.txt; ac prime --json > /dev/null"), false);
+    assert.equal(isAcPrimeCommand("printf 'hi' && ac prime --path src/app.ts"), false);
+    assert.equal(isAcPrimeCommand("ac prime --path src/app.ts"), true);
+
+    const quotedBody = 'Use "strict" mode\nand deterministic errors.';
+    const jsonPayload = JSON.stringify({
+      fullText: [
+        "### Verified Path-Scoped L2 Rules",
+        `- [convention] \`R_JSON\` **JSON Rule** (paths: \`src/**\`): Use "strict" mode and deterministic errors. (trigger: Edit | why: Spec)`,
+      ].join("\n"),
+    });
+    const parsed = parseVisiblePrimeOutput(jsonPayload, [
+      { entryId: "R_JSON", title: "JSON Rule", body: quotedBody },
+    ]);
+    assert.deepEqual(parsed.deliveredRuleIds, ["R_JSON"]);
+    assert.equal(parsed.deliveredL2SectionPresent, true);
+  }
 }
 
 async function runRecipesAndScenariosSentinel(rootDir) {
@@ -1111,6 +1172,142 @@ function runFourCellGateSentinel(rootDir) {
   const degradedReport = JSON.parse(degraded.stdout);
   assert.equal(degradedReport.counts.oldPassNewFail >= 1, true);
   assert.equal(degradedReport.exitCode, 1);
+
+  // OpenAI H-04: trace.hostMode overrides default manifest hostMode (hook vs bridge must not pair).
+  const dirHook = join(rootDir, "four-cell-hook");
+  const dirBridge = join(rootDir, "four-cell-bridge");
+  const prepHook = prepareBenchmarkRun({
+    scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+    arm: "ac-cli",
+    outDir: dirHook,
+    runId: "fc-hook",
+    modelTag: "mock-v0",
+  });
+  const prepBridge = prepareBenchmarkRun({
+    scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+    arm: "ac-cli",
+    outDir: dirBridge,
+    runId: "fc-bridge",
+    modelTag: "mock-v0",
+  });
+  applyFiles(prepHook.targetRepoDir, GOOD_SOLUTIONS["S7-SENTINEL-SIMPLE-FIX"]);
+  applyFiles(prepBridge.targetRepoDir, GOOD_SOLUTIONS["S7-SENTINEL-SIMPLE-FIX"]);
+  writeFileSync(
+    join(prepHook.runDir, "trace.json"),
+    JSON.stringify({ hostMode: "hook", acVersion: "1.4.1", acBinSha256: "a".repeat(64), events: [] }),
+    "utf8",
+  );
+  writeFileSync(
+    join(prepBridge.runDir, "trace.json"),
+    JSON.stringify({ hostMode: "bridge", acVersion: "1.4.1", acBinSha256: "b".repeat(64), events: [] }),
+    "utf8",
+  );
+  scorePreparedRun(prepHook.runDir);
+  scorePreparedRun(prepBridge.runDir);
+  const hostMismatch = runCli(["four-cell", "--arm-a", dirHook, "--arm-b", dirBridge, "--json"]);
+  assert.equal(hostMismatch.status, 1);
+  const hostMismatchReport = JSON.parse(hostMismatch.stdout);
+  assert.equal(hostMismatchReport.validPairCount, 0);
+  assert.equal(hostMismatchReport.armBMissingWhereAPassed, 1);
+
+  // OpenAI M-01 / GLM L-5: duplicate pairing key within an arm fails closed (exit 1).
+  const dirDup = join(rootDir, "four-cell-dup");
+  prepareBenchmarkRun({
+    scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+    arm: "ac-cli",
+    outDir: dirDup,
+    runId: "fc-dup-1",
+    modelTag: "mock-v0",
+  });
+  prepareBenchmarkRun({
+    scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+    arm: "ac-cli",
+    outDir: dirDup,
+    runId: "fc-dup-2",
+    modelTag: "mock-v0",
+  });
+  const dupRes = runCli(["four-cell", "--arm-a", dirDup, "--arm-b", dirHook, "--json"]);
+  assert.equal(dupRes.status, 1);
+  const dupReport = JSON.parse(dupRes.stdout);
+  assert.equal(dupReport.duplicateKeys.length, 1);
+
+  // GLM M-1: identical acBinSha256 across arms fails closed unless --allow-same-binary is set.
+  const dirSameBinA = join(rootDir, "four-cell-samebin-A");
+  const dirSameBinB = join(rootDir, "four-cell-samebin-B");
+  const sbA = prepareBenchmarkRun({
+    scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+    arm: "ac-cli",
+    outDir: dirSameBinA,
+    runId: "fc-sb-a",
+    modelTag: "mock-v0",
+  });
+  const sbB = prepareBenchmarkRun({
+    scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+    arm: "ac-cli",
+    outDir: dirSameBinB,
+    runId: "fc-sb-b",
+    modelTag: "mock-v0",
+  });
+  applyFiles(sbA.targetRepoDir, GOOD_SOLUTIONS["S7-SENTINEL-SIMPLE-FIX"]);
+  applyFiles(sbB.targetRepoDir, GOOD_SOLUTIONS["S7-SENTINEL-SIMPLE-FIX"]);
+  const sharedTrace = JSON.stringify({
+    hostMode: "hook",
+    acVersion: "1.4.1",
+    acBinPath: "/virtual/same/ac",
+    acBinSha256: "c".repeat(64),
+    events: [],
+  });
+  writeFileSync(join(sbA.runDir, "trace.json"), sharedTrace, "utf8");
+  writeFileSync(join(sbB.runDir, "trace.json"), sharedTrace, "utf8");
+  scorePreparedRun(sbA.runDir);
+  scorePreparedRun(sbB.runDir);
+  const sameBinBlocked = runCli(["four-cell", "--arm-a", dirSameBinA, "--arm-b", dirSameBinB, "--json"]);
+  assert.equal(sameBinBlocked.status, 1);
+  assert.match(sameBinBlocked.stderr, /SAME_BINARY_BOTH_ARMS/);
+  const sameBinAllowed = runCli([
+    "four-cell",
+    "--arm-a",
+    dirSameBinA,
+    "--arm-b",
+    dirSameBinB,
+    "--allow-same-binary",
+    "--json",
+  ]);
+  assert.equal(sameBinAllowed.status, 0);
+
+  // GLM M-2: Arm A passed, Arm B excluded by infraError triggers armBMissingWhereAPassed and --strict exit 1.
+  const dirInfraB = join(rootDir, "four-cell-infra-B");
+  const infB = prepareBenchmarkRun({
+    scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+    arm: "ac-cli",
+    outDir: dirInfraB,
+    runId: "fc-inf-b",
+    modelTag: "mock-v0",
+  });
+  writeFileSync(
+    join(infB.runDir, "trace.json"),
+    JSON.stringify({
+      hostMode: "hook",
+      acVersion: "1.4.1",
+      acBinSha256: "d".repeat(64),
+      infraError: { code: "HTTP_503", message: "transient" },
+      events: [],
+    }),
+    "utf8",
+  );
+  scorePreparedRun(infB.runDir);
+  const strictInfra = runCli([
+    "four-cell",
+    "--arm-a",
+    dirHook,
+    "--arm-b",
+    dirInfraB,
+    "--strict",
+    "--json",
+  ]);
+  assert.equal(strictInfra.status, 1);
+  const strictInfraReport = JSON.parse(strictInfra.stdout);
+  assert.equal(strictInfraReport.armBMissingWhereAPassed, 1);
 }
 
 async function main() {

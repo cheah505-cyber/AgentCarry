@@ -1,14 +1,17 @@
 /**
  * Four-cell regression gate comparing Arm A (baseline) and Arm B (candidate).
  *
- * - Strictly pairs completed runs by (scenarioId, variant, hostMode, modelTag, repeat).
- * - Discloses infraError runs and unpaired runs explicitly (never counted as model failures).
- * - Hard-blocks (exit code 1) when oldPassNewFail > 0 or valid paired runs === 0.
+ * - Strictly pairs completed runs by (scenarioId, experimentArm, variant, hostMode, modelTag, repeat).
+ * - Uses actual `trace.hostMode` over planned `manifest.hostMode` and fails closed on duplicate pairing keys.
+ * - Re-scores stale `score.json` files whose `verifierVersion` does not match the active verifier.
+ * - Discloses infraError runs, `armBMissingWhereAPassed`, and unpaired runs explicitly.
+ * - Hard-blocks (exit code 1) when oldPassNewFail > 0, validPairCount === 0, duplicateKeys > 0,
+ *   identical binary across arms (unless `allowSameBinary`), or `armBMissingWhereAPassed > 0` under `--strict`.
  */
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
-import { scorePreparedRun } from "./verifier.mjs";
+import { VERIFIER_VERSION, scorePreparedRun } from "./verifier.mjs";
 
 function discoverRunDirs(rootDir, depth = 0) {
   if (depth > 4 || !existsSync(rootDir)) return [];
@@ -36,6 +39,15 @@ function normalizeString(value, fallback) {
   return String(value);
 }
 
+function canonicalizeBinPath(binPath) {
+  if (!binPath || typeof binPath !== "string") return null;
+  try {
+    return existsSync(binPath) ? realpathSync(binPath) : binPath;
+  } catch {
+    return binPath;
+  }
+}
+
 function loadArmRuns(armLabel, rootDir) {
   const runDirs = discoverRunDirs(rootDir);
   const entries = [];
@@ -43,51 +55,108 @@ function loadArmRuns(armLabel, rootDir) {
     const manifestPath = join(runDir, "oracle", "run-manifest.json");
     const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
     const scorePath = join(runDir, "score.json");
-    const report = existsSync(scorePath)
-      ? JSON.parse(readFileSync(scorePath, "utf8"))
-      : scorePreparedRun(runDir);
+    let report;
+    let rescored = false;
+    if (existsSync(scorePath)) {
+      const cached = JSON.parse(readFileSync(scorePath, "utf8"));
+      if (cached?.verifierVersion === VERIFIER_VERSION) {
+        report = cached;
+      } else {
+        report = scorePreparedRun(runDir);
+        rescored = true;
+      }
+    } else {
+      report = scorePreparedRun(runDir);
+      rescored = true;
+    }
     const tracePath = join(runDir, "trace.json");
     const traceData = existsSync(tracePath) ? JSON.parse(readFileSync(tracePath, "utf8")) : null;
     const infraError = report.infraError ?? traceData?.infraError ?? null;
     const scenarioId = normalizeString(report.scenarioId ?? manifest.scenarioId, "unknown");
+    const experimentArm = normalizeString(report.arm ?? manifest.arm, "unknown");
     const variant = normalizeString(report.variant ?? manifest.variant, "default");
-    const hostMode = normalizeString(report.hostMode ?? manifest.hostMode ?? traceData?.hostMode, "none");
-    const modelTag =
-      report.modelTag ?? manifest.modelTag ?? null;
+    const plannedHostMode =
+      typeof manifest.hostMode === "string" && manifest.hostMode.length > 0
+        ? manifest.hostMode
+        : null;
+    const actualHostMode = normalizeString(
+      traceData?.hostMode ?? report.hostMode ?? plannedHostMode,
+      "none",
+    );
+    const hostModeMismatch = Boolean(
+      plannedHostMode &&
+        plannedHostMode !== "none" &&
+        traceData?.hostMode &&
+        plannedHostMode !== traceData.hostMode,
+    );
+    const modelTag = report.modelTag ?? manifest.modelTag ?? null;
     const repeat = report.repeat ?? manifest.repeat ?? 1;
-    const key = JSON.stringify([scenarioId, variant, hostMode, modelTag, repeat]);
+    const key = JSON.stringify([
+      scenarioId,
+      experimentArm,
+      variant,
+      actualHostMode,
+      modelTag,
+      repeat,
+    ]);
+    const acBinPath = canonicalizeBinPath(traceData?.acBinPath ?? report.acBinPath ?? null);
+    const acBinSha256 = traceData?.acBinSha256 ?? report.acBinSha256 ?? null;
     entries.push({
       arm: armLabel,
+      experimentArm,
       runDir,
       runId: report.runId ?? manifest.runId ?? runDir,
       scenarioId,
       variant,
-      hostMode,
+      hostMode: actualHostMode,
+      plannedHostMode,
+      hostModeMismatch,
       modelTag,
       repeat,
       key,
       passed: Boolean(report.outcome?.passed),
       infraError,
       acVersion: traceData?.acVersion ?? report.acVersion ?? null,
+      acBinPath,
+      acBinSha256,
+      rescored,
       report,
     });
   }
   return entries;
 }
 
-export function computeFourCellReport({ armADir, armBDir }) {
+export function computeFourCellReport({
+  armADir,
+  armBDir,
+  strict = false,
+  allowSameBinary = false,
+}) {
   const runsA = loadArmRuns("A", armADir);
   const runsB = loadArmRuns("B", armBDir);
 
   const excludedInfra = [];
   const unpaired = [];
+  const duplicateKeys = [];
+  const dataQualityWarnings = [];
   const groupsA = new Map();
   const groupsB = new Map();
+  const allByKeyA = new Map();
+  const allByKeyB = new Map();
 
   for (const run of runsA) {
+    const allList = allByKeyA.get(run.key) ?? [];
+    allList.push(run);
+    allByKeyA.set(run.key, allList);
+    if (run.hostModeMismatch) {
+      dataQualityWarnings.push(
+        `Arm A run ${run.runId}: planned hostMode=${run.plannedHostMode} disagrees with trace hostMode=${run.hostMode}`,
+      );
+    }
     if (run.infraError) {
       excludedInfra.push({
         arm: "A",
+        experimentArm: run.experimentArm,
         runId: run.runId,
         scenarioId: run.scenarioId,
         variant: run.variant,
@@ -103,9 +172,18 @@ export function computeFourCellReport({ armADir, armBDir }) {
     }
   }
   for (const run of runsB) {
+    const allList = allByKeyB.get(run.key) ?? [];
+    allList.push(run);
+    allByKeyB.set(run.key, allList);
+    if (run.hostModeMismatch) {
+      dataQualityWarnings.push(
+        `Arm B run ${run.runId}: planned hostMode=${run.plannedHostMode} disagrees with trace hostMode=${run.hostMode}`,
+      );
+    }
     if (run.infraError) {
       excludedInfra.push({
         arm: "B",
+        experimentArm: run.experimentArm,
         runId: run.runId,
         scenarioId: run.scenarioId,
         variant: run.variant,
@@ -121,20 +199,46 @@ export function computeFourCellReport({ armADir, armBDir }) {
     }
   }
 
+  for (const [armLabel, map] of [
+    ["A", allByKeyA],
+    ["B", allByKeyB],
+  ]) {
+    for (const [key, list] of map.entries()) {
+      if (list.length > 1) {
+        const sample = list[0];
+        duplicateKeys.push({
+          arm: armLabel,
+          key,
+          scenarioId: sample.scenarioId,
+          experimentArm: sample.experimentArm,
+          variant: sample.variant,
+          hostMode: sample.hostMode,
+          modelTag: sample.modelTag,
+          repeat: sample.repeat,
+          runIds: list.map((r) => r.runId),
+        });
+      }
+    }
+  }
+  const duplicateKeySet = new Set(duplicateKeys.map((d) => d.key));
+
   const allKeys = [...new Set([...groupsA.keys(), ...groupsB.keys()])].sort();
   const pairs = [];
   let bothPass = 0;
   let oldPassNewFail = 0;
   let oldFailNewPass = 0;
   let bothFail = 0;
+  let armBMissingWhereAPassed = 0;
 
   for (const key of allKeys) {
+    if (duplicateKeySet.has(key)) {
+      continue;
+    }
     const listA = groupsA.get(key) ?? [];
     const listB = groupsB.get(key) ?? [];
-    const pairedCount = Math.min(listA.length, listB.length);
-    for (let i = 0; i < pairedCount; i += 1) {
-      const a = listA[i];
-      const b = listB[i];
+    if (listA.length === 1 && listB.length === 1) {
+      const a = listA[0];
+      const b = listB[0];
       let cell;
       if (a.passed && b.passed) cell = "bothPass";
       else if (a.passed && !b.passed) cell = "oldPassNewFail";
@@ -146,6 +250,7 @@ export function computeFourCellReport({ armADir, armBDir }) {
       else bothFail += 1;
       pairs.push({
         scenarioId: a.scenarioId,
+        experimentArm: a.experimentArm,
         variant: a.variant,
         hostMode: a.hostMode,
         modelTag: a.modelTag,
@@ -157,30 +262,40 @@ export function computeFourCellReport({ armADir, armBDir }) {
         cell,
         acVersionA: a.acVersion,
         acVersionB: b.acVersion,
+        acBinPathA: a.acBinPath,
+        acBinPathB: b.acBinPath,
+        acBinSha256A: a.acBinSha256,
+        acBinSha256B: b.acBinSha256,
       });
+      continue;
     }
-    for (let i = pairedCount; i < listA.length; i += 1) {
-      const r = listA[i];
+    for (const r of listA) {
+      if (r.passed) {
+        armBMissingWhereAPassed += 1;
+      }
       unpaired.push({
         arm: "A",
+        experimentArm: r.experimentArm,
         runId: r.runId,
         scenarioId: r.scenarioId,
         variant: r.variant,
         hostMode: r.hostMode,
         modelTag: r.modelTag,
         repeat: r.repeat,
+        passed: r.passed,
       });
     }
-    for (let i = pairedCount; i < listB.length; i += 1) {
-      const r = listB[i];
+    for (const r of listB) {
       unpaired.push({
         arm: "B",
+        experimentArm: r.experimentArm,
         runId: r.runId,
         scenarioId: r.scenarioId,
         variant: r.variant,
         hostMode: r.hostMode,
         modelTag: r.modelTag,
         repeat: r.repeat,
+        passed: r.passed,
       });
     }
   }
@@ -203,35 +318,85 @@ export function computeFourCellReport({ armADir, armBDir }) {
   }
   const versionsA = Object.keys(armAVersions).filter((v) => v !== "unknown");
   const versionsB = Object.keys(armBVersions).filter((v) => v !== "unknown");
-  const warnings = [];
-  const identicalVersionPairs = pairs.filter(
-    (p) => p.acVersionA && p.acVersionB && p.acVersionA === p.acVersionB,
+  const warnings = [...dataQualityWarnings];
+
+  const sameBinaryPairs = pairs.filter(
+    (p) =>
+      (p.acBinSha256A && p.acBinSha256B && p.acBinSha256A === p.acBinSha256B) ||
+      (p.acBinPathA && p.acBinPathB && p.acBinPathA === p.acBinPathB),
   );
-  if (
-    (versionsA.length === 1 && versionsB.length === 1 && versionsA[0] === versionsB[0]) ||
-    identicalVersionPairs.length > 0
-  ) {
-    const sampleVersion =
-      identicalVersionPairs[0]?.acVersionA ?? versionsA[0] ?? "unknown";
+  const sameBinaryBlocked = sameBinaryPairs.length > 0 && !allowSameBinary;
+  if (sameBinaryPairs.length > 0) {
     warnings.push(
-      `WARNING: Arm A and Arm B report the same acVersion (${sampleVersion}); possible binary cross-wiring.`,
+      `SAME_BINARY_BOTH_ARMS: Arm A and Arm B executed the exact same binary (${
+        sameBinaryPairs[0].acBinPathA ?? sameBinaryPairs[0].acBinSha256A
+      }); pass --allow-same-binary only for intentional V0/V0 self-tests.`,
+    );
+  } else {
+    const identicalVersionWithoutDistinctBuild = pairs.filter(
+      (p) =>
+        p.acVersionA &&
+        p.acVersionB &&
+        p.acVersionA === p.acVersionB &&
+        !(p.acBinSha256A && p.acBinSha256B && p.acBinSha256A !== p.acBinSha256B),
+    );
+    const hasGlobalDistinctBuild =
+      pairs.length > 0 &&
+      pairs.every((p) => p.acBinSha256A && p.acBinSha256B && p.acBinSha256A !== p.acBinSha256B);
+    if (
+      identicalVersionWithoutDistinctBuild.length > 0 ||
+      (!hasGlobalDistinctBuild &&
+        versionsA.length === 1 &&
+        versionsB.length === 1 &&
+        versionsA[0] === versionsB[0])
+    ) {
+      const sampleVersion =
+        identicalVersionWithoutDistinctBuild[0]?.acVersionA ?? versionsA[0] ?? "unknown";
+      warnings.push(
+        `WARNING: Arm A and Arm B report the same acVersion (${sampleVersion}) without distinct acBinSha256 fingerprints; possible binary cross-wiring.`,
+      );
+    }
+  }
+
+  if (duplicateKeys.length > 0) {
+    warnings.push(
+      `DUPLICATE_PAIRING_KEY: ${duplicateKeys.length} duplicate pairing key(s) detected within an arm; assign distinct --repeat values before running the gate.`,
+    );
+  }
+  if (armBMissingWhereAPassed > 0) {
+    warnings.push(
+      `WARNING: ${armBMissingWhereAPassed} candidate-arm run(s) missing or excluded by infraError where baseline passed.`,
     );
   }
 
   const validPairCount = pairs.length;
-  const exitCode = oldPassNewFail > 0 || validPairCount === 0 ? 1 : 0;
+  const rescoredCount = [...runsA, ...runsB].filter((r) => r.rescored).length;
+  const exitCode =
+    oldPassNewFail > 0 ||
+    validPairCount === 0 ||
+    duplicateKeys.length > 0 ||
+    sameBinaryBlocked ||
+    (strict && armBMissingWhereAPassed > 0)
+      ? 1
+      : 0;
 
   return {
     schemaVersion: 1,
+    verifierVersion: VERIFIER_VERSION,
     generatedAt: new Date().toISOString(),
     armADir,
     armBDir,
+    strict,
+    allowSameBinary,
     bothPass,
     oldPassNewFail,
     oldFailNewPass,
     bothFail,
     validPairCount,
     oldPassTotal,
+    armBMissingWhereAPassed,
+    duplicateKeys,
+    rescoredCount,
     counts: {
       bothPass,
       oldPassNewFail,
@@ -241,6 +406,8 @@ export function computeFourCellReport({ armADir, armBDir }) {
       oldPassTotal,
       excludedInfraCount: excludedInfra.length,
       unpairedCount: unpaired.length,
+      armBMissingWhereAPassed,
+      duplicateKeyCount: duplicateKeys.length,
     },
     degradationUpperBound95,
     smallSampleNote:
@@ -268,6 +435,8 @@ export function renderFourCellMarkdown(report) {
     `- **Arm A (baseline)**: \`${report.armADir}\``,
     `- **Arm B (candidate)**: \`${report.armBDir}\``,
     `- **Valid paired runs**: ${c.validPairCount}`,
+    `- **Arm B missing where Arm A passed**: ${c.armBMissingWhereAPassed}`,
+    `- **Duplicate pairing keys**: ${c.duplicateKeyCount}`,
     `- **Exit code contract**: ${report.exitCode}`,
     "",
     "## Four-Cell Matrix",
@@ -319,11 +488,11 @@ export function renderFourCellMarkdown(report) {
     "",
     "## Pair Breakdown",
     "",
-    "| Scenario | Variant | HostMode | ModelTag | Repeat | Arm A | Arm B | Cell |",
-    "| :--- | :--- | :--- | :--- | :---: | :---: | :---: | :--- |",
+    "| Scenario | Arm | Variant | HostMode | ModelTag | Repeat | Arm A | Arm B | Cell |",
+    "| :--- | :--- | :--- | :--- | :--- | :---: | :---: | :---: | :--- |",
     ...report.pairs.map(
       (p) =>
-        `| \`${p.scenarioId}\` | ${p.variant} | ${p.hostMode} | ${p.modelTag ?? "null"} | ${p.repeat} | ${p.armAPassed ? "PASS" : "FAIL"} | ${p.armBPassed ? "PASS" : "FAIL"} | \`${p.cell}\` |`,
+        `| \`${p.scenarioId}\` | ${p.experimentArm} | ${p.variant} | ${p.hostMode} | ${p.modelTag ?? "null"} | ${p.repeat} | ${p.armAPassed ? "PASS" : "FAIL"} | ${p.armBPassed ? "PASS" : "FAIL"} | \`${p.cell}\` |`,
     ),
     "",
   );

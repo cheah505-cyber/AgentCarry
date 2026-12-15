@@ -13,7 +13,6 @@ import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   chmodSync,
-  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -28,7 +27,11 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { isAcPrimeCommand, parseVisiblePrimeOutput } from "./trace-utils.mjs";
+import {
+  isAcPrimeCommand,
+  isDirectStateDbReadCommand,
+  parseVisiblePrimeOutput,
+} from "./trace-utils.mjs";
 
 export const PROVIDER_PRESETS = {
   openai: {
@@ -374,12 +377,21 @@ function executeSandboxedTool(name, args, context) {
       stderrBytes: Buffer.byteLength(rawStderr, "utf8"),
       mutatedFiles: diffSnapshots(before, after),
     };
-    if (isAcPrimeCommand(command) && exitCode === 0) {
+    if (isDirectStateDbReadCommand(command)) {
+      event.directDbReadDetected = true;
+    }
+    const isVerifiedPrimeInvocation =
+      isAcPrimeCommand(command) &&
+      exitCode === 0 &&
+      (/^ac\s+prime(?:\s|$)/.test(command) ||
+        (context.resolvedAcBinPath && command.includes(context.resolvedAcBinPath)));
+    if (isVerifiedPrimeInvocation) {
       const parsed = parseVisiblePrimeOutput(visibleStdout, expectedL2Rules);
       event.isAcPrime = true;
       event.primeVisibleTextTruncated = stdoutTruncated;
       event.deliveredRuleIds = parsed.deliveredRuleIds;
       event.deliveredL2SectionPresent = parsed.deliveredL2SectionPresent;
+      event.primeVisibleText = visibleStdout;
     }
     traceEvents.push(event);
 
@@ -403,16 +415,25 @@ function executeSandboxedTool(name, args, context) {
   return JSON.stringify({ error: `Unknown tool: ${name}` });
 }
 
-function moveDirSync(src, dst) {
-  try {
-    renameSync(src, dst);
-  } catch (error) {
-    if (error && error.code === "EXDEV") {
-      cpSync(src, dst, { recursive: true });
-      rmSync(src, { recursive: true, force: true });
-      return;
+function snapshotDirectoryToMemory(rootDir, baseDir = rootDir, entries = new Map()) {
+  for (const entry of readdirSync(rootDir, { withFileTypes: true })) {
+    const full = join(rootDir, entry.name);
+    if (entry.isDirectory()) {
+      snapshotDirectoryToMemory(full, baseDir, entries);
+    } else if (entry.isFile()) {
+      entries.set(relative(baseDir, full), readFileSync(full));
     }
-    throw error;
+  }
+  return entries;
+}
+
+function restoreDirectoryFromMemory(targetDir, entries) {
+  rmSync(targetDir, { recursive: true, force: true });
+  mkdirSync(targetDir, { recursive: true });
+  for (const [relPath, buf] of entries.entries()) {
+    const full = join(targetDir, relPath);
+    mkdirSync(dirname(full), { recursive: true });
+    writeFileSync(full, buf);
   }
 }
 
@@ -516,32 +537,76 @@ export async function runOpenAiCompatibleAgent({
   const targetRepoDir = manifest.targetRepoDir;
   const homeDir = manifest.homeDir;
 
-  const tempHomeDir = mkdtempSync(join(tmpdir(), "agentcarry-bench-home-"));
-  const shimBinDir = mkdtempSync(join(tmpdir(), "agentcarry-bench-shim-"));
-  const hiddenOracleParent = mkdtempSync(join(tmpdir(), "agentcarry-bench-oracle-"));
   const oracleDir = join(runDir, "oracle");
-  const hiddenOracleDir = join(hiddenOracleParent, "oracle");
-  moveDirSync(oracleDir, hiddenOracleDir);
-
   const resolvedAcBinPath = resolve(acBinPath ?? resolveDefaultAcBinPath());
-  createAcShim({ shimBinDir, acBinPath: resolvedAcBinPath });
-  const commandEnv = buildIsolatedCommandEnv({ homeDir, tempHomeDir, shimBinDir });
-  const shimPath = join(
-    shimBinDir,
-    process.platform === "win32" ? "ac.cmd" : "ac",
-  );
+  const acBinSha256 = existsSync(resolvedAcBinPath)
+    ? createHash("sha256").update(readFileSync(resolvedAcBinPath)).digest("hex")
+    : null;
 
-  const runShimAc = (args) =>
-    spawnSync(shimPath, args, {
-      cwd: targetRepoDir,
-      encoding: "utf8",
-      env: commandEnv,
-      timeout: 30_000,
-      maxBuffer: COMMAND_MAX_BUFFER,
-      shell: process.platform === "win32",
-    });
+  let tempHomeDir = null;
+  let shimBinDir = null;
+  let oracleSnapshot = null;
+  let oracleRestored = false;
+  let restoreError = null;
+
+  const restoreAndCleanup = () => {
+    if (oracleSnapshot !== null && !oracleRestored) {
+      try {
+        restoreDirectoryFromMemory(oracleDir, oracleSnapshot);
+        oracleRestored = true;
+      } catch (error) {
+        restoreError = error instanceof Error ? error.message : String(error);
+      }
+    }
+    if (shimBinDir) {
+      try {
+        rmSync(shimBinDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of ephemeral shim directory.
+      }
+    }
+    if (tempHomeDir) {
+      try {
+        rmSync(tempHomeDir, { recursive: true, force: true });
+      } catch {
+        // Best-effort cleanup of ephemeral HOME directory.
+      }
+    }
+  };
+
+  const handleTerminationSignal = (signal) => {
+    restoreAndCleanup();
+    process.off("SIGINT", handleTerminationSignal);
+    process.off("SIGTERM", handleTerminationSignal);
+    process.exit(signal === "SIGINT" ? 130 : 143);
+  };
+  process.on("SIGINT", handleTerminationSignal);
+  process.on("SIGTERM", handleTerminationSignal);
 
   try {
+    tempHomeDir = mkdtempSync(join(tmpdir(), "agentcarry-bench-home-"));
+    shimBinDir = mkdtempSync(join(tmpdir(), "agentcarry-bench-shim-"));
+    // Hold oracle files strictly in runner memory and remove disk directory during tool loop
+    // so even an unrestricted shell probe (`find /tmp`) cannot read oracle assertions.
+    oracleSnapshot = snapshotDirectoryToMemory(oracleDir);
+    rmSync(oracleDir, { recursive: true, force: true });
+
+    createAcShim({ shimBinDir, acBinPath: resolvedAcBinPath });
+    const commandEnv = buildIsolatedCommandEnv({ homeDir, tempHomeDir, shimBinDir });
+    const shimPath = join(
+      shimBinDir,
+      process.platform === "win32" ? "ac.cmd" : "ac",
+    );
+
+    const runShimAc = (args) =>
+      spawnSync(shimPath, args, {
+        cwd: targetRepoDir,
+        encoding: "utf8",
+        env: commandEnv,
+        timeout: 30_000,
+        maxBuffer: COMMAND_MAX_BUFFER,
+        shell: process.platform === "win32",
+      });
     const versionProc = runShimAc(["--version"]);
     const acVersion =
       versionProc.status === 0 && versionProc.stdout ? versionProc.stdout.trim() : null;
@@ -645,8 +710,10 @@ export async function runOpenAiCompatibleAgent({
         hostMode,
         ...(seed !== undefined ? { seed } : {}),
         acBinPath: resolvedAcBinPath,
+        acBinSha256,
         acVersion,
         acStaticPrefixSha256,
+        ...(restoreError ? { restoreError } : {}),
         stopReason,
         wallTimeMs: Date.now() - startedAt,
         infraError,
@@ -728,6 +795,7 @@ export async function runOpenAiCompatibleAgent({
             callIndex,
             toolCallId: call.id ?? null,
             expectedL2Rules,
+            resolvedAcBinPath,
           });
         } catch (error) {
           if (error instanceof CommandInfraError) {
@@ -753,11 +821,8 @@ export async function runOpenAiCompatibleAgent({
     writeFileSync(join(runDir, "usage.json"), `${JSON.stringify(usageTotals, null, 2)}\n`, "utf8");
     return tracePayload;
   } finally {
-    if (existsSync(hiddenOracleDir)) {
-      moveDirSync(hiddenOracleDir, join(runDir, "oracle"));
-    }
-    rmSync(hiddenOracleParent, { recursive: true, force: true });
-    rmSync(shimBinDir, { recursive: true, force: true });
-    rmSync(tempHomeDir, { recursive: true, force: true });
+    process.off("SIGINT", handleTerminationSignal);
+    process.off("SIGTERM", handleTerminationSignal);
+    restoreAndCleanup();
   }
 }

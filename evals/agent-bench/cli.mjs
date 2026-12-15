@@ -53,13 +53,13 @@ function printHelp() {
       "",
       "Usage:",
       "  node evals/agent-bench/cli.mjs list",
-      "  node evals/agent-bench/cli.mjs prepare --scenario <id> --arm <control|treatment0|ac-cli|ac-mcp-cli> [--out-dir <dir>] [--model-tag <tag>]",
+      "  node evals/agent-bench/cli.mjs prepare --scenario <id> --arm <control|treatment0|ac-cli|ac-mcp-cli> [--out-dir <dir>] [--model-tag <tag>] [--repeat <n>] [--host-mode none|hook|bridge]",
       "  node evals/agent-bench/cli.mjs prepare-pilot --out-dir <dir> [--model-tag <openai|glm|deepseek|manual>]",
       "  node evals/agent-bench/cli.mjs prepare-stress --out-dir <dir> [--model-tag <openai|glm|deepseek|manual>]",
       "  node evals/agent-bench/cli.mjs score --run-dir <dir> [--json]",
       "  node evals/agent-bench/cli.mjs report --suite-dir <dir> [--rescore] [--json] [--write-md <path>]",
       "  node evals/agent-bench/cli.mjs run-api --run-dir <dir> --provider <openai|glm|deepseek|custom> [--model <m>] [--base-url <url>] [--max-turns <n>] [--ac-bin <path>] [--seed <n>] [--host-mode none|hook|bridge]",
-      "  node evals/agent-bench/cli.mjs four-cell --arm-a <dirA> --arm-b <dirB> [--json] [--write-md <path>]",
+      "  node evals/agent-bench/cli.mjs four-cell --arm-a <dirA> --arm-b <dirB> [--strict] [--allow-same-binary] [--json] [--write-md <path>]",
       "",
     ].join("\n"),
   );
@@ -82,6 +82,17 @@ async function main() {
     if (!flags.scenario || !flags.arm) {
       throw new Error("prepare requires --scenario <id> and --arm <arm>");
     }
+    let repeat;
+    if (flags.repeat !== undefined) {
+      const rawRepeat = String(flags.repeat);
+      if (!/^\d+$/.test(rawRepeat)) {
+        throw new Error(`Invalid --repeat '${rawRepeat}': must be a positive safe integer`);
+      }
+      repeat = Number(rawRepeat);
+      if (!Number.isSafeInteger(repeat) || repeat < 1) {
+        throw new Error(`Invalid --repeat '${rawRepeat}': must be a positive safe integer`);
+      }
+    }
     const prepared = prepareBenchmarkRun({
       scenarioId: String(flags.scenario),
       arm: String(flags.arm),
@@ -90,6 +101,8 @@ async function main() {
       ...(flags["model-tag"] ? { modelTag: String(flags["model-tag"]) } : {}),
       ...(flags["prompt-style"] ? { promptStyle: String(flags["prompt-style"]) } : {}),
       ...(flags["recipe-variant"] ? { recipeVariant: String(flags["recipe-variant"]) } : {}),
+      ...(flags["host-mode"] ? { hostMode: String(flags["host-mode"]) } : {}),
+      ...(repeat !== undefined ? { repeat } : {}),
     });
     if (flags.json) {
       process.stdout.write(`${JSON.stringify(prepared, null, 2)}\n`);
@@ -207,6 +220,8 @@ async function main() {
     const report = computeFourCellReport({
       armADir: String(flags["arm-a"]),
       armBDir: String(flags["arm-b"]),
+      strict: Boolean(flags.strict),
+      allowSameBinary: Boolean(flags["allow-same-binary"]),
     });
     const markdown = renderFourCellMarkdown(report);
     for (const warning of report.warnings ?? []) {
