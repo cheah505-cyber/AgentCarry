@@ -558,10 +558,34 @@ export function createAgentCarryMcpServer(
             });
           }
 
+          const compiled = result.compiled;
           return mcpJsonOk({
             changed: true,
             currentFingerprint: result.currentFingerprint,
-            ...result.compiled,
+            projectId: compiled.projectId,
+            slug: compiled.slug,
+            scopeId: compiled.scopeId,
+            gitRef: compiled.gitRef,
+            tokenBudget: compiled.tokenBudget,
+            staticPrefixSha256: compiled.staticPrefixSha256,
+            staticPrefixTokens: compiled.staticPrefixTokens,
+            dynamicSuffixTokens: compiled.dynamicSuffixTokens,
+            totalTokens: compiled.totalTokens,
+            fullText: compiled.fullText,
+            activeHandoffDropped: compiled.activeHandoffDropped,
+            includedItems: compiled.includedItems,
+            prunedItems: compiled.prunedItems,
+            pruningNoticeStyle: compiled.pruningNoticeStyle,
+            deliveredScopedL2: compiled.deliveredScopedL2,
+            ...(compiled.truncatedPathCount !== undefined
+              ? { truncatedPathCount: compiled.truncatedPathCount }
+              : {}),
+            ...(compiled.skippedPathCount !== undefined
+              ? { skippedPathCount: compiled.skippedPathCount }
+              : {}),
+            ...(compiled.changedPathsDegradedReason !== undefined
+              ? { changedPathsDegradedReason: compiled.changedPathsDegradedReason }
+              : {}),
             securityBoundary: SECURITY_BOUNDARY_NOTICE,
           });
         }

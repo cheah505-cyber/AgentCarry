@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import {
   MAX_VERIFY_ATTEMPTS_LIMIT,
   addScopedTask,
+  buildVerifyFailureDisplaySnippet,
   claimScopedTask,
   cancelScopedTask,
   completeScopedTask,
@@ -16,13 +17,14 @@ import {
   showScopedTask,
   suspendScopedTask,
   updateScopedTask,
+  VerificationGateError,
   validateAcceptanceCommand,
   verifyScopedTask,
   type BoundScopeResolution,
   type TaskPriority,
   type TaskStatus,
 } from "../../core/index.js";
-import { scanFieldsForSecrets } from "../../security/index.js";
+import { projectSafeVerificationOutput, scanFieldsForSecrets } from "../../security/index.js";
 import {
   buildCliActor,
   emitInvalidArgsError,
@@ -148,8 +150,11 @@ const TASK_HELP_TEXT = `Usage:
   ac task claim <taskId> [--expected-revision <n>] [common]
   ac task suspend <taskId> [--resume-trigger <text>] [--expected-revision <n>] [common]
   ac task resume <taskId> [--expected-revision <n>] [common]
-  ac task verify <taskId> [--seed <seed>] [--isolated-worktree] [--allow-dirty-path <path> --human-approved-policy] [--timeout-ms <n>] [--expected-revision <n>] [common]
+  ac task verify <taskId> [--seed <seed>] [--isolated-worktree] [--allow-dirty-path <path> --human-approved-policy] [--timeout-ms <n>] [--show-output] [--expected-revision <n>] [common]
   ac task done <taskId> [--expected-revision <n>] [common]
+
+Verify Options:
+  --show-output            Include full raw (unsanitized) stdout/stderr in "ac verify --json" output (omitted by default; applies with --json)
 
 Common Options:
   --cwd <path>             Target directory inside an initialized Git repository
@@ -329,6 +334,7 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
         seed: { type: "string" },
         "isolated-worktree": { type: "boolean", default: false },
         "timeout-ms": { type: "string" },
+        "show-output": { type: "boolean", default: false },
         "expected-revision": { type: "string" },
         "actor-id": { type: "string" },
         "idempotency-key": { type: "string" },
@@ -417,12 +423,36 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
     });
 
     if (parsed.values.json) {
-      io.stdout(`${JSON.stringify(result, null, 2)}\n`);
+      const includeOutput = parsed.values["show-output"] === true;
+      const payload = includeOutput
+        ? { ...result, outputOmitted: false }
+        : {
+            scope: result.scope,
+            record: result.record,
+            evidence: result.evidence,
+            eventId: result.eventId,
+            replayed: result.replayed,
+            outputOmitted: true,
+          };
+      io.stdout(`${JSON.stringify(payload, null, 2)}\n`);
     } else {
       const ev = result.evidence;
+      const failureOutputLines: string[] = [];
+      if (!ev.passed) {
+        const displaySnippet = buildVerifyFailureDisplaySnippet(result.stdout, result.stderr);
+        if (displaySnippet.length > 0) {
+          failureOutputLines.push("  Output (sanitized):");
+          for (const line of displaySnippet.split("\n")) {
+            failureOutputLines.push(`    ${line}`);
+          }
+        } else {
+          failureOutputLines.push("  Output:  (no stdout/stderr captured)");
+        }
+      }
+      const signalSuffix = ev.signal !== null ? `, signal=${ev.signal}` : "";
       io.stdout(
         [
-          `Verification ${ev.passed ? "PASSED" : "FAILED"} for task ${result.record.taskId} (exit=${ev.exitCode}, ${ev.durationMs}ms)`,
+          `Verification ${ev.passed ? "PASSED" : "FAILED"} for task ${result.record.taskId} (exit=${ev.exitCode}${signalSuffix}, ${ev.durationMs}ms)`,
           `  Command: ${ev.acceptanceCommand}`,
           `  HEAD:    ${ev.gitHeadSha} (${ev.gitRef})`,
           `  Tree:    ${ev.contentTreeDigest.slice(0, 16)}`,
@@ -434,6 +464,7 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
           ...(ev.seed ? [`  Seed:    ${ev.seed}`] : []),
           ...(ev.isolatedWorktree ? ["  Isolated: true (detached worktree)"] : []),
           `  Rev:     ${result.record.revision}`,
+          ...failureOutputLines,
           "Note: Verification binds content tree and command version; governance guardrails are not an OS sandbox.",
           "",
         ].join("\n"),
@@ -442,6 +473,24 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
     return result.evidence.passed ? 0 : 1;
   } catch (error) {
     io.stderr(`ac verify failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
+    if (error instanceof VerificationGateError && error.details) {
+      const ev = error.details.evidence;
+      if (
+        ev !== null &&
+        typeof ev === "object" &&
+        typeof (ev as { outputSnippet?: unknown }).outputSnippet === "string"
+      ) {
+        const safeSnippet = projectSafeVerificationOutput(
+          (ev as { outputSnippet: string }).outputSnippet,
+        ).text.trim();
+        if (safeSnippet.length > 0) {
+          io.stderr("  Output (sanitized):\n");
+          for (const line of safeSnippet.split("\n")) {
+            io.stderr(`    ${line}\n`);
+          }
+        }
+      }
+    }
     return 1;
   }
 }

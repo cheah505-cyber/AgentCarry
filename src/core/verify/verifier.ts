@@ -7,6 +7,11 @@ import { join } from "node:path";
 import { buildSanitizedGitEnv, parsePorcelainZ as parseSharedPorcelainZ } from "../scope/git-scope.js";
 import { getManifestRelativePath, readExistingManifest } from "../scope/manifest.js";
 import {
+  OUTPUT_REDACTED_FALLBACK,
+  projectSafeVerificationOutput,
+  scanTextForSecrets,
+} from "../../security/index.js";
+import {
   UnsafeFileError,
   assertNoSymlinkSegments,
   readSmallRegularBytesUnderRoot,
@@ -23,7 +28,11 @@ import {
 const GIT_SNAPSHOT_TIMEOUT_MS = 10_000;
 const DEFAULT_VERIFY_TIMEOUT_MS = 120_000;
 const MAX_VERIFY_OUTPUT_BYTES = 4 * 1024 * 1024;
-const MAX_OUTPUT_SNIPPET_CHARS = 1024;
+const MAX_OUTPUT_SNIPPET_BYTES = 1024;
+const MAX_VERIFY_DISPLAY_LINES = 60;
+const MAX_VERIFY_DISPLAY_BYTES = 4096;
+const OUTPUT_TRUNCATION_MARKER = "\n...(truncated)\n";
+const MIN_SECTION_BODY_BYTES = 16;
 const MAX_CONFIG_HASH_BYTES = 1024 * 1024;
 const MAX_SINGLE_FINGERPRINT_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_TOTAL_FINGERPRINT_BYTES = 32 * 1024 * 1024;
@@ -594,12 +603,313 @@ export function computeCommandVersionDigest(args: {
   );
 }
 
-function buildOutputSnippet(stdout: string, stderr: string): string {
-  const combined = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n---\n");
-  if (combined.length <= MAX_OUTPUT_SNIPPET_CHARS) {
-    return combined;
+function headByUtf8Bytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || text.length === 0) {
+    return "";
   }
-  return `${combined.slice(0, MAX_OUTPUT_SNIPPET_CHARS)}\n...(truncated)`;
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) {
+    return text;
+  }
+  let used = 0;
+  let end = 0;
+  while (end < text.length) {
+    let cpEnd = end + 1;
+    const code = text.charCodeAt(end);
+    if (code >= 0xd800 && code <= 0xdbff && cpEnd < text.length) {
+      const next = text.charCodeAt(cpEnd);
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        cpEnd += 1;
+      }
+    }
+    const bytes = Buffer.byteLength(text.slice(end, cpEnd), "utf8");
+    if (used + bytes > maxBytes) {
+      break;
+    }
+    used += bytes;
+    end = cpEnd;
+  }
+  return text.slice(0, end);
+}
+
+function tailByUtf8Bytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || text.length === 0) {
+    return "";
+  }
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) {
+    return text;
+  }
+  let used = 0;
+  let start = text.length;
+  while (start > 0) {
+    let cpStart = start - 1;
+    const code = text.charCodeAt(cpStart);
+    if (code >= 0xdc00 && code <= 0xdfff && cpStart > 0) {
+      const prev = text.charCodeAt(cpStart - 1);
+      if (prev >= 0xd800 && prev <= 0xdbff) {
+        cpStart -= 1;
+      }
+    }
+    const bytes = Buffer.byteLength(text.slice(cpStart, start), "utf8");
+    if (used + bytes > maxBytes) {
+      break;
+    }
+    used += bytes;
+    start = cpStart;
+  }
+  return text.slice(start);
+}
+
+/**
+ * Balanced head + tail truncation within `maxBytes` UTF-8 bytes so BOTH first-line
+ * root errors and trailing failure summaries are preserved (DEC-07). Never slices
+ * the truncation marker when remaining budget is too small.
+ */
+function headAndTailByUtf8Bytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0 || text.length === 0) {
+    return "";
+  }
+  if (Buffer.byteLength(text, "utf8") <= maxBytes) {
+    return text;
+  }
+  const markerBytes = Buffer.byteLength(OUTPUT_TRUNCATION_MARKER, "utf8");
+  if (maxBytes < markerBytes + MIN_SECTION_BODY_BYTES) {
+    return tailByUtf8Bytes(text, maxBytes);
+  }
+  const bodyBudget = maxBytes - markerBytes;
+  const headBudget = Math.max(1, Math.floor(bodyBudget * 0.3));
+  const headPart = headByUtf8Bytes(text, headBudget);
+  const headUsed = Buffer.byteLength(headPart, "utf8");
+  const tailBudget = bodyBudget - headUsed;
+  const tailPart = tailByUtf8Bytes(text, tailBudget);
+  if (!headPart || !tailPart) {
+    return tailByUtf8Bytes(text, maxBytes);
+  }
+  return `${headPart}${OUTPUT_TRUNCATION_MARKER}${tailPart}`;
+}
+
+function projectVerificationStream(text: string): string {
+  return projectSafeVerificationOutput(text).text.trim();
+}
+
+function buildOutputSnippet(stdout: string, stderr: string): string {
+  const safeOut = projectVerificationStream(stdout);
+  const safeErr = projectVerificationStream(stderr);
+  const separator = "\n---\n";
+  let snippet = "";
+
+  if (safeOut && safeErr) {
+    const separatorBytes = Buffer.byteLength(separator, "utf8");
+    const available = MAX_OUTPUT_SNIPPET_BYTES - separatorBytes;
+    const outBytes = Buffer.byteLength(safeOut, "utf8");
+    const errBytes = Buffer.byteLength(safeErr, "utf8");
+    if (available <= 0) {
+      snippet = headAndTailByUtf8Bytes(safeErr, MAX_OUTPUT_SNIPPET_BYTES);
+    } else if (outBytes + errBytes <= available) {
+      snippet = `${safeOut}${separator}${safeErr}`;
+    } else {
+      const stderrMin = Math.ceil(available * 0.6);
+      const stdoutCap = available - stderrMin;
+      let stderrAlloc: number;
+      if (errBytes <= stderrMin) {
+        stderrAlloc = errBytes;
+      } else {
+        const stdoutWanted = Math.min(outBytes, stdoutCap);
+        stderrAlloc = Math.min(errBytes, available - stdoutWanted);
+      }
+      const stdoutAlloc = available - stderrAlloc;
+      const outPart = headAndTailByUtf8Bytes(safeOut, stdoutAlloc);
+      const errPart = headAndTailByUtf8Bytes(safeErr, stderrAlloc);
+      snippet = outPart && errPart ? `${outPart}${separator}${errPart}` : errPart || outPart;
+    }
+  } else {
+    const single = safeErr || safeOut;
+    if (!single) {
+      return "";
+    }
+    snippet = headAndTailByUtf8Bytes(single, MAX_OUTPUT_SNIPPET_BYTES);
+  }
+
+  if (Buffer.byteLength(snippet, "utf8") > MAX_OUTPUT_SNIPPET_BYTES) {
+    snippet = tailByUtf8Bytes(snippet, MAX_OUTPUT_SNIPPET_BYTES);
+  }
+  if (scanTextForSecrets(snippet).length > 0) {
+    return OUTPUT_REDACTED_FALLBACK;
+  }
+  return snippet;
+}
+
+function takeHeadLines(
+  text: string,
+  maxLines: number,
+): { readonly text: string; readonly truncated: boolean } {
+  if (maxLines <= 0) {
+    return { text: "", truncated: text.length > 0 };
+  }
+  let newlineCount = 0;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      newlineCount += 1;
+      if (newlineCount === maxLines) {
+        return { text: text.slice(0, i), truncated: i + 1 < text.length };
+      }
+    }
+  }
+  return { text, truncated: false };
+}
+
+function takeTailLines(
+  text: string,
+  maxLines: number,
+): { readonly text: string; readonly truncated: boolean } {
+  if (maxLines <= 0) {
+    return { text: "", truncated: text.length > 0 };
+  }
+  let newlineCount = 0;
+  for (let i = text.length - 1; i >= 0; i -= 1) {
+    if (text.charCodeAt(i) === 10) {
+      newlineCount += 1;
+      if (newlineCount === maxLines) {
+        return { text: text.slice(i + 1), truncated: true };
+      }
+    }
+  }
+  return { text, truncated: false };
+}
+
+function countTextLines(text: string): number {
+  if (text.length === 0) {
+    return 0;
+  }
+  let count = 1;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text.charCodeAt(i) === 10) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+function extractHeadTailWithinQuota(text: string, maxLines: number, maxBytes: number): string {
+  if (!text || maxLines <= 0 || maxBytes <= 0) {
+    return "";
+  }
+  if (countTextLines(text) <= maxLines && Buffer.byteLength(text, "utf8") <= maxBytes) {
+    return text;
+  }
+  const markerBytes = Buffer.byteLength(OUTPUT_TRUNCATION_MARKER, "utf8");
+  if (maxLines < 3 || maxBytes < markerBytes + MIN_SECTION_BODY_BYTES) {
+    const tailOnly = takeTailLines(text, maxLines).text;
+    return tailByUtf8Bytes(tailOnly, maxBytes);
+  }
+  const bodyBytes = maxBytes - markerBytes;
+  const totalLines = countTextLines(text);
+  let headRaw: string;
+  let tailRaw: string;
+  if (totalLines <= 1) {
+    // Single oversized line: preserve both prefix and suffix across the truncation marker.
+    headRaw = text;
+    tailRaw = text;
+  } else {
+    const headLineQuota = Math.max(1, Math.floor((maxLines - 1) * 0.25));
+    const tailLineQuota = Math.max(1, maxLines - 1 - headLineQuota);
+    headRaw = takeHeadLines(text, headLineQuota).text;
+    tailRaw = takeTailLines(text, tailLineQuota).text;
+  }
+  const headByteCap = Math.max(1, Math.floor(bodyBytes * 0.3));
+  const headPart = headByUtf8Bytes(headRaw, headByteCap);
+  const headUsed = Buffer.byteLength(headPart, "utf8");
+  const tailByteCap = bodyBytes - headUsed;
+  const tailPart = tailByUtf8Bytes(tailRaw, tailByteCap);
+  if (!headPart || !tailPart) {
+    return tailByUtf8Bytes(takeTailLines(text, maxLines).text, maxBytes);
+  }
+  return `${headPart}${OUTPUT_TRUNCATION_MARKER}${tailPart}`;
+}
+
+/**
+ * Sanitized head+tail failure output for CLI human display:
+ * at most 60 lines and 4096 UTF-8 bytes, prioritizing stderr while guaranteeing
+ * stdout diagnostic headroom so noisy stderr warnings never starve stdout test failures.
+ */
+export function buildVerifyFailureDisplaySnippet(stdout: string, stderr: string): string {
+  const safeOut = projectVerificationStream(stdout);
+  const safeErr = projectVerificationStream(stderr);
+  if (!safeOut && !safeErr) {
+    return "";
+  }
+
+  const sections: string[] = [];
+  let linesUsed = 0;
+  let bytesUsed = 0;
+
+  const pushSection = (label: string, body: string, maxLines: number, maxBytes: number): void => {
+    if (!body || maxLines < 2 || maxBytes < 1) {
+      return;
+    }
+    const labelLine = `[${label}]\n`;
+    const separator = sections.length > 0 ? "\n" : "";
+    const overheadBytes = Buffer.byteLength(separator, "utf8") + Buffer.byteLength(labelLine, "utf8");
+    const bodyMaxBytes = maxBytes - overheadBytes;
+    const bodyMaxLines = maxLines - 1;
+    if (bodyMaxLines < 1 || bodyMaxBytes < 1) {
+      return;
+    }
+    const fitsCompletely =
+      countTextLines(body) <= bodyMaxLines && Buffer.byteLength(body, "utf8") <= bodyMaxBytes;
+    if (!fitsCompletely && bodyMaxBytes < MIN_SECTION_BODY_BYTES) {
+      return;
+    }
+    const snippet = fitsCompletely
+      ? body
+      : extractHeadTailWithinQuota(body, bodyMaxLines, bodyMaxBytes);
+    if (!snippet) {
+      return;
+    }
+    const section = `${separator}${labelLine}${snippet}`;
+    sections.push(section);
+    linesUsed += 1 + countTextLines(snippet);
+    bytesUsed += Buffer.byteLength(section, "utf8");
+  };
+
+  if (safeErr && safeOut) {
+    const errLinesNeeded = 1 + countTextLines(safeErr);
+    const outLinesNeeded = 1 + countTextLines(safeOut);
+    const errBytesNeeded = Buffer.byteLength(`[stderr]\n${safeErr}`, "utf8");
+    const outBytesNeeded = Buffer.byteLength(`\n[stdout]\n${safeOut}`, "utf8");
+
+    const stderrBaseLineCap = Math.ceil(MAX_VERIFY_DISPLAY_LINES * 0.58); // 35 lines (guarantees >=25 for stdout)
+    const stderrLineCap = Math.min(
+      errLinesNeeded,
+      Math.max(stderrBaseLineCap, MAX_VERIFY_DISPLAY_LINES - Math.min(outLinesNeeded, MAX_VERIFY_DISPLAY_LINES - 2)),
+    );
+    const stderrBaseByteCap = Math.ceil(MAX_VERIFY_DISPLAY_BYTES * 0.6);
+    const stdoutMinBytes = MAX_VERIFY_DISPLAY_BYTES - stderrBaseByteCap;
+    const stderrByteCap =
+      errBytesNeeded <= stderrBaseByteCap
+        ? errBytesNeeded
+        : Math.min(errBytesNeeded, MAX_VERIFY_DISPLAY_BYTES - Math.min(outBytesNeeded, stdoutMinBytes));
+
+    pushSection("stderr", safeErr, stderrLineCap, stderrByteCap);
+    pushSection(
+      "stdout",
+      safeOut,
+      MAX_VERIFY_DISPLAY_LINES - linesUsed,
+      MAX_VERIFY_DISPLAY_BYTES - bytesUsed,
+    );
+  } else if (safeErr) {
+    pushSection("stderr", safeErr, MAX_VERIFY_DISPLAY_LINES, MAX_VERIFY_DISPLAY_BYTES);
+  } else {
+    pushSection("stdout", safeOut, MAX_VERIFY_DISPLAY_LINES, MAX_VERIFY_DISPLAY_BYTES);
+  }
+
+  let result = sections.join("");
+  if (Buffer.byteLength(result, "utf8") > MAX_VERIFY_DISPLAY_BYTES) {
+    result = tailByUtf8Bytes(result, MAX_VERIFY_DISPLAY_BYTES);
+  }
+  if (scanTextForSecrets(result).length > 0) {
+    return OUTPUT_REDACTED_FALLBACK;
+  }
+  return result;
 }
 
 export interface ExecuteAcceptanceVerificationInput {

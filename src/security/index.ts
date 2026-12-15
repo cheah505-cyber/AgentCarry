@@ -1,5 +1,9 @@
 export {
+  OUTPUT_REDACTED_FALLBACK,
+  REDACTED_SECRET_PLACEHOLDER,
   SECRET_PATTERNS,
+  projectSafeVerificationOutput,
+  sanitizeMultilineControlChars,
   sanitizeSafeErrorMessage,
   sanitizeTerminalInline,
   scanFieldsForSecrets,

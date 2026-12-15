@@ -306,6 +306,7 @@ export {
   type VerificationGateErrorCode,
 } from "./verify/policy.js";
 export {
+  buildVerifyFailureDisplaySnippet,
   computeCommandVersionDigest,
   computeWorktreeContentSnapshot,
   executeAcceptanceVerification,
@@ -362,5 +363,6 @@ export {
 export {
   getScopedStats,
   type GetScopedStatsOptions,
+  type ScopedPrimeBudgetStats,
   type ScopedStatsSummary,
 } from "./stats/stats.js";

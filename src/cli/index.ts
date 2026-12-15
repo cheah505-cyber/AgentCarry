@@ -64,7 +64,7 @@ Commands:
   import           Safely import rules from CLAUDE.md / AGENTS.md / .claude/rules/*.md into proposed candidates
   ui               Start local-only Web governance console on 127.0.0.1 (overview, approvals, audit)
   handoff          Save or inspect scoped <=500-token handoff (save | show)
-  memory           Manage L1/L2 memory entries with write-gate, zero-sum replacement, and quarantine (add | list | show | promote | quarantine)
+  memory           Manage L1/L2 memory entries with write-gate, zero-sum replacement, and quarantine (add | list | show | search | promote | quarantine)
   task             Manage scoped tasks and version-bound verification (add | list | show | update | set-policy | cancel | claim | suspend | resume | verify | done)
   verify           Run trusted acceptance verification for a task (alias for "ac task verify")
   stats            Show strictly read-only governance, verification, and continuity statistics

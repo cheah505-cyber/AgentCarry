@@ -87,6 +87,17 @@ export function handleStatsCommand(args: readonly string[], io: CliIo): number {
     const passRateText =
       stats.verification.passRatePct !== null ? `${stats.verification.passRatePct}%` : "n/a";
     const rejectionEntries = Object.entries(stats.verification.completeRejectionReasons);
+    const pb = stats.primeBudget;
+    let primeBudgetLine: string;
+    if (pb.status === "ok") {
+      primeBudgetLine = `  Prime Budget: estimated=${pb.estimatedTotalTokens}/${pb.tokenBudget} (${pb.budgetUsagePct}%), static_prefix=${pb.estimatedStaticPrefixTokens}, L1=${pb.l1ActiveSlots}/${pb.l1MaxSlots} (${pb.l1EstimatedTokens}/${pb.l1MaxTokens} est. tok), L2_stored=${pb.l2ScopedActiveSlots}/${pb.l2MaxSlots} (prime_cap=${pb.l2PerPrimeBudget}, paths_not_evaluated), pruned=${pb.prunedItemCount}${pb.activeHandoffDropped ? " [WARNING: ACTIVE HANDOFF DROPPED]" : ""}`;
+    } else if (pb.status === "over_budget") {
+      primeBudgetLine = `  Prime Budget: OVER BUDGET (required=${pb.requiredTokens} > budget=${pb.tokenBudget}, static_prefix=${pb.estimatedStaticPrefixTokens}, L1=${pb.l1ActiveSlots}/${pb.l1MaxSlots})${pb.activeHandoffDropped ? " [WARNING: PRIME COULD NOT BE COMPILED; ACTIVE HANDOFF NOT DELIVERED]" : " [WARNING: PRIME COULD NOT BE COMPILED]"}`;
+    } else if (pb.status === "not_applicable") {
+      primeBudgetLine = "  Prime Budget: n/a (--all-scopes)";
+    } else {
+      primeBudgetLine = `  Prime Budget: not_available (${sanitizeTerminalInline(pb.reason)})`;
+    }
 
     const lines = [
       `AgentCarry Stats — ${sanitizeTerminalInline(stats.scope.slug)} [${scopeLabel}] (${windowLabel})`,
@@ -100,6 +111,7 @@ export function handleStatsCommand(args: readonly string[], io: CliIo): number {
       `  Memory:       L1_active=${stats.memories.l1Active}, L2_scoped_active=${stats.memories.l2ScopedActive}, proposed=${stats.memories.proposed}, quarantined=${stats.memories.quarantined}, superseded=${stats.memories.superseded}`,
       `  Handoffs:     active=${stats.handoffs.active}, saved_events=${stats.handoffs.savedEvents}`,
       `  Security:     secret_blocks=${stats.security.secretBlocks}, memory_quarantines=${stats.security.memoryQuarantines} (prompt_injection=${stats.security.promptInjectionQuarantines})`,
+      primeBudgetLine,
       `  Audit Events: ${stats.totalAuditEvents}`,
       "",
     ];

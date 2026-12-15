@@ -146,6 +146,87 @@ export function sanitizeTerminalInline(text: string): string {
 }
 
 /**
+ * Multiline-safe terminal sanitizer: normalizes CRLF/CR to LF, strips ANSI CSI/OSC/DCS/APC/PM/SOS
+ * escapes, C0/C1 controls, Unicode line separators, and Bidi override/isolate controls
+ * while preserving `\n` so verification failure stacks remain readable.
+ */
+export function sanitizeMultilineControlChars(text: string): string {
+  return text
+    .replace(/\r\n?/g, "\n")
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, " ")
+    .replace(/\u001b\][^\u0007\u001b\n]*(?:\u0007|\u001b\\)/g, " ")
+    .replace(/\u001b[PX^_][^\n]*?(?:\u001b\\|\u0007|$)/gm, " ")
+    .replace(/\t/g, " ")
+    .replace(
+      /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2069\u061c\ufeff]+/g,
+      " ",
+    );
+}
+
+function stripControlsWithoutSpaces(text: string): string {
+  return text
+    .replace(/\r\n?/g, "\n")
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, "")
+    .replace(/\u001b\][^\u0007\u001b\n]*(?:\u0007|\u001b\\)/g, "")
+    .replace(/\u001b[PX^_][^\n]*?(?:\u001b\\|\u0007|$)/gm, "")
+    .replace(
+      /[\u0000-\u0009\u000b-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2069\u061c\ufeff]+/g,
+      "",
+    );
+}
+
+const PEM_PRIVATE_KEY_BLOCK_RE =
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)/g;
+const STRAY_PEM_PRIVATE_KEY_END_RE = /-----END [A-Z0-9 ]*PRIVATE KEY-----/;
+
+export const REDACTED_SECRET_PLACEHOLDER = "[REDACTED_SECRET]";
+export const OUTPUT_REDACTED_FALLBACK = "[Output redacted: high-confidence secret detected]";
+
+/**
+ * Projects untrusted verification output for persistence/display:
+ * 1) Redacts full PEM private key blocks (header + base64 body + footer) and all
+ *    high-confidence secret patterns on the FULL original text first (never after truncation).
+ * 2) Strips terminal escape/control/Bidi characters while preserving `\n`.
+ * 3) Runs a fail-closed second pass on BOTH the cleaned text AND a zero-width/control-stripped
+ *    view (catching ANSI/Bidi-split tokens and stray PEM footers), falling back to a fixed
+ *    placeholder if any secret pattern still matches.
+ */
+export function projectSafeVerificationOutput(
+  text: string,
+  redactedPlaceholder = REDACTED_SECRET_PLACEHOLDER,
+): { readonly text: string; readonly secretRedacted: boolean } {
+  if (text.length === 0) {
+    return { text: "", secretRedacted: false };
+  }
+  let secretRedacted = false;
+  let redacted = text.replace(PEM_PRIVATE_KEY_BLOCK_RE, () => {
+    secretRedacted = true;
+    return redactedPlaceholder;
+  });
+  for (const rule of SECRET_PATTERNS) {
+    const matcher = new RegExp(rule.regex.source, rule.regex.flags);
+    redacted = redacted.replace(matcher, (matched: string) => {
+      if (isObviouslyPlaceholderToken(matched, rule.ruleId)) {
+        return matched;
+      }
+      secretRedacted = true;
+      return redactedPlaceholder;
+    });
+  }
+  const cleaned = sanitizeMultilineControlChars(redacted);
+  const deobfuscated = stripControlsWithoutSpaces(redacted);
+  if (
+    scanTextForSecrets(cleaned).length > 0 ||
+    scanTextForSecrets(deobfuscated).length > 0 ||
+    STRAY_PEM_PRIVATE_KEY_END_RE.test(cleaned) ||
+    STRAY_PEM_PRIVATE_KEY_END_RE.test(deobfuscated)
+  ) {
+    return { text: OUTPUT_REDACTED_FALLBACK, secretRedacted: true };
+  }
+  return { text: cleaned, secretRedacted };
+}
+
+/**
  * Shared fail-closed error sanitizer used by both CLI and MCP surfaces:
  * scans for high-confidence secrets first (replacing with a fixed fallback),
  * then strips ANSI CSI/OSC and C0/C1/Bidi controls.

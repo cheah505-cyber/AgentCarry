@@ -123,7 +123,7 @@ export function renderClaudeCodeHookConfig(options: { readonly command?: string 
     hooks: {
       SessionStart: [
         {
-          matcher: "startup|resume|compact",
+          matcher: "startup|resume|compact|clear|fork",
           hooks: [
             {
               type: "command",

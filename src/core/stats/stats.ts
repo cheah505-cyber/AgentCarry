@@ -1,5 +1,23 @@
 import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
+import type { DbAdapter } from "../index.js";
 import { StoreError } from "../db/errors.js";
+import { AgentCarryStore } from "../db/state-store.js";
+import {
+  DEFAULT_MAX_L1_MEMORY_SLOTS,
+  DEFAULT_MAX_L1_MEMORY_TOKENS,
+  DEFAULT_MAX_SCOPED_L2_MEMORY_SLOTS,
+  DEFAULT_SCOPED_L2_PRIME_BUDGET,
+  type HandoffRecord,
+  type MemoryEntryRecord,
+  type ProjectRecord,
+  type ScopeRecord,
+  type TaskRecord,
+} from "../db/types.js";
+import {
+  PrimeBudgetExceededError,
+  compilePrimeContext,
+  discoverStaticRoutePointers,
+} from "../prime/compiler.js";
 import { resolveBoundScope, type BoundScopeResolution } from "../scope/init.js";
 import { VERIFICATION_GATE_ERROR_CODES } from "../verify/policy.js";
 
@@ -10,12 +28,58 @@ export interface GetScopedStatsOptions {
   readonly days?: number;
 }
 
+export type ScopedPrimeBudgetStats =
+  | {
+      readonly status: "ok";
+      readonly tokenBudget: number;
+      readonly estimatedTotalTokens: number;
+      readonly budgetUsagePct: number;
+      readonly estimatedStaticPrefixTokens: number;
+      readonly staticPrefixSha256: string;
+      readonly estimatedDynamicSuffixTokens: number;
+      readonly l1ActiveSlots: number;
+      readonly l1MaxSlots: number;
+      readonly l1EstimatedTokens: number;
+      readonly l1MaxTokens: number;
+      readonly l2ScopedActiveSlots: number;
+      readonly l2MaxSlots: number;
+      readonly l2PerPrimeBudget: number;
+      readonly scopedL2Evaluated: false;
+      readonly activeHandoffDropped: boolean;
+      readonly prunedItemCount: number;
+      readonly pruningNoticeStyle: "full" | "compact" | "none";
+    }
+  | {
+      readonly status: "over_budget";
+      readonly tokenBudget: number;
+      readonly requiredTokens: number;
+      readonly estimatedStaticPrefixTokens: number;
+      readonly l1ActiveSlots: number;
+      readonly l1MaxSlots: number;
+      readonly l1EstimatedTokens: number;
+      readonly l1MaxTokens: number;
+      readonly l2ScopedActiveSlots: number;
+      readonly l2MaxSlots: number;
+      readonly l2PerPrimeBudget: number;
+      readonly scopedL2Evaluated: false;
+      readonly activeHandoffDropped: boolean;
+    }
+  | {
+      readonly status: "not_applicable";
+      readonly reason: "ALL_SCOPES_AGGREGATION";
+    }
+  | {
+      readonly status: "not_available";
+      readonly reason: string;
+    };
+
 export interface ScopedStatsSummary {
   readonly scope: BoundScopeResolution;
   readonly scopeMode: "current_scope" | "all_scopes";
   readonly windowDays: number | null;
   readonly windowStartIso: string | null;
   readonly windowEndIso: string | null;
+  readonly primeBudget: ScopedPrimeBudgetStats;
   readonly tasks: {
     readonly total: number;
     readonly inProgress: number;
@@ -54,6 +118,131 @@ export interface ScopedStatsSummary {
 }
 
 const MAX_STATS_DAYS = 3650;
+const PRIME_BUDGET_LEGACY_SCHEMA_REASON = "LEGACY_SCHEMA_INCOMPATIBLE";
+const PRIME_BUDGET_SCOPE_MISSING_REASON = "SCOPE_RECORD_MISSING";
+const PRIME_BUDGET_SNAPSHOT_READ_FAILED_REASON = "PRIME_SNAPSHOT_READ_FAILED";
+const PRIME_BUDGET_COMPILE_FAILED_REASON = "PRIME_COMPILE_FAILED";
+
+function isSchemaIncompatibilityError(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  return /no such (?:table|column)/i.test(error.message);
+}
+
+function buildPrimeBudgetStats(args: {
+  readonly db: DbAdapter;
+  readonly bound: BoundScopeResolution;
+  readonly allScopes: boolean;
+  readonly existingTables: ReadonlySet<string>;
+  readonly l2ScopedActiveSlots: number;
+}): ScopedPrimeBudgetStats {
+  const { db, bound, allScopes, existingTables, l2ScopedActiveSlots } = args;
+  if (allScopes) {
+    return { status: "not_applicable", reason: "ALL_SCOPES_AGGREGATION" };
+  }
+  for (const required of ["projects", "scopes", "tasks"]) {
+    if (!existingTables.has(required)) {
+      return { status: "not_available", reason: PRIME_BUDGET_LEGACY_SCHEMA_REASON };
+    }
+  }
+
+  const store = new AgentCarryStore(db);
+  let snapshot: {
+    readonly project: ProjectRecord;
+    readonly scope: ScopeRecord;
+    readonly tasks: TaskRecord[];
+    readonly activeHandoff: HandoffRecord | null;
+    readonly l1Memories: MemoryEntryRecord[];
+  };
+  try {
+    const project = store.getProject(bound.projectId);
+    const scope = store.getScope(bound.projectId, bound.scopeId);
+    if (!project || !scope) {
+      return { status: "not_available", reason: PRIME_BUDGET_SCOPE_MISSING_REASON };
+    }
+    snapshot = {
+      project,
+      scope,
+      tasks: store.listTasks(bound.projectId, bound.scopeId),
+      activeHandoff: existingTables.has("handoffs")
+        ? (store.getActiveHandoff(bound.projectId, bound.scopeId) ?? null)
+        : null,
+      l1Memories: store.listActiveL1Memories(bound.projectId),
+    };
+  } catch (error) {
+    return {
+      status: "not_available",
+      reason: isSchemaIncompatibilityError(error)
+        ? PRIME_BUDGET_LEGACY_SCHEMA_REASON
+        : PRIME_BUDGET_SNAPSHOT_READ_FAILED_REASON,
+    };
+  }
+
+  const { project, scope, tasks, activeHandoff, l1Memories } = snapshot;
+  const l1ActiveSlots = l1Memories.length;
+  const l1EstimatedTokens = l1Memories.reduce((sum, entry) => sum + entry.tokenCount, 0);
+  const l1MaxSlots = DEFAULT_MAX_L1_MEMORY_SLOTS;
+  const l1MaxTokens = DEFAULT_MAX_L1_MEMORY_TOKENS;
+  const l2MaxSlots = DEFAULT_MAX_SCOPED_L2_MEMORY_SLOTS;
+  const l2PerPrimeBudget = DEFAULT_SCOPED_L2_PRIME_BUDGET;
+  const staticRoutes = discoverStaticRoutePointers(bound.worktreePath);
+
+  try {
+    const compiled = compilePrimeContext({
+      project,
+      scope,
+      tasks,
+      activeHandoff,
+      l1Memories,
+      staticRoutes,
+      tokenBudget: bound.tokenBudget,
+    });
+    const budgetUsagePct =
+      compiled.tokenBudget > 0
+        ? Math.round((compiled.totalTokens / compiled.tokenBudget) * 1000) / 10
+        : 0;
+    return {
+      status: "ok",
+      tokenBudget: compiled.tokenBudget,
+      estimatedTotalTokens: compiled.totalTokens,
+      budgetUsagePct,
+      estimatedStaticPrefixTokens: compiled.staticPrefixTokens,
+      staticPrefixSha256: compiled.staticPrefixSha256,
+      estimatedDynamicSuffixTokens: compiled.dynamicSuffixTokens,
+      l1ActiveSlots,
+      l1MaxSlots,
+      l1EstimatedTokens,
+      l1MaxTokens,
+      l2ScopedActiveSlots,
+      l2MaxSlots,
+      l2PerPrimeBudget,
+      scopedL2Evaluated: false,
+      activeHandoffDropped: compiled.activeHandoffDropped,
+      prunedItemCount: compiled.prunedItems.length,
+      pruningNoticeStyle: compiled.pruningNoticeStyle,
+    };
+  } catch (error) {
+    if (error instanceof PrimeBudgetExceededError) {
+      return {
+        status: "over_budget",
+        tokenBudget: error.tokenBudget,
+        requiredTokens: error.requiredTokens,
+        estimatedStaticPrefixTokens: error.staticPrefixTokens,
+        l1ActiveSlots,
+        l1MaxSlots,
+        l1EstimatedTokens,
+        l1MaxTokens,
+        l2ScopedActiveSlots,
+        l2MaxSlots,
+        l2PerPrimeBudget,
+        scopedL2Evaluated: false,
+        activeHandoffDropped: activeHandoff !== null,
+      };
+    }
+    return { status: "not_available", reason: PRIME_BUDGET_COMPILE_FAILED_REASON };
+  }
+}
 
 function compareCodePoint(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
@@ -109,15 +298,23 @@ export function getScopedStats(options: GetScopedStatsOptions = {}): ScopedStats
     db.exec("BEGIN DEFERRED");
     inReadTx = true;
 
-    const taskRows = allScopes
-      ? db.all<{ status: string; c: number }>(
-          "SELECT status, COUNT(*) AS c FROM tasks WHERE project_id = ? GROUP BY status",
-          [bound.projectId],
-        )
-      : db.all<{ status: string; c: number }>(
-          "SELECT status, COUNT(*) AS c FROM tasks WHERE project_id = ? AND scope_id = ? GROUP BY status",
-          [bound.projectId, bound.scopeId],
-        );
+    const existingTables = new Set(
+      db
+        .all<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .map((row) => row.name),
+    );
+
+    const taskRows = !existingTables.has("tasks")
+      ? []
+      : allScopes
+        ? db.all<{ status: string; c: number }>(
+            "SELECT status, COUNT(*) AS c FROM tasks WHERE project_id = ? GROUP BY status",
+            [bound.projectId],
+          )
+        : db.all<{ status: string; c: number }>(
+            "SELECT status, COUNT(*) AS c FROM tasks WHERE project_id = ? AND scope_id = ? GROUP BY status",
+            [bound.projectId, bound.scopeId],
+          );
 
     const taskCounts = { inProgress: 0, ready: 0, suspended: 0, done: 0, archived: 0 };
     for (const row of taskRows) {
@@ -142,10 +339,7 @@ export function getScopedStats(options: GetScopedStatsOptions = {}): ScopedStats
     let superseded = 0;
 
     // Graceful read-only compatibility for pre-v4 (no memory_entries) and pre-v6 (no path_globs_json) DBs.
-    const memoryTableRow = db.get<{ name: string }>(
-      "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'memory_entries'",
-    );
-    if (memoryTableRow) {
+    if (existingTables.has("memory_entries")) {
       const memCols = new Set(
         db.all<{ name: string }>("PRAGMA table_info(memory_entries)").map((c) => c.name),
       );
@@ -199,15 +393,17 @@ export function getScopedStats(options: GetScopedStatsOptions = {}): ScopedStats
       }
     }
 
-    const activeHandoffRow = allScopes
-      ? db.get<{ c: number }>(
-          "SELECT COUNT(*) AS c FROM handoffs WHERE project_id = ? AND state = 'active'",
-          [bound.projectId],
-        )
-      : db.get<{ c: number }>(
-          "SELECT COUNT(*) AS c FROM handoffs WHERE project_id = ? AND scope_id = ? AND state = 'active'",
-          [bound.projectId, bound.scopeId],
-        );
+    const activeHandoffRow = !existingTables.has("handoffs")
+      ? { c: 0 }
+      : allScopes
+        ? db.get<{ c: number }>(
+            "SELECT COUNT(*) AS c FROM handoffs WHERE project_id = ? AND state = 'active'",
+            [bound.projectId],
+          )
+        : db.get<{ c: number }>(
+            "SELECT COUNT(*) AS c FROM handoffs WHERE project_id = ? AND scope_id = ? AND state = 'active'",
+            [bound.projectId, bound.scopeId],
+          );
 
     const whereClauses = ["project_id = ?"];
     const params: string[] = [bound.projectId];
@@ -221,11 +417,14 @@ export function getScopedStats(options: GetScopedStatsOptions = {}): ScopedStats
       params.push(windowStartIso, windowEndIso);
     }
     const whereSql = whereClauses.join(" AND ");
+    const hasAuditEventsTable = existingTables.has("audit_events");
 
-    const eventRows = db.all<{ event_type: string; c: number }>(
-      `SELECT event_type, COUNT(*) AS c FROM audit_events WHERE ${whereSql} GROUP BY event_type`,
-      params,
-    );
+    const eventRows = hasAuditEventsTable
+      ? db.all<{ event_type: string; c: number }>(
+          `SELECT event_type, COUNT(*) AS c FROM audit_events WHERE ${whereSql} GROUP BY event_type`,
+          params,
+        )
+      : [];
 
     let totalAuditEvents = 0;
     let verifiedPassed = 0;
@@ -278,10 +477,12 @@ export function getScopedStats(options: GetScopedStatsOptions = {}): ScopedStats
     }
 
     // Count secret blocks emitted via memory.promotion_denied(reasonCode=SECRET_DETECTED).
-    const promotionDeniedRows = db.all<{ payload_json: string }>(
-      `SELECT payload_json FROM audit_events WHERE ${whereSql} AND event_type = 'memory.promotion_denied'`,
-      params,
-    );
+    const promotionDeniedRows = hasAuditEventsTable
+      ? db.all<{ payload_json: string }>(
+          `SELECT payload_json FROM audit_events WHERE ${whereSql} AND event_type = 'memory.promotion_denied'`,
+          params,
+        )
+      : [];
     for (const row of promotionDeniedRows) {
       try {
         const parsed = JSON.parse(row.payload_json) as { reasonCode?: unknown } | null;
@@ -319,10 +520,12 @@ export function getScopedStats(options: GetScopedStatsOptions = {}): ScopedStats
       }
     }
 
-    const rejectionRows = db.all<{ payload_json: string }>(
-      `SELECT payload_json FROM audit_events WHERE ${whereSql} AND event_type = 'task.complete_rejected'`,
-      params,
-    );
+    const rejectionRows = hasAuditEventsTable
+      ? db.all<{ payload_json: string }>(
+          `SELECT payload_json FROM audit_events WHERE ${whereSql} AND event_type = 'task.complete_rejected'`,
+          params,
+        )
+      : [];
     const reasonCounts = new Map<string, number>();
     for (const row of rejectionRows) {
       let reasonCode = "UNKNOWN";
@@ -359,6 +562,13 @@ export function getScopedStats(options: GetScopedStatsOptions = {}): ScopedStats
     const verifyTotal = verifiedPassed + verifiedFailed;
     const passRatePct =
       verifyTotal > 0 ? Math.round((verifiedPassed / verifyTotal) * 1000) / 10 : null;
+    const primeBudget = buildPrimeBudgetStats({
+      db,
+      bound,
+      allScopes,
+      existingTables,
+      l2ScopedActiveSlots: l2ScopedActive,
+    });
 
     return {
       scope: bound,
@@ -366,6 +576,7 @@ export function getScopedStats(options: GetScopedStatsOptions = {}): ScopedStats
       windowDays: options.days ?? null,
       windowStartIso,
       windowEndIso,
+      primeBudget,
       tasks: {
         total: taskTotal,
         ...taskCounts,
