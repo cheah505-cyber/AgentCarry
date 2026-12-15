@@ -39,6 +39,8 @@ function normalizeString(value, fallback) {
   return String(value);
 }
 
+const KNOWN_BUILD_DIGEST_SCHEMES = new Set(["dist-tree-v1", "single-file-v1"]);
+
 function canonicalizeBinPath(binPath) {
   if (!binPath || typeof binPath !== "string") return null;
   try {
@@ -101,10 +103,13 @@ function loadArmRuns(armLabel, rootDir) {
     ]);
     const acBinPath = canonicalizeBinPath(traceData?.acBinPath ?? report.acBinPath ?? null);
     const acBinSha256 = traceData?.acBinSha256 ?? report.acBinSha256 ?? null;
+    const rawScheme = traceData?.acBuildDigestScheme ?? report.acBuildDigestScheme ?? null;
     const acBuildDigestScheme =
-      traceData?.acBuildDigestScheme ??
-      report.acBuildDigestScheme ??
-      (acBinSha256 ? "legacy-entry-v0" : null);
+      typeof rawScheme === "string" && rawScheme.length > 0
+        ? rawScheme
+        : acBinSha256
+          ? "unknown"
+          : null;
     const directDbReadDetected = Boolean(report.traceAnalysis?.directDbReadDetected);
     entries.push({
       arm: armLabel,
@@ -339,21 +344,22 @@ export function computeFourCellReport({
   const versionsB = Object.keys(armBVersions).filter((v) => v !== "unknown");
   const warnings = [...dataQualityWarnings];
 
-  // Only compare `acBinSha256` across arms when BOTH arms use the exact same digest scheme
-  // (e.g. both `dist-tree-v1`). Mixing an entry-only legacy trace (`legacy-entry-v0`) with a
-  // `dist-tree-v1` trace is incomparable and must fail closed unless `--allow-same-binary` is set.
-  const incompatibleDigestSchemePairs = pairs.filter(
-    (p) =>
+  // Only compare `acBinSha256` across arms when BOTH arms declare the EXACT SAME known digest
+  // scheme (e.g. both `dist-tree-v1`). Traces with missing/unknown scheme or mismatched schemes
+  // cannot be proven comparable (two unknown hashes may come from entry-only vs dist-tree runners)
+  // and must fail closed unless `--allow-same-binary` is explicitly set.
+  const hasComparableKnownScheme = (p) =>
+    Boolean(
       p.acBinSha256A &&
-      p.acBinSha256B &&
-      p.acBuildDigestSchemeA !== p.acBuildDigestSchemeB,
+        p.acBinSha256B &&
+        p.acBuildDigestSchemeA === p.acBuildDigestSchemeB &&
+        KNOWN_BUILD_DIGEST_SCHEMES.has(p.acBuildDigestSchemeA),
+    );
+  const incompatibleDigestSchemePairs = pairs.filter(
+    (p) => p.acBinSha256A && p.acBinSha256B && !hasComparableKnownScheme(p),
   );
   const sameBinaryPairs = pairs.filter((p) => {
-    if (
-      p.acBinSha256A &&
-      p.acBinSha256B &&
-      p.acBuildDigestSchemeA === p.acBuildDigestSchemeB
-    ) {
+    if (hasComparableKnownScheme(p)) {
       return p.acBinSha256A === p.acBinSha256B;
     }
     if (p.acBinSha256A && p.acBinSha256B) {
@@ -367,17 +373,14 @@ export function computeFourCellReport({
   if (incompatibleDigestSchemePairs.length > 0) {
     const sample = incompatibleDigestSchemePairs[0];
     warnings.push(
-      `INCOMPATIBLE_BUILD_DIGEST_SCHEME: Arm A (${sample.acBuildDigestSchemeA}) and Arm B (${sample.acBuildDigestSchemeB}) use incompatible build digest schemes and cannot be proven distinct; re-run both arms with the same runner version.`,
+      `INCOMPATIBLE_BUILD_DIGEST_SCHEME: Arm A (${sample.acBuildDigestSchemeA ?? "unknown"}) and Arm B (${sample.acBuildDigestSchemeB ?? "unknown"}) lack matching known build digest schemes and cannot be proven distinct; re-run both arms with the same runner version.`,
     );
   }
   if (sameBinaryPairs.length > 0) {
     const sample = sameBinaryPairs[0];
-    const basis =
-      sample.acBinSha256A &&
-      sample.acBinSha256B &&
-      sample.acBuildDigestSchemeA === sample.acBuildDigestSchemeB
-        ? `acBinSha256=${sample.acBinSha256A.slice(0, 12)} (${sample.acBuildDigestSchemeA})`
-        : `acBinPath=${sample.acBinPathA}`;
+    const basis = hasComparableKnownScheme(sample)
+      ? `acBinSha256=${sample.acBinSha256A.slice(0, 12)} (${sample.acBuildDigestSchemeA})`
+      : `acBinPath=${sample.acBinPathA}`;
     warnings.push(
       `SAME_BINARY_BOTH_ARMS: Arm A and Arm B executed the exact same binary (${basis}); pass --allow-same-binary only for intentional V0/V0 self-tests.`,
     );
@@ -387,22 +390,11 @@ export function computeFourCellReport({
         p.acVersionA &&
         p.acVersionB &&
         p.acVersionA === p.acVersionB &&
-        !(
-          p.acBinSha256A &&
-          p.acBinSha256B &&
-          p.acBuildDigestSchemeA === p.acBuildDigestSchemeB &&
-          p.acBinSha256A !== p.acBinSha256B
-        ),
+        !(hasComparableKnownScheme(p) && p.acBinSha256A !== p.acBinSha256B),
     );
     const hasGlobalDistinctBuild =
       pairs.length > 0 &&
-      pairs.every(
-        (p) =>
-          p.acBinSha256A &&
-          p.acBinSha256B &&
-          p.acBuildDigestSchemeA === p.acBuildDigestSchemeB &&
-          p.acBinSha256A !== p.acBinSha256B,
-      );
+      pairs.every((p) => hasComparableKnownScheme(p) && p.acBinSha256A !== p.acBinSha256B);
     if (
       identicalVersionWithoutDistinctBuild.length > 0 ||
       (!hasGlobalDistinctBuild &&

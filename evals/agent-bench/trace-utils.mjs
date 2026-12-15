@@ -68,16 +68,12 @@ function matchExpectedRuleLine(line, expectedId, expectedTitle, expectedBody) {
     return false;
   }
   const bodyAndTail = afterPathsOpen.slice(pathsCloseIdx + 4);
-  const triggerIdx = bodyAndTail.lastIndexOf(" (trigger: ");
-  if (triggerIdx === -1) {
+  const expectedBodyWithTrigger = `${expectedBody} (trigger: `;
+  if (!bodyAndTail.startsWith(expectedBodyWithTrigger)) {
     return false;
   }
-  const tail = bodyAndTail.slice(triggerIdx);
-  if (!tail.includes(" | why: ") || !tail.endsWith(")")) {
-    return false;
-  }
-  const actualBody = normalizeInlineRuleText(bodyAndTail.slice(0, triggerIdx));
-  return actualBody === expectedBody;
+  const tail = bodyAndTail.slice(expectedBody.length);
+  return tail.includes(" | why: ") && tail.endsWith(")");
 }
 
 function extractCandidatePrimeText(visibleStdout) {

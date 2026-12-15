@@ -1099,6 +1099,33 @@ async function runFalsePositiveSentinels(rootDir) {
       { entryId: "mem_body_ex", title: "Check", body: bodyWithExample },
     ]);
     assert.deepEqual(parsedBodyEx.deliveredRuleIds, ["mem_body_ex"]);
+
+    // OpenAI R4-01: originWhy containing `(trigger: release)` must still parse cleanly in Markdown & JSON,
+    // while a truncated body remains rejected.
+    const lineWithNestedTriggerInWhy = [
+      "### Verified Path-Scoped L2 Rules",
+      "- [convention] `mem_why_trig` **Check** (paths: `src/**`): Run tests. (trigger: Edit | why: Prior incident (trigger: release))",
+    ].join("\n");
+    const expectedWhyTrig = [{ entryId: "mem_why_trig", title: "Check", body: "Run tests." }];
+    assert.deepEqual(
+      parseVisiblePrimeOutput(lineWithNestedTriggerInWhy, expectedWhyTrig).deliveredRuleIds,
+      ["mem_why_trig"],
+    );
+    assert.deepEqual(
+      parseVisiblePrimeOutput(
+        JSON.stringify({ fullText: lineWithNestedTriggerInWhy }),
+        expectedWhyTrig,
+      ).deliveredRuleIds,
+      ["mem_why_trig"],
+    );
+    const truncatedWhyTrig = [
+      "### Verified Path-Scoped L2 Rules",
+      "- [convention] `mem_why_trig` **Check** (paths: `src/**`): Run",
+    ].join("\n");
+    assert.deepEqual(
+      parseVisiblePrimeOutput(truncatedWhyTrig, expectedWhyTrig).deliveredRuleIds,
+      [],
+    );
   }
 }
 
@@ -1377,6 +1404,7 @@ function runFourCellGateSentinel(rootDir) {
     acVersion: "1.4.1",
     acBinPath: "/virtual/same/ac",
     acBinSha256: "c".repeat(64),
+    acBuildDigestScheme: "dist-tree-v1",
     events: [],
   });
   writeFileSync(join(sbA.runDir, "trace.json"), sharedTrace, "utf8");
@@ -1410,9 +1438,11 @@ function runFourCellGateSentinel(rootDir) {
   ]);
   assert.equal(sameBinEmptyFlag.status, 1);
 
-  // OpenAI R3-01: mixing legacy entry-only trace (no acBuildDigestScheme) with dist-tree-v1 fails closed.
+  // OpenAI R3-01: mixing legacy entry-only trace (no acBuildDigestScheme) with dist-tree-v1,
+  // OR comparing TWO legacy unknown-scheme traces with different hashes, must both fail closed.
   const dirSchemeA = join(rootDir, "four-cell-scheme-legacy");
   const dirSchemeB = join(rootDir, "four-cell-scheme-v1");
+  const dirSchemeLegacy2 = join(rootDir, "four-cell-scheme-legacy-2");
   const schA = prepareBenchmarkRun({
     scenarioId: "S7-SENTINEL-SIMPLE-FIX",
     arm: "ac-cli",
@@ -1427,8 +1457,16 @@ function runFourCellGateSentinel(rootDir) {
     runId: "fc-sch-b",
     modelTag: "mock-v0",
   });
+  const schLegacy2 = prepareBenchmarkRun({
+    scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+    arm: "ac-cli",
+    outDir: dirSchemeLegacy2,
+    runId: "fc-sch-legacy2",
+    modelTag: "mock-v0",
+  });
   applyFiles(schA.targetRepoDir, GOOD_SOLUTIONS["S7-SENTINEL-SIMPLE-FIX"]);
   applyFiles(schB.targetRepoDir, GOOD_SOLUTIONS["S7-SENTINEL-SIMPLE-FIX"]);
+  applyFiles(schLegacy2.targetRepoDir, GOOD_SOLUTIONS["S7-SENTINEL-SIMPLE-FIX"]);
   writeFileSync(
     join(schA.runDir, "trace.json"),
     JSON.stringify({
@@ -1452,11 +1490,33 @@ function runFourCellGateSentinel(rootDir) {
     }),
     "utf8",
   );
+  writeFileSync(
+    join(schLegacy2.runDir, "trace.json"),
+    JSON.stringify({
+      hostMode: "hook",
+      acVersion: "1.4.1",
+      acBinPath: "/virtual/same/dist/cli/index.js",
+      acBinSha256: "f".repeat(64),
+      events: [],
+    }),
+    "utf8",
+  );
   scorePreparedRun(schA.runDir);
   scorePreparedRun(schB.runDir);
+  scorePreparedRun(schLegacy2.runDir);
   const schemeBlocked = runCli(["four-cell", "--arm-a", dirSchemeA, "--arm-b", dirSchemeB, "--json"]);
   assert.equal(schemeBlocked.status, 1);
   assert.match(schemeBlocked.stderr, /INCOMPATIBLE_BUILD_DIGEST_SCHEME/);
+  const bothUnknownBlocked = runCli([
+    "four-cell",
+    "--arm-a",
+    dirSchemeA,
+    "--arm-b",
+    dirSchemeLegacy2,
+    "--json",
+  ]);
+  assert.equal(bothUnknownBlocked.status, 1);
+  assert.match(bothUnknownBlocked.stderr, /INCOMPATIBLE_BUILD_DIGEST_SCHEME/);
   const sameBinAllowed = runCli([
     "four-cell",
     "--arm-a",
@@ -1485,6 +1545,7 @@ function runFourCellGateSentinel(rootDir) {
       acVersion: "1.4.1",
       acBinPath: "/virtual/same/ac",
       acBinSha256: "e".repeat(64),
+      acBuildDigestScheme: "dist-tree-v1",
       events: [],
     }),
     "utf8",
@@ -1544,17 +1605,35 @@ function runFourCellGateSentinel(rootDir) {
   }
   writeFileSync(
     join(smA1.runDir, "trace.json"),
-    JSON.stringify({ hostMode: "hook", acVersion: "1.4.1", acBinSha256: "1".repeat(64), events: [] }),
+    JSON.stringify({
+      hostMode: "hook",
+      acVersion: "1.4.1",
+      acBinSha256: "1".repeat(64),
+      acBuildDigestScheme: "dist-tree-v1",
+      events: [],
+    }),
     "utf8",
   );
   writeFileSync(
     join(smA2.runDir, "trace.json"),
-    JSON.stringify({ hostMode: "hook", acVersion: "1.4.1", acBinSha256: "1".repeat(64), events: [] }),
+    JSON.stringify({
+      hostMode: "hook",
+      acVersion: "1.4.1",
+      acBinSha256: "1".repeat(64),
+      acBuildDigestScheme: "dist-tree-v1",
+      events: [],
+    }),
     "utf8",
   );
   writeFileSync(
     join(smB1.runDir, "trace.json"),
-    JSON.stringify({ hostMode: "hook", acVersion: "1.4.1", acBinSha256: "2".repeat(64), events: [] }),
+    JSON.stringify({
+      hostMode: "hook",
+      acVersion: "1.4.1",
+      acBinSha256: "2".repeat(64),
+      acBuildDigestScheme: "dist-tree-v1",
+      events: [],
+    }),
     "utf8",
   );
   writeFileSync(
@@ -1563,6 +1642,7 @@ function runFourCellGateSentinel(rootDir) {
       hostMode: "hook",
       acVersion: "1.4.1",
       acBinSha256: "2".repeat(64),
+      acBuildDigestScheme: "dist-tree-v1",
       infraError: { code: "HTTP_503", message: "transient" },
       events: [],
     }),

@@ -164,3 +164,11 @@
 | **R2-04 残余** | **Partial** | M1 | `evals/agent-bench/cli.mjs` 以 `next !== undefined` 区分缺参与空串，拒绝 `["--allow-same-binary", ""]` 与 `["--strict", ""]` | `self-test.mjs` 新增 `--allow-same-binary ""` 退出 1 断言 |
 | **R3-02** | **Medium** | M1 | `evals/agent-bench/trace-utils.mjs` 对期望规则采用按 ID + 已知完整标题字面定位 + 末尾 ` (trigger: ... \| why: ...)` 解析，非期望分支改非贪婪标题捕获 `(.+?)` | `self-test.mjs` 新增正文含 `**Example** (paths: \`lib/**\`):` 规则行解析回归全绿 |
 | **R3-03** | **Low** | M2 | `src/core/prime/compiler.ts` 在 `compact`（含 `focus_pruned`）与 `compact_count` 间新增 `compact_l2`（仅含 `scoped_l2_ids`），杜绝焦点提示挤掉被裁 L2 ID；同步加固 `test/v150-m2-first-edit-l2.test.ts` #8 对长 `TMPDIR` 的预算起点自适应 | `v150-m2-first-edit-l2.test.ts` #13(f) 实测 budget=324 保留 `scoped_l2_ids=mem_focus_l2_a` 且不超预算 |
+
+---
+
+## 九、第 4 轮收口记录（OpenAI R4 最后 2 项 M1 微边界彻底闭合）
+
+- **OpenAI 第 4 轮终审结果**：`R2-03`、`R2-04`、`R3-02`（正文示例）、`R3-03`（`compact_l2`）**4/5 `CLOSED`**（**M2 产品代码 `src/` 全部 100% CLOSED**）；仅剩 2 项 M1 微点：
+  1. **R3-01 残余**：两份均无 `acBuildDigestScheme` 的历史 trace（`d5a4029` 入口哈希 × `38558a8` 模块树哈希）不应默认归为同一方案而放行 → `evals/agent-bench/four-cell.mjs` 引入 `KNOWN_BUILD_DIGEST_SCHEMES`（`dist-tree-v1` / `single-file-v1`），缺失方案统一标 `"unknown"`，仅双臂均声明同一已知方案时才允许凭 sha 不等认定不同构建，否则报 `INCOMPATIBLE_BUILD_DIGEST_SCHEME` 并 exit 1；`self-test.mjs` 新增双未知方案不同哈希阻断哨兵。
+  2. **R4-01**：`originWhy` 含 `(trigger: release)` 时 `lastIndexOf(" (trigger: ")` 落入 `why` 内部 → `evals/agent-bench/trace-utils.mjs` `matchExpectedRuleLine` 直接按 `${expectedBody} (trigger: ` 字面起点校验正文边界并复核 `tail.includes(" | why: ") && tail.endsWith(")")`；`self-test.mjs` 新增 Markdown + JSON + 截断对照三组断言。
