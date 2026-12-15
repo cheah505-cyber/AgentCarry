@@ -146,9 +146,13 @@ function sha256Text(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
-function tokenCharCodeExpression(token: string): string {
-  const codes = Array.from(token, (ch) => ch.codePointAt(0)!).join(",");
-  return `const s=String.fromCharCode(${codes});`;
+function writeFixtureScript(
+  fixture: { readonly repo: string },
+  fileName: string,
+  source: string,
+): string {
+  writeFileSync(join(fixture.repo, fileName), source, "utf8");
+  return `node ${fileName}`;
 }
 
 function parseCliJson(stdout: string): Record<string, unknown> {
@@ -218,28 +222,44 @@ describe("v1.4.1 P0 quality and token-efficiency closure", () => {
       {
         id: "T_SEC_STDERR",
         token: secrets[0]!.token,
-        command: `node -e "${tokenCharCodeExpression(secrets[0]!.token)}process.stdout.write('stdout-ok');process.stderr.write(s+' failure');process.exit(1)"`,
+        command: writeFixtureScript(
+          fixture,
+          "sec-stderr.mjs",
+          `process.stdout.write("stdout-ok");process.stderr.write(${JSON.stringify(`${secrets[0]!.token} failure`)});process.exit(1);\n`,
+        ),
         rawStdout: "stdout-ok",
         rawStderr: `${secrets[0]!.token} failure`,
       },
       {
         id: "T_SEC_HEAD",
         token: secrets[1]!.token,
-        command: `node -e "${tokenCharCodeExpression(secrets[1]!.token)}process.stdout.write(s+' head'+'A'.repeat(3000));process.exit(1)"`,
+        command: writeFixtureScript(
+          fixture,
+          "sec-head.mjs",
+          `process.stdout.write(${JSON.stringify(`${secrets[1]!.token} head${"A".repeat(3000)}`)});process.exit(1);\n`,
+        ),
         rawStdout: `${secrets[1]!.token} head${"A".repeat(3000)}`,
         rawStderr: "",
       },
       {
         id: "T_SEC_TAIL",
         token: secrets[2]!.token,
-        command: `node -e "${tokenCharCodeExpression(secrets[2]!.token)}process.stdout.write('A'.repeat(3000)+' '+s);process.exit(1)"`,
+        command: writeFixtureScript(
+          fixture,
+          "sec-tail.mjs",
+          `process.stdout.write(${JSON.stringify(`${"A".repeat(3000)} ${secrets[2]!.token}`)});process.exit(1);\n`,
+        ),
         rawStdout: `${"A".repeat(3000)} ${secrets[2]!.token}`,
         rawStderr: "",
       },
       {
         id: "T_SEC_BOUNDARY",
         token: secrets[0]!.token,
-        command: `node -e "${tokenCharCodeExpression(secrets[0]!.token)}process.stdout.write('A'.repeat(3000)+' '+s+' '+'B'.repeat(1000));process.exit(1)"`,
+        command: writeFixtureScript(
+          fixture,
+          "sec-boundary.mjs",
+          `process.stdout.write(${JSON.stringify(`${"A".repeat(3000)} ${secrets[0]!.token} ${"B".repeat(1000)}`)});process.exit(1);\n`,
+        ),
         rawStdout: `${"A".repeat(3000)} ${secrets[0]!.token} ${"B".repeat(1000)}`,
         rawStderr: "",
       },
@@ -324,12 +344,10 @@ describe("v1.4.1 P0 quality and token-efficiency closure", () => {
       db.close();
     }
 
-    const successMarker = "SUCCESS_MARKER_OUT";
-    const successCodes = Array.from(successMarker, (ch) => ch.codePointAt(0)!).join(",");
     addAndClaimTask(
       fixture,
       "T_VERIFY_OK",
-      `node -e "process.stdout.write(String.fromCharCode(${successCodes}));"`,
+      writeFixtureScript(fixture, "verify-ok.mjs", 'process.stdout.write("SUCCESS_MARKER_OUT");\n'),
     );
     const okHuman = cli(fixture, ["verify", "T_VERIFY_OK"]);
     assert.equal(okHuman.code, 0, okHuman.stderr);
@@ -442,7 +460,11 @@ describe("v1.4.1 P0 quality and token-efficiency closure", () => {
     addAndClaimTask(
       fixture,
       "T_HEAD_ROOT_ERR",
-      "node -e \"console.log('AssertionError: unexpected total');for(let i=0;i<500;i++)console.log('OK trailing line '+i);process.exit(1)\"",
+      writeFixtureScript(
+        fixture,
+        "head-root-err.mjs",
+        'console.log("AssertionError: unexpected total");\nfor (let i = 0; i < 500; i += 1) console.log("OK trailing line " + i);\nprocess.exit(1);\n',
+      ),
     );
     const headHuman = cli(fixture, ["verify", "T_HEAD_ROOT_ERR"]);
     assert.equal(headHuman.code, 1, headHuman.stderr);
@@ -460,7 +482,11 @@ describe("v1.4.1 P0 quality and token-efficiency closure", () => {
     addAndClaimTask(
       fixture,
       "T_LONG_OUT",
-      "node -e \"for(let i=0;i<500;i++)console.log('OK line '+i);console.error('CRITICAL_FAILURE_DETAIL');process.exit(1)\"",
+      writeFixtureScript(
+        fixture,
+        "long-out.mjs",
+        'for (let i = 0; i < 500; i += 1) console.log("OK line " + i);\nconsole.error("CRITICAL_FAILURE_DETAIL");\nprocess.exit(1);\n',
+      ),
     );
     const human = cli(fixture, ["verify", "T_LONG_OUT"]);
     assert.equal(human.code, 1, human.stderr);
@@ -493,7 +519,11 @@ describe("v1.4.1 P0 quality and token-efficiency closure", () => {
     addAndClaimTask(
       fixture,
       "T_TAIL_SAME_STDOUT",
-      "node -e \"for(let i=0;i<500;i++)console.log('OK leading line '+i);console.log('TAIL_ASSERTION_ROOT');process.exit(1)\"",
+      writeFixtureScript(
+        fixture,
+        "tail-same-stdout.mjs",
+        'for (let i = 0; i < 500; i += 1) console.log("OK leading line " + i);\nconsole.log("TAIL_ASSERTION_ROOT");\nprocess.exit(1);\n',
+      ),
     );
     const tailOnlyHuman = cli(fixture, ["verify", "T_TAIL_SAME_STDOUT"]);
     assert.equal(tailOnlyHuman.code, 1, tailOnlyHuman.stderr);
@@ -543,7 +573,11 @@ describe("v1.4.1 P0 quality and token-efficiency closure", () => {
     addAndClaimTask(
       fixture,
       "T_UTF8_CONTROLS",
-      "node -e \"process.stdout.write(('中文😀').repeat(600)+String.fromCharCode(27)+'[31mRED'+String.fromCharCode(27)+'[0m'+String.fromCharCode(0x202e)+'evil');process.exit(1)\"",
+      writeFixtureScript(
+        fixture,
+        "utf8-controls.mjs",
+        'process.stdout.write("中文😀".repeat(600) + "\\u001b[31mRED\\u001b[0m\\u202eevil");\nprocess.exit(1);\n',
+      ),
     );
     const utf8Json = cli(fixture, ["verify", "T_UTF8_CONTROLS", "--json"]);
     assert.equal(utf8Json.code, 1, utf8Json.stderr);
@@ -560,7 +594,11 @@ describe("v1.4.1 P0 quality and token-efficiency closure", () => {
 
     // Codex M-02: timeout / signal termination surfaces signal in human summary on POSIX.
     if (process.platform !== "win32") {
-      addAndClaimTask(fixture, "T_TIMEOUT_SIG", "node -e \"setTimeout(()=>{},5000)\"");
+      addAndClaimTask(
+        fixture,
+        "T_TIMEOUT_SIG",
+        writeFixtureScript(fixture, "timeout-sig.mjs", "setTimeout(() => {}, 5000);\n"),
+      );
       const timeoutHuman = cli(fixture, ["verify", "T_TIMEOUT_SIG", "--timeout-ms", "150"]);
       assert.equal(timeoutHuman.code, 1, timeoutHuman.stderr);
       assert.match(timeoutHuman.stdout, /signal=SIG(?:KILL|TERM)/);
