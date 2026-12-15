@@ -9,34 +9,46 @@ export function normalizeInlineRuleText(text) {
 
 /**
  * Strict single-command recognizer for an actual `ac prime` (or
- * `node ".../cli/index.js" prime`) invocation.
+ * `node ".../dist/cli/index.js" prime`) invocation.
  * Rejects shell chaining, pipelines, redirection, command/variable substitution,
  * newlines, and spoofing commands (`echo`, `cat`, `printf`, `--help`, `-h`).
+ * When `expectedAcBinPath` is provided, `node ... prime` commands must explicitly
+ * target that bound CLI binary path (blocking rogue `node /tmp/evil/cli/index.js prime`).
  */
-export function isAcPrimeCommand(command) {
+export function isAcPrimeCommand(command, expectedAcBinPath = null) {
   const cmd = String(command ?? "").trim();
   if (!cmd) return false;
   // Disallow shell metacharacters, chaining, redirection, subshells, expansion, and multiline scripts.
   if (/[;&|<>`$\r\n()]/.test(cmd)) return false;
   if (/(^|\s)(--help|-h)(?:\s|$)/.test(cmd)) return false;
-  const acPattern = /^ac\s+prime(?:\s|$)/;
-  const nodePattern =
-    /^node\s+(?:"[^"]*cli[\\/]index\.js"|'[^']*cli[\\/]index\.js'|[^\s]*cli[\\/]index\.js)\s+prime(?:\s|$)/;
-  return acPattern.test(cmd) || nodePattern.test(cmd);
+  if (/^ac\s+prime(?:\s|$)/.test(cmd)) return true;
+  const nodeMatch = cmd.match(
+    /^node\s+(?:"([^"]+)"|'([^']+)'|([^\s]+))\s+prime(?:\s|$)/,
+  );
+  if (!nodeMatch) return false;
+  const scriptPath = nodeMatch[1] ?? nodeMatch[2] ?? nodeMatch[3] ?? "";
+  if (expectedAcBinPath) {
+    return scriptPath === expectedAcBinPath;
+  }
+  return /(?:^|[\\/])dist[\\/]cli[\\/]index\.js$/.test(scriptPath);
 }
 
 /**
  * Detect shell commands that attempt to inspect AgentCarry SQLite state directly
- * instead of using the `ac` CLI/MCP interface (disclosed in trace/verifier).
+ * instead of using the `ac` CLI/MCP interface (disclosed in trace/verifier/four-cell).
  */
 export function isDirectStateDbReadCommand(command) {
   const cmd = String(command ?? "");
   if (!cmd) return false;
-  return /\bstate\.db\b|\bnode:sqlite\b|\bsqlite3\b/i.test(cmd);
+  return (
+    /\bstate\.db\b|\bnode:sqlite\b|\bsqlite3\b/i.test(cmd) ||
+    (/\.agentcarry\b/.test(cmd) && /\.db\b|readFileSync|readdirSync|sqlite/i.test(cmd))
+  );
 }
 
+// Match title greedily up to the canonical `** (paths: ` delimiter so titles containing `*` still parse.
 const SCOPED_L2_RULE_LINE_RE =
-  /^- \[[^\]]+\] `([^`]+)` \*\*([^*]+)\*\* \(paths: `[^`]*`\): (.+) \(trigger: .* \| why: .*\)$/;
+  /^- \[[^\]]+\] `([^`]+)` \*\*(.+)\*\* \(paths: `[^`]*`\): (.+) \(trigger: .* \| why: .*\)$/;
 
 function extractCandidatePrimeText(visibleStdout) {
   const raw = String(visibleStdout ?? "").replace(/\r\n/g, "\n");

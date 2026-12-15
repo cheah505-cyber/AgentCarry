@@ -129,3 +129,24 @@
   - `node evals/agent-bench/self-test.mjs` → **ALL 11/11 CHECKS PASSED**
   - `ac doctor` → `errors=0, warnings=0, info=0`
   - `staticPrefixSha256` → `37f672f98be3978fe5dea8bf0726c6dbd9df90dff47c05ecd78b716a5d8040e9`（逐字节不变）
+
+---
+
+## 七、第 2 轮双盲定点复审交叉收敛记录（GLM-5.4 + OpenAI 全部残余清零）
+
+- **GLM-5.4 第 2 轮复审**：**`PASS WITH MINOR FIXES`**（Blocker 0 / High 0；第 1 轮 12 项指定重放 9 CLOSED / 3 PARTIAL / 0 OPEN；6/6 硬红线 PASS；1200 组预算 fuzz + 800 组分页 fuzz + 598 组 9→10 页边界扫描 + 20 组 MCP 探针全部 0 违例；检出 2 项 Medium + 6 项 Low 小残余）。
+- **OpenAI 第 2 轮复审**（基于独立 `git archive` 展开的 `d5a4029`）：**`BLOCK`**（第 1 轮 6 项 **5 CLOSED / 1 PARTIAL / 0 OPEN** — `H-01`/`H-02`/`H-03`/`H-04`/`M-01` 全部 `CLOSED`，**M2 产品代码零残留**；检出 `B-01` 旧格式 trace 无原文仍信旧 `deliveredRuleIds` 1 项 Blocker + `R2-01` 仅哈希 `dist/cli/index.js` 误阻不同构建 1 项 High + `R2-02`/`R2-03` 两项与 GLM R2-N7/R2-N3 双盲共识的 Medium + `R2-04` 布尔参数 `"false"` 解析 1 项 Low）。
+
+| 编号 | 来源 | 严重度 | 归属 | 根因摘要 | 修复落实与回归验证 |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| **R2-B1** | OpenAI B-01 残余 | **Blocker** | M1 | 重算旧格式 trace（无 `primeVisibleText`/`stdout`/`content`）时 `verifier.mjs` 仍采信旧解析器留下的 `deliveredRuleIds`，导致截断规则假阳性复现 | `evals/agent-bench/verifier.mjs`（升级 `VERIFIER_VERSION = "1.5.0-audit3"`）：存在 `expectedL2Rules` 但 prime 事件缺可重解析文本时拒信旧 `deliveredRuleIds` 并报 `LEGACY_PRIME_TEXT_UNVERIFIABLE`，保留其他带完整文本轮次证实的 ID；`self-test.mjs` 新增真实旧格式拒认 + 新格式仅认 R1 + 跨轮补齐 R2 三组回归全绿 |
+| **R2-H1** | OpenAI R2-01 | **High** | M1 | 仅对入口 `dist/cli/index.js` 取 SHA-256，导致 `dist/core/*` 不同但入口相同的两个真实构建被 `four-cell` 误阻为 `SAME_BINARY_BOTH_ARMS` | `openai-compatible-runner.mjs` 新增 `computeAcBuildDigest` 对排序后的整个 `dist/` 模块树分帧计算 SHA-256（独立脚本退回单文件哈希）；`self-test.mjs` 实测同入口不同 `compiler.js` 得不同摘要、异路径相同拷贝仍得相同摘要 |
+| **R2-N1** | GLM R2-N1 | **Medium** | M1 | `verifier.mjs` 对 runner 未标记 `isAcPrime` 的 `node /tmp/evil/cli/index.js prime` 仍回落按宽松正则解析 `stdout` | `trace-utils.mjs` `isAcPrimeCommand(cmd, expectedAcBinPath)` 绑定绝对 `acBinPath`（缺省仅认 `dist/cli/index.js` 后缀）；`openai-compatible-runner.mjs` 显式写 `event.isAcPrime = boolean`；`verifier.mjs` 拒 `event.isAcPrime === false`；`self-test.mjs` 新增 `node /tmp/evil/cli/index.js prime` 哨兵全绿 |
+| **R2-N2** | GLM R2-N2 | **Medium** | M1 | `four-cell.mjs` `sameBinaryPairs` 用 `sha 相同 \|\| path 相同`，误把“同 `dist/cli/index.js` 路径、不同 `acBinSha256`”的正常重建对比判为同二进制阻断 | `four-cell.mjs` 在双臂均有 `acBinSha256` 时**仅**按 sha 判重，缺 sha 时才回退 canonical path；`self-test.mjs` 新增同路径不同 sha 用例（exit 0、零告警）与有效配对+`--strict` 隔离用例全绿 |
+| **R2-N3** | GLM R2-N3 + OpenAI R2-03（双盲共识） | **Medium** | M1 | `restoreAndCleanup` 在写完最终 `trace.json` 后才执行，导致 `restoreError` 无法落盘且调用方误认为成功返回 | `openai-compatible-runner.mjs` 在 `buildTracePayload()` 前先执行幂等 `restoreAndCleanup()`；若恢复失败显式记录 `infraError: ORACLE_RESTORE_FAILED` 写盘并抛出异常，`finally` 保留异常/信号兜底 |
+| **R2-N7** | GLM R2-N7 + OpenAI R2-02（双盲共识） | **Medium** | M1 | `SCOPED_L2_RULE_LINE_RE` 使用 `[^*]+` 导致含 `*` 的规则标题（如 `Check *.ts`、`A **bold** title`）漏记交付 | `trace-utils.mjs` 改为匹配至固定边界 `\*\*(.+)\*\* \(paths: `；`self-test.mjs` 新增 `A **bold** title` 回归全绿 |
+| **R2-N4** | GLM R2-N4 | **Low** | M2 | 紧凑预算下被裁焦点任务在 `compact` 文本缺失且未回传至 `PrimeCompileResult.focusTaskWarning` | `src/core/prime/compiler.ts` 在 `compact` 通告追加 `focus_pruned=<id>` 并将 `effectiveFocusDiagnostic` 回传至 `focusTaskWarning`（同步透传至 MCP）；`v150-m2-first-edit-l2.test.ts` #13(f) 断言通过 |
+| **R2-N5** | GLM R2-N5 | **Low** | M1 | `directDbReadDetected` 未上浮至 `four-cell` 警告，且正则未覆盖 `.agentcarry` + `.db` 读取 | `trace-utils.mjs` 扩充检测规则；`four-cell.mjs` 将 `DIRECT_DB_READ_DETECTED` 提升至 `warnings` 披露 |
+| **R2-N6** | GLM R2-N6 | **Low** | M2 | `normalizeTargetRelPath` 未拒绝 U+2028 / U+2029 行/段分隔符 | `src/core/memory/path-glob.ts` 拒绝正则补入 `\u2028\u2029`；`v150-m2-first-edit-l2.test.ts` #13(a) 新增 `src/a\u2028b.ts` 回归 |
+| **R2-N8** | GLM R2-N8 | **Low** | M2 | `core-commands.ts` 重复手写静态报错文案而非复用 `emitInvalidArgsError` | `src/cli/commands/core-commands.ts` 三处 `parseArgs` 统一复用 `src/cli/shared.ts` 的 `emitInvalidArgsError` |
+| **R2-04** | OpenAI R2-04 | **Low** | M1 | `cli.mjs` 通用 `parseArgs` 将 `--allow-same-binary false` 当字符串再 `Boolean("false") === true` 误开启豁免 | `evals/agent-bench/cli.mjs` 显式区分 `BOOLEAN_FLAGS`，严格解析 `true`/`false` 并拒绝非法值；`self-test.mjs` 实测 `--allow-same-binary false` 仍阻断（exit 1） |

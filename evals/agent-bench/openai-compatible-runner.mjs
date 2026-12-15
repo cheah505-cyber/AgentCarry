@@ -381,13 +381,10 @@ function executeSandboxedTool(name, args, context) {
       event.directDbReadDetected = true;
     }
     const isVerifiedPrimeInvocation =
-      isAcPrimeCommand(command) &&
-      exitCode === 0 &&
-      (/^ac\s+prime(?:\s|$)/.test(command) ||
-        (context.resolvedAcBinPath && command.includes(context.resolvedAcBinPath)));
+      exitCode === 0 && isAcPrimeCommand(command, context.resolvedAcBinPath ?? null);
+    event.isAcPrime = isVerifiedPrimeInvocation;
     if (isVerifiedPrimeInvocation) {
       const parsed = parseVisiblePrimeOutput(visibleStdout, expectedL2Rules);
-      event.isAcPrime = true;
       event.primeVisibleTextTruncated = stdoutTruncated;
       event.deliveredRuleIds = parsed.deliveredRuleIds;
       event.deliveredL2SectionPresent = parsed.deliveredL2SectionPresent;
@@ -413,6 +410,33 @@ function executeSandboxedTool(name, args, context) {
   }
 
   return JSON.stringify({ error: `Unknown tool: ${name}` });
+}
+
+export function computeAcBuildDigest(acBinPath) {
+  if (!acBinPath || !existsSync(acBinPath)) {
+    return null;
+  }
+  const canonicalBin = realpathSync(acBinPath);
+  const normalizedPosix = canonicalBin.replaceAll("\\", "/");
+  // When pointing at a compiled `dist/cli/index.js` tree, hash the entire sorted `dist/`
+  // module set (framed by relative path + byte length + bytes) so changes in `dist/core/*`
+  // or `dist/adapters/*` produce a distinct build digest even when `dist/cli/index.js` is unchanged.
+  if (/(?:^|\/)dist\/cli\/index\.js$/.test(normalizedPosix)) {
+    const distRoot = dirname(dirname(canonicalBin));
+    const relFiles = listFilesRecursive(distRoot).filter((rel) =>
+      /\.(?:js|mjs|cjs|json)$/.test(rel),
+    );
+    const hash = createHash("sha256");
+    hash.update("ac-build-dist-v1\0", "utf8");
+    for (const rel of relFiles) {
+      const buf = readFileSync(join(distRoot, rel));
+      hash.update(`${rel}\0${buf.length}\0`, "utf8");
+      hash.update(buf);
+      hash.update("\0", "utf8");
+    }
+    return hash.digest("hex");
+  }
+  return createHash("sha256").update(readFileSync(canonicalBin)).digest("hex");
 }
 
 function snapshotDirectoryToMemory(rootDir, baseDir = rootDir, entries = new Map()) {
@@ -539,9 +563,7 @@ export async function runOpenAiCompatibleAgent({
 
   const oracleDir = join(runDir, "oracle");
   const resolvedAcBinPath = resolve(acBinPath ?? resolveDefaultAcBinPath());
-  const acBinSha256 = existsSync(resolvedAcBinPath)
-    ? createHash("sha256").update(readFileSync(resolvedAcBinPath)).digest("hex")
-    : null;
+  const acBinSha256 = computeAcBuildDigest(resolvedAcBinPath);
 
   let tempHomeDir = null;
   let shimBinDir = null;
@@ -816,9 +838,22 @@ export async function runOpenAiCompatibleAgent({
       if (abortedByInfra) break;
     }
 
+    // Restore oracle before persisting final trace so any restoreError is recorded faithfully
+    // and surfaced as an explicit infrastructure failure to both trace.json and the caller.
+    restoreAndCleanup();
+    if (restoreError) {
+      infraError = infraError ?? {
+        code: "ORACLE_RESTORE_FAILED",
+        message: `Failed to restore oracle directory from memory: ${restoreError}`,
+      };
+      stopReason = "infra_error";
+    }
     const tracePayload = buildTracePayload();
     atomicWriteFile(join(runDir, "trace.json"), `${JSON.stringify(tracePayload, null, 2)}\n`);
     writeFileSync(join(runDir, "usage.json"), `${JSON.stringify(usageTotals, null, 2)}\n`, "utf8");
+    if (restoreError) {
+      throw new Error(`ORACLE_RESTORE_FAILED: ${restoreError}`);
+    }
     return tracePayload;
   } finally {
     process.off("SIGINT", handleTerminationSignal);

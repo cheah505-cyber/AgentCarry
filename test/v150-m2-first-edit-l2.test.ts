@@ -1706,7 +1706,8 @@ describe("v1.5 M2 FIRST-EDIT-L2 delivery closure", () => {
     const osc52Path = "src/\u001b]52;c;WkVBRA==\u0007.ts";
     const csiPath = "src/\u001b[2J\u001b[H.ts";
     const bidiPath = "src/\u202Egnp.tset.ts";
-    for (const badPath of [osc52Path, csiPath, bidiPath]) {
+    const lineSepPath = "src/a\u2028b.ts";
+    for (const badPath of [osc52Path, csiPath, bidiPath, lineSepPath]) {
       for (const extra of [[], ["--json"]]) {
         const res = captureCli([
           "prime",
@@ -1724,6 +1725,7 @@ describe("v1.5 M2 FIRST-EDIT-L2 delivery closure", () => {
         const combined = `${res.stdout}${res.stderr}`;
         assert.equal(combined.includes("\u001b"), false);
         assert.equal(combined.includes("\u202E"), false);
+        assert.equal(combined.includes("\u2028"), false);
       }
     }
 
@@ -1853,6 +1855,10 @@ describe("v1.5 M2 FIRST-EDIT-L2 delivery closure", () => {
     );
     assert.match(
       suspFocusCompiled.fullText,
+      /Focus task "T_SUSP_FOCUS" was pruned for token budget/,
+    );
+    assert.match(
+      suspFocusCompiled.focusTaskWarning ?? "",
       /Focus task "T_SUSP_FOCUS" was pruned for token budget/,
     );
 

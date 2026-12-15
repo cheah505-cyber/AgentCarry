@@ -9,7 +9,7 @@ import {
   primeScopedL2RulesPage,
 } from "../../core/index.js";
 import { scanFieldsForSecrets } from "../../security/index.js";
-import { parseBudgetFlag, rejectEmptyStringFlags, type CliIo } from "../shared.js";
+import { emitInvalidArgsError, parseBudgetFlag, rejectEmptyStringFlags, type CliIo } from "../shared.js";
 
 const INIT_HELP_TEXT = `Usage: ac init [options]
 
@@ -74,8 +74,7 @@ export function handleInitCommand(args: readonly string[], io: CliIo): number {
       },
     });
   } catch {
-    io.stderr('Invalid arguments for "ac init" (unknown or malformed option); run "ac init --help" for usage.\n');
-    return 2;
+    return emitInvalidArgsError("ac init", io);
   }
 
   if (parsed.values.help) {
@@ -157,8 +156,7 @@ export function handlePrimeCommand(args: readonly string[], io: CliIo): number {
       },
     });
   } catch {
-    io.stderr('Invalid arguments for "ac prime" (unknown or malformed option); run "ac prime --help" for usage.\n');
-    return 2;
+    return emitInvalidArgsError("ac prime", io);
   }
 
   if (parsed.values.help) {
@@ -372,8 +370,7 @@ export function handleExportIndexCommand(args: readonly string[], io: CliIo): nu
       },
     });
   } catch {
-    io.stderr('Invalid arguments for "ac export-index" (unknown or malformed option); run "ac export-index --help" for usage.\n');
-    return 2;
+    return emitInvalidArgsError("ac export-index", io);
   }
 
   if (parsed.values.help) {

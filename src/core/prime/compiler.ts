@@ -560,6 +560,7 @@ interface DynamicAssemblyOptions {
   readonly prunedScopedL2Ids: readonly string[];
   readonly prunedReadyTaskIds: readonly string[];
   readonly prunedSuspendedTaskIds?: readonly string[];
+  readonly prunedFocusTaskId?: string;
   readonly activeHandoffDropped: boolean;
   readonly noticeStyle: PruningNoticeStyle;
   readonly pathDiagnostics?: PathDiagnostics;
@@ -687,7 +688,11 @@ function assembleDynamicSuffix(options: DynamicAssemblyOptions): string {
       const more = prunedScopedL2Ids.length - shown.length;
       l2Ids = `, scoped_l2_ids=${shown.join(", ")}${more > 0 ? ` (+${more} more)` : ""}`;
     }
-    const body = `pruned: ${prunedCount}${l2Compact}${l2Ids}`;
+    const focusCompact =
+      noticeStyle === "compact" && options.prunedFocusTaskId
+        ? `, focus_pruned=${sanitizeInline(options.prunedFocusTaskId)}`
+        : "";
+    const body = `pruned: ${prunedCount}${l2Compact}${l2Ids}${focusCompact}`;
     sections.push(activeHandoffDropped ? `- (ACTIVE HANDOFF DROPPED; ${body})` : `- (${body})`);
   }
 
@@ -1047,11 +1052,13 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
   }
 
   const finalSummary = summarizePruned(pruned);
+  const prunedFocusTaskId =
+    focusTask !== undefined && pruned.some((item) => item.itemId === focusTask.taskId)
+      ? focusTask.taskId
+      : undefined;
   const focusTaskPrunedNote =
-    focusTaskWarning === undefined &&
-    focusTask !== undefined &&
-    pruned.some((item) => item.itemId === focusTask.taskId)
-      ? `Focus task "${sanitizeInline(focusTask.taskId)}" was pruned for token budget; run \`ac task show ${sanitizeInline(focusTask.taskId)}\`.`
+    focusTaskWarning === undefined && prunedFocusTaskId !== undefined
+      ? `Focus task "${sanitizeInline(prunedFocusTaskId)}" was pruned for token budget; run \`ac task show ${sanitizeInline(prunedFocusTaskId)}\`.`
       : undefined;
   const effectiveFocusDiagnostic = focusTaskWarning ?? focusTaskPrunedNote;
   const l2DiscoveryNotice =
@@ -1077,6 +1084,7 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
       ...(effectiveFocusDiagnostic !== undefined
         ? { focusTaskWarning: effectiveFocusDiagnostic }
         : {}),
+      ...(prunedFocusTaskId !== undefined ? { prunedFocusTaskId } : {}),
       includeFocusTaskWarning,
       ...(includeHint && l2DiscoveryNotice !== undefined ? { l2DiscoveryNotice } : {}),
     });
@@ -1167,7 +1175,9 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
     ...(focusResolution.resolvedExplicitTaskId !== undefined
       ? { focusTaskId: focusResolution.resolvedExplicitTaskId }
       : {}),
-    ...(focusTaskWarning !== undefined ? { focusTaskWarning } : {}),
+    ...(effectiveFocusDiagnostic !== undefined
+      ? { focusTaskWarning: effectiveFocusDiagnostic }
+      : {}),
     ...(input.truncatedPathCount !== undefined && input.truncatedPathCount > 0
       ? { truncatedPathCount: input.truncatedPathCount }
       : {}),

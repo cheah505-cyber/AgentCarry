@@ -25,15 +25,46 @@ import { computeFourCellReport, renderFourCellMarkdown } from "./four-cell.mjs";
 import { runOpenAiCompatibleAgent } from "./openai-compatible-runner.mjs";
 import { scorePreparedRun } from "./verifier.mjs";
 
+const BOOLEAN_FLAGS = new Set([
+  "help",
+  "json",
+  "rescore",
+  "strict",
+  "allow-same-binary",
+]);
+
+function parseBooleanFlagValue(flagName, raw) {
+  if (raw === true || raw === false) return raw;
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  throw new Error(`Invalid boolean value '${String(raw)}' for --${flagName} (expected true or false)`);
+}
+
 function parseArgs(argv) {
   const positional = [];
   const flags = {};
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (token.startsWith("--")) {
+      const eqIdx = token.indexOf("=");
+      if (eqIdx !== -1) {
+        const key = token.slice(2, eqIdx);
+        const val = token.slice(eqIdx + 1);
+        flags[key] = BOOLEAN_FLAGS.has(key) ? parseBooleanFlagValue(key, val) : val;
+        continue;
+      }
       const key = token.slice(2);
       const next = argv[i + 1];
-      if (!next || next.startsWith("--")) {
+      if (BOOLEAN_FLAGS.has(key)) {
+        if (next === "true" || next === "false") {
+          flags[key] = next === "true";
+          i += 1;
+        } else if (next && !next.startsWith("--")) {
+          throw new Error(`Flag --${key} does not accept value '${next}' (use true, false, or omit value)`);
+        } else {
+          flags[key] = true;
+        }
+      } else if (!next || next.startsWith("--")) {
         flags[key] = true;
       } else {
         flags[key] = next;

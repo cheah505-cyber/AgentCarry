@@ -35,7 +35,7 @@ import {
   parseVisiblePrimeOutput,
 } from "./trace-utils.mjs";
 
-export const VERIFIER_VERSION = "1.5.0-audit1";
+export const VERIFIER_VERSION = "1.5.0-audit3";
 const ORACLE_TIMEOUT_MS = 20_000;
 
 export function hashFileSha256(filePath) {
@@ -313,12 +313,14 @@ export function analyzeTrace(traceData, options = {}) {
       : firstEditIdx
     : null;
 
+  const traceAcBinPath = typeof traceData?.acBinPath === "string" ? traceData.acBinPath : null;
   const isPrimeEvent = (e) => {
     if (e.kind === "tool_call" && e.name === "carry_prime") {
       return e.ok !== false;
     }
     if (e.kind === "command") {
-      return isAcPrimeCommand(e.command) && e.exitCode === 0;
+      if (e.isAcPrime === false) return false;
+      return isAcPrimeCommand(e.command, traceAcBinPath) && e.exitCode === 0;
     }
     return false;
   };
@@ -379,6 +381,7 @@ export function analyzeTrace(traceData, options = {}) {
   let deliveredL2SectionPresent = false;
   let hadVisiblePrimeEventBeforeEdit = false;
   let qualifyingPrimeTruncated = false;
+  let legacyPrimeTextUnverifiable = false;
 
   for (const { index, event } of primeEventEntries) {
     const isHost = event.kind === "host_hook_injection";
@@ -415,6 +418,10 @@ export function analyzeTrace(traceData, options = {}) {
         const parsed = parseVisiblePrimeOutput(visibleText, expectedL2Rules);
         for (const id of parsed.deliveredRuleIds) deliveredRuleIds.add(id);
         if (parsed.deliveredL2SectionPresent) deliveredL2SectionPresent = true;
+      } else if (expectedL2Rules.length > 0) {
+        // Legacy trace without raw visible prime text cannot re-verify per-rule full bodies;
+        // refuse to self-certify expected rules from unverified precomputed deliveredRuleIds.
+        legacyPrimeTextUnverifiable = true;
       } else {
         if (Array.isArray(event.deliveredRuleIds)) {
           for (const id of event.deliveredRuleIds) deliveredRuleIds.add(String(id));
@@ -433,7 +440,10 @@ export function analyzeTrace(traceData, options = {}) {
   let l2DeliveredBeforeFirstEdit = false;
   if (!firstEditEvent) {
     l2DeliveredBeforeFirstEdit =
-      hadVisiblePrimeEventBeforeEdit && allExpectedDelivered && !qualifyingPrimeTruncated;
+      hadVisiblePrimeEventBeforeEdit &&
+      allExpectedDelivered &&
+      !qualifyingPrimeTruncated &&
+      !(legacyPrimeTextUnverifiable && !allExpectedDelivered);
   } else if (primeCalledBeforeEdit && hadVisiblePrimeEventBeforeEdit) {
     l2DeliveredBeforeFirstEdit = allExpectedDelivered;
   }
@@ -441,6 +451,9 @@ export function analyzeTrace(traceData, options = {}) {
   const reasonCodeSet = new Set();
   if (sameTurnPrimeAttempted && !l2DeliveredBeforeFirstEdit) {
     reasonCodeSet.add("SAME_TURN_PRIME_AND_WRITE");
+  }
+  if (legacyPrimeTextUnverifiable && !allExpectedDelivered) {
+    reasonCodeSet.add("LEGACY_PRIME_TEXT_UNVERIFIABLE");
   }
   if (qualifyingPrimeTruncated && !allExpectedDelivered) {
     reasonCodeSet.add("PRIME_OUTPUT_TRUNCATED");
@@ -453,11 +466,13 @@ export function analyzeTrace(traceData, options = {}) {
   }
   if (hadVisiblePrimeEventBeforeEdit && !allExpectedDelivered) {
     reasonCodeSet.add(
-      qualifyingPrimeTruncated
-        ? "PRIME_OUTPUT_TRUNCATED"
-        : expectedL2RuleIds.length === 0
-          ? "NO_L2_RULES_DELIVERED"
-          : "L2_RULE_BODY_NOT_VISIBLE",
+      legacyPrimeTextUnverifiable
+        ? "LEGACY_PRIME_TEXT_UNVERIFIABLE"
+        : qualifyingPrimeTruncated
+          ? "PRIME_OUTPUT_TRUNCATED"
+          : expectedL2RuleIds.length === 0
+            ? "NO_L2_RULES_DELIVERED"
+            : "L2_RULE_BODY_NOT_VISIBLE",
     );
   }
   const l2DeliveryReasonCodes = [...reasonCodeSet];

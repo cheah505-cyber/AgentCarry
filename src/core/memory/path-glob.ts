@@ -161,7 +161,7 @@ export function normalizeTargetRelPath(raw: string, index = 0): string {
       `Target path at index ${index} must be 1..${MAX_TARGET_PATH_LENGTH} characters`,
     );
   }
-  if (/[\0\r\n\p{C}\u00AD\u202A-\u202E\u2066-\u2069]/u.test(raw)) {
+  if (/[\0\r\n\p{C}\u00AD\u2028\u2029\u202A-\u202E\u2066-\u2069]/u.test(raw)) {
     throw new PathGlobValidationError(
       `Target path at index ${index} contains forbidden control or bidirectional formatting characters`,
     );

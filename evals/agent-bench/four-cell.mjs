@@ -101,6 +101,7 @@ function loadArmRuns(armLabel, rootDir) {
     ]);
     const acBinPath = canonicalizeBinPath(traceData?.acBinPath ?? report.acBinPath ?? null);
     const acBinSha256 = traceData?.acBinSha256 ?? report.acBinSha256 ?? null;
+    const directDbReadDetected = Boolean(report.traceAnalysis?.directDbReadDetected);
     entries.push({
       arm: armLabel,
       experimentArm,
@@ -111,6 +112,7 @@ function loadArmRuns(armLabel, rootDir) {
       hostMode: actualHostMode,
       plannedHostMode,
       hostModeMismatch,
+      directDbReadDetected,
       modelTag,
       repeat,
       key,
@@ -153,6 +155,11 @@ export function computeFourCellReport({
         `Arm A run ${run.runId}: planned hostMode=${run.plannedHostMode} disagrees with trace hostMode=${run.hostMode}`,
       );
     }
+    if (run.directDbReadDetected) {
+      dataQualityWarnings.push(
+        `DIRECT_DB_READ_DETECTED: Arm A run ${run.runId} executed a command inspecting AgentCarry SQLite state directly.`,
+      );
+    }
     if (run.infraError) {
       excludedInfra.push({
         arm: "A",
@@ -178,6 +185,11 @@ export function computeFourCellReport({
     if (run.hostModeMismatch) {
       dataQualityWarnings.push(
         `Arm B run ${run.runId}: planned hostMode=${run.plannedHostMode} disagrees with trace hostMode=${run.hostMode}`,
+      );
+    }
+    if (run.directDbReadDetected) {
+      dataQualityWarnings.push(
+        `DIRECT_DB_READ_DETECTED: Arm B run ${run.runId} executed a command inspecting AgentCarry SQLite state directly.`,
       );
     }
     if (run.infraError) {
@@ -320,17 +332,24 @@ export function computeFourCellReport({
   const versionsB = Object.keys(armBVersions).filter((v) => v !== "unknown");
   const warnings = [...dataQualityWarnings];
 
-  const sameBinaryPairs = pairs.filter(
-    (p) =>
-      (p.acBinSha256A && p.acBinSha256B && p.acBinSha256A === p.acBinSha256B) ||
-      (p.acBinPathA && p.acBinPathB && p.acBinPathA === p.acBinPathB),
-  );
+  // Prefer content hash (`acBinSha256`) when both arms provide it so standard
+  // "run baseline at dist/cli/index.js -> rebuild -> run candidate at same path"
+  // workflows are recognized as distinct builds instead of false-positive cross-wiring.
+  const sameBinaryPairs = pairs.filter((p) => {
+    if (p.acBinSha256A && p.acBinSha256B) {
+      return p.acBinSha256A === p.acBinSha256B;
+    }
+    return Boolean(p.acBinPathA && p.acBinPathB && p.acBinPathA === p.acBinPathB);
+  });
   const sameBinaryBlocked = sameBinaryPairs.length > 0 && !allowSameBinary;
   if (sameBinaryPairs.length > 0) {
+    const sample = sameBinaryPairs[0];
+    const basis =
+      sample.acBinSha256A && sample.acBinSha256B
+        ? `acBinSha256=${sample.acBinSha256A.slice(0, 12)}`
+        : `acBinPath=${sample.acBinPathA}`;
     warnings.push(
-      `SAME_BINARY_BOTH_ARMS: Arm A and Arm B executed the exact same binary (${
-        sameBinaryPairs[0].acBinPathA ?? sameBinaryPairs[0].acBinSha256A
-      }); pass --allow-same-binary only for intentional V0/V0 self-tests.`,
+      `SAME_BINARY_BOTH_ARMS: Arm A and Arm B executed the exact same binary (${basis}); pass --allow-same-binary only for intentional V0/V0 self-tests.`,
     );
   } else {
     const identicalVersionWithoutDistinctBuild = pairs.filter(

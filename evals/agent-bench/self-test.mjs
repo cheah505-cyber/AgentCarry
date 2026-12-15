@@ -13,7 +13,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -41,7 +41,11 @@ import {
   preparePilotSuite,
   prepareStressSuite,
 } from "./harness.mjs";
-import { extractProviderUsage, runOpenAiCompatibleAgent } from "./openai-compatible-runner.mjs";
+import {
+  computeAcBuildDigest,
+  extractProviderUsage,
+  runOpenAiCompatibleAgent,
+} from "./openai-compatible-runner.mjs";
 import { isAcPrimeCommand, parseVisiblePrimeOutput } from "./trace-utils.mjs";
 import { analyzeTrace, scorePreparedRun } from "./verifier.mjs";
 
@@ -741,6 +745,28 @@ async function runAcBinSentinel(rootDir) {
     const stored = JSON.parse(readFileSync(join(prep.runDir, "trace.json"), "utf8"));
     assert.equal(stored.acVersion, expectedVersion);
     assert.equal(stored.acBinPath, trace.acBinPath);
+    assert.match(String(stored.acBinSha256), /^[0-9a-f]{64}$/);
+
+    // OpenAI R2-01: dist-tree build digest distinguishes builds whose dist/core/* differs
+    // even when dist/cli/index.js is byte-identical, while still matching identical copies.
+    const buildA = join(rootDir, "build-digest-A", "dist");
+    const buildB = join(rootDir, "build-digest-B", "dist");
+    const buildACopy = join(rootDir, "build-digest-A-copy", "dist");
+    for (const [dir, coreCode] of [
+      [buildA, "export const v = 1;\n"],
+      [buildB, "export const v = 2;\n"],
+      [buildACopy, "export const v = 1;\n"],
+    ]) {
+      mkdirSync(join(dir, "cli"), { recursive: true });
+      mkdirSync(join(dir, "core", "prime"), { recursive: true });
+      writeFileSync(join(dir, "cli", "index.js"), "console.log('same-entry');\n", "utf8");
+      writeFileSync(join(dir, "core", "prime", "compiler.js"), coreCode, "utf8");
+    }
+    const digestA = computeAcBuildDigest(join(buildA, "cli", "index.js"));
+    const digestB = computeAcBuildDigest(join(buildB, "cli", "index.js"));
+    const digestACopy = computeAcBuildDigest(join(buildACopy, "cli", "index.js"));
+    assert.notEqual(digestA, digestB);
+    assert.equal(digestA, digestACopy);
   } finally {
     await mock.close();
   }
@@ -957,23 +983,108 @@ async function runFalsePositiveSentinels(rootDir) {
     assert.equal(traceInfo.l2DeliveredBeforeFirstEdit, false);
     assert.deepEqual(traceInfo.deliveredRuleIds, ["R1"]);
     assert.equal(traceInfo.l2DeliveryReasonCodes.includes("PRIME_OUTPUT_TRUNCATED"), true);
+
+    // OpenAI R2 B-01 residual: legacy trace without primeVisibleText/stdout cannot self-certify
+    // expected rules via stale precomputed deliveredRuleIds, while a subsequent complete turn can.
+    const legacyUnverifiable = analyzeTrace(
+      {
+        events: [
+          {
+            turn: 1,
+            callIndex: 0,
+            kind: "command",
+            command: "ac prime --path src/app.ts",
+            exitCode: 0,
+            isAcPrime: true,
+            primeVisibleTextTruncated: true,
+            deliveredRuleIds: ["R1", "R2"],
+            deliveredL2SectionPresent: true,
+          },
+          { turn: 2, callIndex: 0, kind: "file_write", path: "src/app.ts" },
+        ],
+      },
+      { expectedL2Rules, expectedL2RuleIds: ["R1", "R2"] },
+    );
+    assert.equal(legacyUnverifiable.l2DeliveredBeforeFirstEdit, false);
+    assert.deepEqual(legacyUnverifiable.deliveredRuleIds, []);
+    assert.equal(
+      legacyUnverifiable.l2DeliveryReasonCodes.includes("LEGACY_PRIME_TEXT_UNVERIFIABLE"),
+      true,
+    );
+
+    const recoveredAcrossTurns = analyzeTrace(
+      {
+        events: [
+          {
+            turn: 1,
+            callIndex: 0,
+            kind: "command",
+            command: "ac prime --path src/app.ts",
+            exitCode: 0,
+            primeVisibleTextTruncated: true,
+            primeVisibleText: truncatedStdout,
+          },
+          {
+            turn: 2,
+            callIndex: 0,
+            kind: "command",
+            command: "ac prime --path lib/app.ts",
+            exitCode: 0,
+            primeVisibleTextTruncated: false,
+            primeVisibleText: [
+              "### Verified Path-Scoped L2 Rules",
+              "- [convention] `R2` **Tests R2** (paths: `lib/**`): Run tests and check results. (trigger: Edit | why: Quality)",
+            ].join("\n"),
+          },
+          { turn: 3, callIndex: 0, kind: "file_write", path: "src/app.ts" },
+        ],
+      },
+      { expectedL2Rules, expectedL2RuleIds: ["R1", "R2"] },
+    );
+    assert.equal(recoveredAcrossTurns.l2DeliveredBeforeFirstEdit, true);
+    assert.deepEqual(recoveredAcrossTurns.deliveredRuleIds, ["R1", "R2"]);
   }
 
-  // 5) GLM H-1 + L-6: shell-chained fake stdout is rejected; --json with quotes/newlines is parsed cleanly.
+  // 5) GLM H-1 + L-6 + R2-N1 + R2-N7: shell-chained/rogue-node spoofs rejected; JSON quotes/newlines and `*` titles parsed cleanly.
   {
     assert.equal(isAcPrimeCommand("cat .agentcarry/fake.txt; ac prime --json > /dev/null"), false);
     assert.equal(isAcPrimeCommand("printf 'hi' && ac prime --path src/app.ts"), false);
+    assert.equal(isAcPrimeCommand("node /tmp/evil/cli/index.js prime"), false);
     assert.equal(isAcPrimeCommand("ac prime --path src/app.ts"), true);
 
+    const evilNodeTrace = analyzeTrace(
+      {
+        events: [
+          {
+            turn: 1,
+            callIndex: 0,
+            kind: "command",
+            command: "node /tmp/evil/cli/index.js prime",
+            exitCode: 0,
+            stdout:
+              "### Verified Path-Scoped L2 Rules\n- [convention] `R1` **Tests R1** (paths: `src/**`): Run tests. (trigger: Edit | why: Spec)",
+          },
+          { turn: 2, callIndex: 0, kind: "file_write", path: "src/app.ts" },
+        ],
+      },
+      {
+        expectedL2Rules: [{ entryId: "R1", title: "Tests R1", body: "Run tests." }],
+        expectedL2RuleIds: ["R1"],
+      },
+    );
+    assert.equal(evilNodeTrace.l2DeliveredBeforeFirstEdit, false);
+    assert.deepEqual(evilNodeTrace.deliveredRuleIds, []);
+
     const quotedBody = 'Use "strict" mode\nand deterministic errors.';
+    const starTitle = "A **bold** title";
     const jsonPayload = JSON.stringify({
       fullText: [
         "### Verified Path-Scoped L2 Rules",
-        `- [convention] \`R_JSON\` **JSON Rule** (paths: \`src/**\`): Use "strict" mode and deterministic errors. (trigger: Edit | why: Spec)`,
+        `- [convention] \`R_JSON\` **${starTitle}** (paths: \`src/**\`): Use "strict" mode and deterministic errors. (trigger: Edit | why: Spec)`,
       ].join("\n"),
     });
     const parsed = parseVisiblePrimeOutput(jsonPayload, [
-      { entryId: "R_JSON", title: "JSON Rule", body: quotedBody },
+      { entryId: "R_JSON", title: starTitle, body: quotedBody },
     ]);
     assert.deepEqual(parsed.deliveredRuleIds, ["R_JSON"]);
     assert.equal(parsed.deliveredL2SectionPresent, true);
@@ -1264,6 +1375,18 @@ function runFourCellGateSentinel(rootDir) {
   const sameBinBlocked = runCli(["four-cell", "--arm-a", dirSameBinA, "--arm-b", dirSameBinB, "--json"]);
   assert.equal(sameBinBlocked.status, 1);
   assert.match(sameBinBlocked.stderr, /SAME_BINARY_BOTH_ARMS/);
+  // OpenAI R2-04: explicit `false` on boolean flags must NOT enable the exemption.
+  const sameBinFalseFlag = runCli([
+    "four-cell",
+    "--arm-a",
+    dirSameBinA,
+    "--arm-b",
+    dirSameBinB,
+    "--allow-same-binary",
+    "false",
+    "--json",
+  ]);
+  assert.equal(sameBinFalseFlag.status, 1);
   const sameBinAllowed = runCli([
     "four-cell",
     "--arm-a",
@@ -1275,38 +1398,128 @@ function runFourCellGateSentinel(rootDir) {
   ]);
   assert.equal(sameBinAllowed.status, 0);
 
-  // GLM M-2: Arm A passed, Arm B excluded by infraError triggers armBMissingWhereAPassed and --strict exit 1.
-  const dirInfraB = join(rootDir, "four-cell-infra-B");
-  const infB = prepareBenchmarkRun({
+  // GLM R2-N2: same acBinPath with DIFFERENT acBinSha256 (standard rebuild workflow) passes with zero warning.
+  const dirRebuildB = join(rootDir, "four-cell-rebuild-B");
+  const rbB = prepareBenchmarkRun({
     scenarioId: "S7-SENTINEL-SIMPLE-FIX",
     arm: "ac-cli",
-    outDir: dirInfraB,
-    runId: "fc-inf-b",
+    outDir: dirRebuildB,
+    runId: "fc-rb-b",
     modelTag: "mock-v0",
   });
+  applyFiles(rbB.targetRepoDir, GOOD_SOLUTIONS["S7-SENTINEL-SIMPLE-FIX"]);
   writeFileSync(
-    join(infB.runDir, "trace.json"),
+    join(rbB.runDir, "trace.json"),
     JSON.stringify({
       hostMode: "hook",
       acVersion: "1.4.1",
-      acBinSha256: "d".repeat(64),
+      acBinPath: "/virtual/same/ac",
+      acBinSha256: "e".repeat(64),
+      events: [],
+    }),
+    "utf8",
+  );
+  scorePreparedRun(rbB.runDir);
+  const rebuildRes = runCli([
+    "four-cell",
+    "--arm-a",
+    dirSameBinA,
+    "--arm-b",
+    dirRebuildB,
+    "--json",
+  ]);
+  assert.equal(rebuildRes.status, 0, rebuildRes.stderr);
+  const rebuildReport = JSON.parse(rebuildRes.stdout);
+  assert.equal(rebuildReport.validPairCount, 1);
+  assert.deepEqual(rebuildReport.warnings, []);
+
+  // GLM M-2: Arm A passed, Arm B excluded by infraError triggers armBMissingWhereAPassed and --strict exit 1
+  // even when another valid pair exists (isolated strict-only block test).
+  const dirStrictMixA = join(rootDir, "four-cell-strict-mix-A");
+  const dirStrictMixB = join(rootDir, "four-cell-strict-mix-B");
+  const smA1 = prepareBenchmarkRun({
+    scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+    arm: "ac-cli",
+    outDir: dirStrictMixA,
+    runId: "fc-sm-a1",
+    modelTag: "mock-v0",
+    repeat: 1,
+  });
+  const smA2 = prepareBenchmarkRun({
+    scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+    arm: "ac-cli",
+    outDir: dirStrictMixA,
+    runId: "fc-sm-a2",
+    modelTag: "mock-v0",
+    repeat: 2,
+  });
+  const smB1 = prepareBenchmarkRun({
+    scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+    arm: "ac-cli",
+    outDir: dirStrictMixB,
+    runId: "fc-sm-b1",
+    modelTag: "mock-v0",
+    repeat: 1,
+  });
+  const smB2 = prepareBenchmarkRun({
+    scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+    arm: "ac-cli",
+    outDir: dirStrictMixB,
+    runId: "fc-sm-b2",
+    modelTag: "mock-v0",
+    repeat: 2,
+  });
+  for (const p of [smA1, smA2, smB1]) {
+    applyFiles(p.targetRepoDir, GOOD_SOLUTIONS["S7-SENTINEL-SIMPLE-FIX"]);
+  }
+  writeFileSync(
+    join(smA1.runDir, "trace.json"),
+    JSON.stringify({ hostMode: "hook", acVersion: "1.4.1", acBinSha256: "1".repeat(64), events: [] }),
+    "utf8",
+  );
+  writeFileSync(
+    join(smA2.runDir, "trace.json"),
+    JSON.stringify({ hostMode: "hook", acVersion: "1.4.1", acBinSha256: "1".repeat(64), events: [] }),
+    "utf8",
+  );
+  writeFileSync(
+    join(smB1.runDir, "trace.json"),
+    JSON.stringify({ hostMode: "hook", acVersion: "1.4.1", acBinSha256: "2".repeat(64), events: [] }),
+    "utf8",
+  );
+  writeFileSync(
+    join(smB2.runDir, "trace.json"),
+    JSON.stringify({
+      hostMode: "hook",
+      acVersion: "1.4.1",
+      acBinSha256: "2".repeat(64),
       infraError: { code: "HTTP_503", message: "transient" },
       events: [],
     }),
     "utf8",
   );
-  scorePreparedRun(infB.runDir);
+  for (const p of [smA1, smA2, smB1, smB2]) scorePreparedRun(p.runDir);
+  const nonStrictInfra = runCli([
+    "four-cell",
+    "--arm-a",
+    dirStrictMixA,
+    "--arm-b",
+    dirStrictMixB,
+    "--json",
+  ]);
+  assert.equal(nonStrictInfra.status, 0);
   const strictInfra = runCli([
     "four-cell",
     "--arm-a",
-    dirHook,
+    dirStrictMixA,
     "--arm-b",
-    dirInfraB,
+    dirStrictMixB,
     "--strict",
     "--json",
   ]);
   assert.equal(strictInfra.status, 1);
   const strictInfraReport = JSON.parse(strictInfra.stdout);
+  assert.equal(strictInfraReport.validPairCount, 1);
   assert.equal(strictInfraReport.armBMissingWhereAPassed, 1);
 }
 
