@@ -101,6 +101,10 @@ function loadArmRuns(armLabel, rootDir) {
     ]);
     const acBinPath = canonicalizeBinPath(traceData?.acBinPath ?? report.acBinPath ?? null);
     const acBinSha256 = traceData?.acBinSha256 ?? report.acBinSha256 ?? null;
+    const acBuildDigestScheme =
+      traceData?.acBuildDigestScheme ??
+      report.acBuildDigestScheme ??
+      (acBinSha256 ? "legacy-entry-v0" : null);
     const directDbReadDetected = Boolean(report.traceAnalysis?.directDbReadDetected);
     entries.push({
       arm: armLabel,
@@ -121,6 +125,7 @@ function loadArmRuns(armLabel, rootDir) {
       acVersion: traceData?.acVersion ?? report.acVersion ?? null,
       acBinPath,
       acBinSha256,
+      acBuildDigestScheme,
       rescored,
       report,
     });
@@ -278,6 +283,8 @@ export function computeFourCellReport({
         acBinPathB: b.acBinPath,
         acBinSha256A: a.acBinSha256,
         acBinSha256B: b.acBinSha256,
+        acBuildDigestSchemeA: a.acBuildDigestScheme,
+        acBuildDigestSchemeB: b.acBuildDigestScheme,
       });
       continue;
     }
@@ -332,36 +339,70 @@ export function computeFourCellReport({
   const versionsB = Object.keys(armBVersions).filter((v) => v !== "unknown");
   const warnings = [...dataQualityWarnings];
 
-  // Prefer content hash (`acBinSha256`) when both arms provide it so standard
-  // "run baseline at dist/cli/index.js -> rebuild -> run candidate at same path"
-  // workflows are recognized as distinct builds instead of false-positive cross-wiring.
+  // Only compare `acBinSha256` across arms when BOTH arms use the exact same digest scheme
+  // (e.g. both `dist-tree-v1`). Mixing an entry-only legacy trace (`legacy-entry-v0`) with a
+  // `dist-tree-v1` trace is incomparable and must fail closed unless `--allow-same-binary` is set.
+  const incompatibleDigestSchemePairs = pairs.filter(
+    (p) =>
+      p.acBinSha256A &&
+      p.acBinSha256B &&
+      p.acBuildDigestSchemeA !== p.acBuildDigestSchemeB,
+  );
   const sameBinaryPairs = pairs.filter((p) => {
-    if (p.acBinSha256A && p.acBinSha256B) {
+    if (
+      p.acBinSha256A &&
+      p.acBinSha256B &&
+      p.acBuildDigestSchemeA === p.acBuildDigestSchemeB
+    ) {
       return p.acBinSha256A === p.acBinSha256B;
+    }
+    if (p.acBinSha256A && p.acBinSha256B) {
+      return false;
     }
     return Boolean(p.acBinPathA && p.acBinPathB && p.acBinPathA === p.acBinPathB);
   });
+  const incompatibleSchemeBlocked =
+    incompatibleDigestSchemePairs.length > 0 && !allowSameBinary;
   const sameBinaryBlocked = sameBinaryPairs.length > 0 && !allowSameBinary;
+  if (incompatibleDigestSchemePairs.length > 0) {
+    const sample = incompatibleDigestSchemePairs[0];
+    warnings.push(
+      `INCOMPATIBLE_BUILD_DIGEST_SCHEME: Arm A (${sample.acBuildDigestSchemeA}) and Arm B (${sample.acBuildDigestSchemeB}) use incompatible build digest schemes and cannot be proven distinct; re-run both arms with the same runner version.`,
+    );
+  }
   if (sameBinaryPairs.length > 0) {
     const sample = sameBinaryPairs[0];
     const basis =
-      sample.acBinSha256A && sample.acBinSha256B
-        ? `acBinSha256=${sample.acBinSha256A.slice(0, 12)}`
+      sample.acBinSha256A &&
+      sample.acBinSha256B &&
+      sample.acBuildDigestSchemeA === sample.acBuildDigestSchemeB
+        ? `acBinSha256=${sample.acBinSha256A.slice(0, 12)} (${sample.acBuildDigestSchemeA})`
         : `acBinPath=${sample.acBinPathA}`;
     warnings.push(
       `SAME_BINARY_BOTH_ARMS: Arm A and Arm B executed the exact same binary (${basis}); pass --allow-same-binary only for intentional V0/V0 self-tests.`,
     );
-  } else {
+  } else if (incompatibleDigestSchemePairs.length === 0) {
     const identicalVersionWithoutDistinctBuild = pairs.filter(
       (p) =>
         p.acVersionA &&
         p.acVersionB &&
         p.acVersionA === p.acVersionB &&
-        !(p.acBinSha256A && p.acBinSha256B && p.acBinSha256A !== p.acBinSha256B),
+        !(
+          p.acBinSha256A &&
+          p.acBinSha256B &&
+          p.acBuildDigestSchemeA === p.acBuildDigestSchemeB &&
+          p.acBinSha256A !== p.acBinSha256B
+        ),
     );
     const hasGlobalDistinctBuild =
       pairs.length > 0 &&
-      pairs.every((p) => p.acBinSha256A && p.acBinSha256B && p.acBinSha256A !== p.acBinSha256B);
+      pairs.every(
+        (p) =>
+          p.acBinSha256A &&
+          p.acBinSha256B &&
+          p.acBuildDigestSchemeA === p.acBuildDigestSchemeB &&
+          p.acBinSha256A !== p.acBinSha256B,
+      );
     if (
       identicalVersionWithoutDistinctBuild.length > 0 ||
       (!hasGlobalDistinctBuild &&
@@ -395,6 +436,7 @@ export function computeFourCellReport({
     validPairCount === 0 ||
     duplicateKeys.length > 0 ||
     sameBinaryBlocked ||
+    incompatibleSchemeBlocked ||
     (strict && armBMissingWhereAPassed > 0)
       ? 1
       : 0;

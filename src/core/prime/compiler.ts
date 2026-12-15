@@ -544,7 +544,7 @@ function renderTaskLine(task: TaskRecord): string {
   return parts.join(" ");
 }
 
-type PruningNoticeStyle = "full" | "compact" | "compact_count" | "none";
+type PruningNoticeStyle = "full" | "compact" | "compact_l2" | "compact_count" | "none";
 
 interface PathDiagnostics {
   readonly truncatedPathCount?: number;
@@ -680,10 +680,13 @@ function assembleDynamicSuffix(options: DynamicAssemblyOptions): string {
       noticeLines.push(`- Pruned suspended tasks: ${ids} -> run \`ac task show <id>\`.`);
     }
     sections.push(noticeLines.join("\n"));
-  } else if (prunedCount > 0 && (noticeStyle === "compact" || noticeStyle === "compact_count")) {
+  } else if (
+    prunedCount > 0 &&
+    (noticeStyle === "compact" || noticeStyle === "compact_l2" || noticeStyle === "compact_count")
+  ) {
     const l2Compact = prunedScopedL2Count > 0 ? `, scoped_l2=${prunedScopedL2Count}` : "";
     let l2Ids = "";
-    if (noticeStyle === "compact" && prunedScopedL2Ids.length > 0) {
+    if ((noticeStyle === "compact" || noticeStyle === "compact_l2") && prunedScopedL2Ids.length > 0) {
       const shown = prunedScopedL2Ids.slice(0, 3).map((id) => sanitizeInline(id));
       const more = prunedScopedL2Ids.length - shown.length;
       l2Ids = `, scoped_l2_ids=${shown.join(", ")}${more > 0 ? ` (+${more} more)` : ""}`;
@@ -997,11 +1000,11 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
   ): readonly PruningNoticeStyle[] =>
     hasPruned
       ? isProtected
-        ? ["full", "compact", "compact_count", "none"]
-        : ["full", "compact", "compact_count"]
+        ? ["full", "compact", "compact_l2", "compact_count", "none"]
+        : ["full", "compact", "compact_l2", "compact_count"]
       : ["none"];
   const finalStylesFor = (hasPruned: boolean): readonly PruningNoticeStyle[] =>
-    hasPruned ? ["full", "compact", "compact_count", "none"] : ["none"];
+    hasPruned ? ["full", "compact", "compact_l2", "compact_count", "none"] : ["none"];
 
   for (let i = 0; i < (selected.length === selectionOrder.length ? 0 : selectionOrder.length); i += 1) {
     const candidate = selectionOrder[i]!;

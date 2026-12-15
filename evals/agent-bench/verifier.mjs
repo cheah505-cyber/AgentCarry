@@ -35,7 +35,7 @@ import {
   parseVisiblePrimeOutput,
 } from "./trace-utils.mjs";
 
-export const VERIFIER_VERSION = "1.5.0-audit3";
+export const VERIFIER_VERSION = "1.5.0-audit4";
 const ORACLE_TIMEOUT_MS = 20_000;
 
 export function hashFileSha256(filePath) {
@@ -817,6 +817,7 @@ export function scorePreparedRun(runDir) {
     acVersion: traceData?.acVersion ?? null,
     acBinPath: traceData?.acBinPath ?? null,
     acBinSha256: traceData?.acBinSha256 ?? null,
+    acBuildDigestScheme: traceData?.acBuildDigestScheme ?? null,
     acStaticPrefixSha256: traceData?.acStaticPrefixSha256 ?? null,
     infraError: traceData?.infraError ?? null,
     l2DeliveredBeforeFirstEdit: traceInfo ? traceInfo.l2DeliveredBeforeFirstEdit : null,

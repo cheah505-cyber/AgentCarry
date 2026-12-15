@@ -46,9 +46,39 @@ export function isDirectStateDbReadCommand(command) {
   );
 }
 
-// Match title greedily up to the canonical `** (paths: ` delimiter so titles containing `*` still parse.
+// Non-greedy title capture up to the first `** (paths: ` delimiter so body examples
+// containing `**Example** (paths: ...)` never hijack the title.
 const SCOPED_L2_RULE_LINE_RE =
-  /^- \[[^\]]+\] `([^`]+)` \*\*(.+)\*\* \(paths: `[^`]*`\): (.+) \(trigger: .* \| why: .*\)$/;
+  /^- \[[^\]]+\] `([^`]+)` \*\*(.+?)\*\* \(paths: `[^`]*`\): (.+) \(trigger: .* \| why: .*\)$/;
+const SCOPED_L2_LINE_PREFIX_RE = /^- \[[^\]]+\] `([^`]+)` \*\*/;
+
+function matchExpectedRuleLine(line, expectedId, expectedTitle, expectedBody) {
+  const prefixMatch = line.match(SCOPED_L2_LINE_PREFIX_RE);
+  if (!prefixMatch || prefixMatch[1] !== expectedId) {
+    return false;
+  }
+  const restAfterPrefix = line.slice(prefixMatch[0].length);
+  const titleAndPathsPrefix = `${expectedTitle}** (paths: \``;
+  if (!restAfterPrefix.startsWith(titleAndPathsPrefix)) {
+    return false;
+  }
+  const afterPathsOpen = restAfterPrefix.slice(titleAndPathsPrefix.length);
+  const pathsCloseIdx = afterPathsOpen.indexOf("`): ");
+  if (pathsCloseIdx === -1) {
+    return false;
+  }
+  const bodyAndTail = afterPathsOpen.slice(pathsCloseIdx + 4);
+  const triggerIdx = bodyAndTail.lastIndexOf(" (trigger: ");
+  if (triggerIdx === -1) {
+    return false;
+  }
+  const tail = bodyAndTail.slice(triggerIdx);
+  if (!tail.includes(" | why: ") || !tail.endsWith(")")) {
+    return false;
+  }
+  const actualBody = normalizeInlineRuleText(bodyAndTail.slice(0, triggerIdx));
+  return actualBody === expectedBody;
+}
 
 function extractCandidatePrimeText(visibleStdout) {
   const raw = String(visibleStdout ?? "").replace(/\r\n/g, "\n");
@@ -83,6 +113,7 @@ function extractCandidatePrimeText(visibleStdout) {
 export function parseVisiblePrimeOutput(visibleStdout, expectedL2Rules = []) {
   const text = extractCandidatePrimeText(visibleStdout);
   const deliveredL2SectionPresent = /(?:^|\n)### Verified Path-Scoped L2 Rules(?:\s*\n|$)/.test(text);
+  const sectionLines = [];
   const parsedRules = [];
 
   if (deliveredL2SectionPresent) {
@@ -98,6 +129,7 @@ export function parseVisiblePrimeOutput(visibleStdout, expectedL2Rules = []) {
         continue;
       }
       if (!inSection) continue;
+      sectionLines.push(line);
       const match = line.match(SCOPED_L2_RULE_LINE_RE);
       if (match && match[1] && match[2].trim() && match[3].trim()) {
         parsedRules.push({
@@ -117,9 +149,8 @@ export function parseVisiblePrimeOutput(visibleStdout, expectedL2Rules = []) {
       const title = normalizeInlineRuleText(rule?.title);
       const body = normalizeInlineRuleText(rule?.body);
       if (!title || !body) continue;
-      const matchedLine = parsedRules.some(
-        (candidate) =>
-          candidate.id === id && candidate.title === title && candidate.body === body,
+      const matchedLine = sectionLines.some((line) =>
+        matchExpectedRuleLine(line, id, title, body),
       );
       if (matchedLine) {
         delivered.add(id);

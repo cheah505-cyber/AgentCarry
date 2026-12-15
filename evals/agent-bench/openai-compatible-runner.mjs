@@ -412,9 +412,9 @@ function executeSandboxedTool(name, args, context) {
   return JSON.stringify({ error: `Unknown tool: ${name}` });
 }
 
-export function computeAcBuildDigest(acBinPath) {
+export function computeAcBuildDigestInfo(acBinPath) {
   if (!acBinPath || !existsSync(acBinPath)) {
-    return null;
+    return { sha256: null, scheme: null };
   }
   const canonicalBin = realpathSync(acBinPath);
   const normalizedPosix = canonicalBin.replaceAll("\\", "/");
@@ -434,9 +434,16 @@ export function computeAcBuildDigest(acBinPath) {
       hash.update(buf);
       hash.update("\0", "utf8");
     }
-    return hash.digest("hex");
+    return { sha256: hash.digest("hex"), scheme: "dist-tree-v1" };
   }
-  return createHash("sha256").update(readFileSync(canonicalBin)).digest("hex");
+  return {
+    sha256: createHash("sha256").update(readFileSync(canonicalBin)).digest("hex"),
+    scheme: "single-file-v1",
+  };
+}
+
+export function computeAcBuildDigest(acBinPath) {
+  return computeAcBuildDigestInfo(acBinPath).sha256;
 }
 
 function snapshotDirectoryToMemory(rootDir, baseDir = rootDir, entries = new Map()) {
@@ -563,7 +570,9 @@ export async function runOpenAiCompatibleAgent({
 
   const oracleDir = join(runDir, "oracle");
   const resolvedAcBinPath = resolve(acBinPath ?? resolveDefaultAcBinPath());
-  const acBinSha256 = computeAcBuildDigest(resolvedAcBinPath);
+  const acBuildDigestInfo = computeAcBuildDigestInfo(resolvedAcBinPath);
+  const acBinSha256 = acBuildDigestInfo.sha256;
+  const acBuildDigestScheme = acBuildDigestInfo.scheme;
 
   let tempHomeDir = null;
   let shimBinDir = null;
@@ -733,6 +742,7 @@ export async function runOpenAiCompatibleAgent({
         ...(seed !== undefined ? { seed } : {}),
         acBinPath: resolvedAcBinPath,
         acBinSha256,
+        acBuildDigestScheme,
         acVersion,
         acStaticPrefixSha256,
         ...(restoreError ? { restoreError } : {}),
@@ -839,12 +849,14 @@ export async function runOpenAiCompatibleAgent({
     }
 
     // Restore oracle before persisting final trace so any restoreError is recorded faithfully
-    // and surfaced as an explicit infrastructure failure to both trace.json and the caller.
+    // as the primary infrastructure failure (preserving any prior infraError) and thrown to caller.
     restoreAndCleanup();
     if (restoreError) {
-      infraError = infraError ?? {
+      const priorInfraError = infraError;
+      infraError = {
         code: "ORACLE_RESTORE_FAILED",
         message: `Failed to restore oracle directory from memory: ${restoreError}`,
+        ...(priorInfraError ? { priorInfraError } : {}),
       };
       stopReason = "infra_error";
     }

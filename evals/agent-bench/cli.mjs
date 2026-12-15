@@ -59,7 +59,7 @@ function parseArgs(argv) {
         if (next === "true" || next === "false") {
           flags[key] = next === "true";
           i += 1;
-        } else if (next && !next.startsWith("--")) {
+        } else if (next !== undefined && !next.startsWith("--")) {
           throw new Error(`Flag --${key} does not accept value '${next}' (use true, false, or omit value)`);
         } else {
           flags[key] = true;

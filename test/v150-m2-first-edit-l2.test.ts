@@ -1200,13 +1200,18 @@ describe("v1.5 M2 FIRST-EDIT-L2 delivery closure", () => {
       paths: ["src/app.ts"],
     });
     let chosenBudget = initial.compiled.tokenBudget;
-    for (let budget = 330; budget <= 2400; budget += 5) {
-      const probe = primeScope({
-        cwd: fixture.repoDir,
-        homeDir: fixture.homeDir,
-        paths: ["src/app.ts"],
-        tokenBudget: budget,
-      });
+    for (let budget = Math.max(330, initial.compiled.staticPrefixTokens + 120); budget <= 2400; budget += 5) {
+      let probe: PrimeCompileResult;
+      try {
+        probe = primeScope({
+          cwd: fixture.repoDir,
+          homeDir: fixture.homeDir,
+          paths: ["src/app.ts"],
+          tokenBudget: budget,
+        });
+      } catch {
+        continue;
+      }
       if (
         probe.deliveredScopedL2.length === 1 &&
         probe.prunedScopedL2Ids.length === 1
@@ -1861,6 +1866,39 @@ describe("v1.5 M2 FIRST-EDIT-L2 delivery closure", () => {
       suspFocusCompiled.focusTaskWarning ?? "",
       /Focus task "T_SUSP_FOCUS" was pruned for token budget/,
     );
+
+    // OpenAI R3-03: focus_pruned in compact notice must never evict scoped_l2_ids at tight budget.
+    const l2Compete = makeSyntheticL2(synthProject, "mem_focus_l2_a", {
+      title: "Check",
+      body: "Use stable inputs. ".repeat(60),
+      pathGlobs: ["src/**"],
+    });
+    let sawCompactL2Only = false;
+    let sawCompactWithBoth = false;
+    for (let b = baseEmpty.totalTokens; b <= baseEmpty.totalTokens + 80; b += 1) {
+      let res: PrimeCompileResult;
+      try {
+        res = compilePrimeContext({
+          project: synthProject,
+          scope: synthScope,
+          tasks: [bigSuspFocus],
+          scopedL2Memories: [l2Compete],
+          targetPaths: ["src/app.ts"],
+          staticRoutes: [],
+          tokenBudget: b,
+          focusTaskId: "T_SUSP_FOCUS",
+        });
+      } catch {
+        continue;
+      }
+      assert.ok(res.totalTokens <= b);
+      const hasL2 = res.dynamicSuffix.includes("scoped_l2_ids=mem_focus_l2_a");
+      const hasFocus = res.dynamicSuffix.includes("focus_pruned=T_SUSP_FOCUS");
+      if (hasL2 && !hasFocus) sawCompactL2Only = true;
+      if (hasL2 && hasFocus) sawCompactWithBoth = true;
+    }
+    assert.equal(sawCompactL2Only, true, "tight budget must keep scoped_l2_ids without losing it to focus_pruned");
+    assert.equal(sawCompactWithBoth, true, "wider budget must display both scoped_l2_ids and focus_pruned");
 
     // (g) GLM H-3 + L-7 on MCP: Bidi/ANSI path blocked & changed:false includes projectId
     const handle = createAgentCarryMcpServer({

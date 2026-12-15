@@ -1088,6 +1088,17 @@ async function runFalsePositiveSentinels(rootDir) {
     ]);
     assert.deepEqual(parsed.deliveredRuleIds, ["R_JSON"]);
     assert.equal(parsed.deliveredL2SectionPresent, true);
+
+    // OpenAI R3-02: body containing `**Example** (paths: ...):` must still parse cleanly.
+    const bodyWithExample = "Use **Example** (paths: `lib/**`): run tests.";
+    const lineWithBodyExample = [
+      "### Verified Path-Scoped L2 Rules",
+      `- [convention] \`mem_body_ex\` **Check** (paths: \`src/**\`): ${bodyWithExample} (trigger: Edit | why: Spec)`,
+    ].join("\n");
+    const parsedBodyEx = parseVisiblePrimeOutput(lineWithBodyExample, [
+      { entryId: "mem_body_ex", title: "Check", body: bodyWithExample },
+    ]);
+    assert.deepEqual(parsedBodyEx.deliveredRuleIds, ["mem_body_ex"]);
   }
 }
 
@@ -1375,7 +1386,7 @@ function runFourCellGateSentinel(rootDir) {
   const sameBinBlocked = runCli(["four-cell", "--arm-a", dirSameBinA, "--arm-b", dirSameBinB, "--json"]);
   assert.equal(sameBinBlocked.status, 1);
   assert.match(sameBinBlocked.stderr, /SAME_BINARY_BOTH_ARMS/);
-  // OpenAI R2-04: explicit `false` on boolean flags must NOT enable the exemption.
+  // OpenAI R2-04: explicit `false` or empty string on boolean flags must NOT enable the exemption.
   const sameBinFalseFlag = runCli([
     "four-cell",
     "--arm-a",
@@ -1387,6 +1398,65 @@ function runFourCellGateSentinel(rootDir) {
     "--json",
   ]);
   assert.equal(sameBinFalseFlag.status, 1);
+  const sameBinEmptyFlag = runCli([
+    "four-cell",
+    "--arm-a",
+    dirSameBinA,
+    "--arm-b",
+    dirSameBinB,
+    "--allow-same-binary",
+    "",
+    "--json",
+  ]);
+  assert.equal(sameBinEmptyFlag.status, 1);
+
+  // OpenAI R3-01: mixing legacy entry-only trace (no acBuildDigestScheme) with dist-tree-v1 fails closed.
+  const dirSchemeA = join(rootDir, "four-cell-scheme-legacy");
+  const dirSchemeB = join(rootDir, "four-cell-scheme-v1");
+  const schA = prepareBenchmarkRun({
+    scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+    arm: "ac-cli",
+    outDir: dirSchemeA,
+    runId: "fc-sch-a",
+    modelTag: "mock-v0",
+  });
+  const schB = prepareBenchmarkRun({
+    scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+    arm: "ac-cli",
+    outDir: dirSchemeB,
+    runId: "fc-sch-b",
+    modelTag: "mock-v0",
+  });
+  applyFiles(schA.targetRepoDir, GOOD_SOLUTIONS["S7-SENTINEL-SIMPLE-FIX"]);
+  applyFiles(schB.targetRepoDir, GOOD_SOLUTIONS["S7-SENTINEL-SIMPLE-FIX"]);
+  writeFileSync(
+    join(schA.runDir, "trace.json"),
+    JSON.stringify({
+      hostMode: "hook",
+      acVersion: "1.4.1",
+      acBinPath: "/virtual/same/dist/cli/index.js",
+      acBinSha256: "a".repeat(64),
+      events: [],
+    }),
+    "utf8",
+  );
+  writeFileSync(
+    join(schB.runDir, "trace.json"),
+    JSON.stringify({
+      hostMode: "hook",
+      acVersion: "1.4.1",
+      acBinPath: "/virtual/same/dist/cli/index.js",
+      acBinSha256: "b".repeat(64),
+      acBuildDigestScheme: "dist-tree-v1",
+      events: [],
+    }),
+    "utf8",
+  );
+  scorePreparedRun(schA.runDir);
+  scorePreparedRun(schB.runDir);
+  const schemeBlocked = runCli(["four-cell", "--arm-a", dirSchemeA, "--arm-b", dirSchemeB, "--json"]);
+  assert.equal(schemeBlocked.status, 1);
+  assert.match(schemeBlocked.stderr, /INCOMPATIBLE_BUILD_DIGEST_SCHEME/);
   const sameBinAllowed = runCli([
     "four-cell",
     "--arm-a",

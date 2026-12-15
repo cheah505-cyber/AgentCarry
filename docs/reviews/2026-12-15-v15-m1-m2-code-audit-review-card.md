@@ -150,3 +150,17 @@
 | **R2-N6** | GLM R2-N6 | **Low** | M2 | `normalizeTargetRelPath` 未拒绝 U+2028 / U+2029 行/段分隔符 | `src/core/memory/path-glob.ts` 拒绝正则补入 `\u2028\u2029`；`v150-m2-first-edit-l2.test.ts` #13(a) 新增 `src/a\u2028b.ts` 回归 |
 | **R2-N8** | GLM R2-N8 | **Low** | M2 | `core-commands.ts` 重复手写静态报错文案而非复用 `emitInvalidArgsError` | `src/cli/commands/core-commands.ts` 三处 `parseArgs` 统一复用 `src/cli/shared.ts` 的 `emitInvalidArgsError` |
 | **R2-04** | OpenAI R2-04 | **Low** | M1 | `cli.mjs` 通用 `parseArgs` 将 `--allow-same-binary false` 当字符串再 `Boolean("false") === true` 误开启豁免 | `evals/agent-bench/cli.mjs` 显式区分 `BOOLEAN_FLAGS`，严格解析 `true`/`false` 并拒绝非法值；`self-test.mjs` 实测 `--allow-same-binary false` 仍阻断（exit 1） |
+
+---
+
+## 八、第 3 轮定点终审收口记录（OpenAI R3 5 项微边界全清零）
+
+- **OpenAI 第 3 轮终审结果**：`B-01`、`R2-01`（同算法构建/副本）、`R2-02`（星号标题）**3 项 `CLOSED`**；检出 2 项小残余（`R2-03` 双故障主码、`R2-04` 分离式空串 `""`）与 3 项区间微回归（`R3-01` 跨摘要算法版本混比、`R3-02` 正文含 `**Example** (paths: ...)` 示例、`R3-03` 紧预算 `focus_pruned` 挤掉 `scoped_l2_ids`）。
+
+| 编号 | 严重度 | 归属 | 修复落实（仓库相对路径） | 回归验证 |
+| :--- | :--- | :--- | :--- | :--- |
+| **R3-01** | **High** | M1 | `openai-compatible-runner.mjs` 新增 `computeAcBuildDigestInfo` 显式落盘 `acBuildDigestScheme`（`dist-tree-v1` / `single-file-v1`）；`verifier.mjs`（升级 `VERIFIER_VERSION = "1.5.0-audit4"`）透传至 `score.json`；`four-cell.mjs` 仅比较同口径方案摘要，跨方案（如旧 `legacy-entry-v0` vs `dist-tree-v1`）报 `INCOMPATIBLE_BUILD_DIGEST_SCHEME` 并阻断（exit 1） | `self-test.mjs` 新增跨方案混比阻断哨兵全绿 |
+| **R2-03 残余** | **Partial** | M1 | `openai-compatible-runner.mjs` 恢复失败时始终以 `ORACLE_RESTORE_FAILED` 为主 `infraError.code`，原发错误保存在 `infraError.priorInfraError` 并抛出异常 | 代码路径与异常/落盘语义对齐 |
+| **R2-04 残余** | **Partial** | M1 | `evals/agent-bench/cli.mjs` 以 `next !== undefined` 区分缺参与空串，拒绝 `["--allow-same-binary", ""]` 与 `["--strict", ""]` | `self-test.mjs` 新增 `--allow-same-binary ""` 退出 1 断言 |
+| **R3-02** | **Medium** | M1 | `evals/agent-bench/trace-utils.mjs` 对期望规则采用按 ID + 已知完整标题字面定位 + 末尾 ` (trigger: ... \| why: ...)` 解析，非期望分支改非贪婪标题捕获 `(.+?)` | `self-test.mjs` 新增正文含 `**Example** (paths: \`lib/**\`):` 规则行解析回归全绿 |
+| **R3-03** | **Low** | M2 | `src/core/prime/compiler.ts` 在 `compact`（含 `focus_pruned`）与 `compact_count` 间新增 `compact_l2`（仅含 `scoped_l2_ids`），杜绝焦点提示挤掉被裁 L2 ID；同步加固 `test/v150-m2-first-edit-l2.test.ts` #8 对长 `TMPDIR` 的预算起点自适应 | `v150-m2-first-edit-l2.test.ts` #13(f) 实测 budget=324 保留 `scoped_l2_ids=mem_focus_l2_a` 且不超预算 |
