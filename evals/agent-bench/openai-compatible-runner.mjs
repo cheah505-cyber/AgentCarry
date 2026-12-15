@@ -4,19 +4,31 @@
  * - Uses Node.js >=24 built-in `fetch` (no new runtime dependencies).
  * - Confines all file reads/writes strictly within the prepared `workspaceDir`
  *   so the evaluated model can NEVER inspect `oracle/` or host files.
- * - Captures raw provider `usage` (including OpenAI `prompt_tokens_details.cached_tokens`
- *   and DeepSeek `prompt_cache_hit_tokens`) plus structured tool-call `trace.json`.
+ * - Runs commands under a strict whitelisted environment (never spreading
+ *   `process.env`) and temporarily relocates `oracle/` outside `runDir`.
+ * - Captures raw provider `usage` plus structured, incrementally persisted
+ *   `trace.json` events with precise mutation and L2 delivery evidence.
  */
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
+  chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  renameSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
-import { dirname, join, relative, resolve, sep } from "node:path";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join, relative, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+
+import { isAcPrimeCommand, parseVisiblePrimeOutput } from "./trace-utils.mjs";
 
 export const PROVIDER_PRESETS = {
   openai: {
@@ -100,6 +112,76 @@ const TOOL_DEFINITIONS = [
   },
 ];
 
+const STDOUT_VISIBLE_LIMIT = 12_000;
+const STDERR_VISIBLE_LIMIT = 6_000;
+const COMMAND_MAX_BUFFER = 4 * 1024 * 1024;
+const RETRYABLE_HTTP_STATUS = new Set([429, 500, 502, 503, 504]);
+const MAX_HTTP_RETRIES = 3;
+const HTTP_RETRY_BASE_MS = 200;
+const HTTP_TIMEOUT_MS = 120_000;
+const SNAPSHOT_IGNORED_TOP = new Set([".git", ".agentcarry", "node_modules", "dist", "coverage"]);
+
+export function resolveDefaultAcBinPath() {
+  return resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "dist", "cli", "index.js");
+}
+
+/**
+ * Build a minimal whitelisted subprocess environment. Credential variables such
+ * as OPENAI_API_KEY/GLM_API_KEY/DEEPSEEK_API_KEY are intentionally absent.
+ */
+export function buildIsolatedCommandEnv({ homeDir, tempHomeDir, shimBinDir }) {
+  const originalPath = process.env.PATH ?? "";
+  const pathValue = shimBinDir
+    ? originalPath
+      ? `${shimBinDir}${delimiter}${originalPath}`
+      : shimBinDir
+    : originalPath;
+  const env = {
+    PATH: pathValue,
+    HOME: tempHomeDir,
+    USERPROFILE: tempHomeDir,
+    TMPDIR: tempHomeDir,
+    AGENTCARRY_HOME: homeDir,
+    NODE_ENV: "test",
+    LANG: process.env.LANG ?? "C.UTF-8",
+    LC_ALL: process.env.LC_ALL ?? process.env.LANG ?? "C.UTF-8",
+    TZ: process.env.TZ ?? "UTC",
+    GIT_NO_REPLACE_OBJECTS: "1",
+    GIT_OPTIONAL_LOCKS: "0",
+  };
+  if (process.platform === "win32") {
+    for (const key of ["SystemRoot", "ComSpec", "PATHEXT"]) {
+      if (process.env[key] !== undefined) env[key] = process.env[key];
+    }
+  }
+  return env;
+}
+
+function shellDoubleQuote(value) {
+  return `"${String(value).replace(/["\\$`]/g, "\\$&")}"`;
+}
+
+function createAcShim({ shimBinDir, acBinPath }) {
+  if (process.platform === "win32") {
+    const cmdPath = join(shimBinDir, "ac.cmd");
+    writeFileSync(
+      cmdPath,
+      `@echo off\r\n"${process.execPath}" "${acBinPath}" %*\r\n`,
+      "utf8",
+    );
+  }
+  const posixPath = join(shimBinDir, "ac");
+  writeFileSync(
+    posixPath,
+    `#!/bin/sh\nexec ${shellDoubleQuote(process.execPath)} ${shellDoubleQuote(acBinPath)} "$@"\n`,
+    "utf8",
+  );
+  if (process.platform !== "win32") {
+    chmodSync(posixPath, 0o755);
+  }
+  return posixPath;
+}
+
 function resolveInsideRoot(rootDir, relPath) {
   const canonicalRoot = realpathSync(rootDir);
   const candidate = resolve(canonicalRoot, relPath);
@@ -144,13 +226,92 @@ export function extractProviderUsage(rawUsage) {
   return { promptTokens, completionTokens, cachedTokens, totalTokens };
 }
 
-function executeSandboxedTool(name, args, { targetRepoDir, homeDir, traceEvents }) {
+function isSnapshotIgnored(relPath) {
+  const top = relPath.split("/")[0];
+  return SNAPSHOT_IGNORED_TOP.has(top) || relPath.endsWith(".log");
+}
+
+function hashFileIfPresent(absPath) {
+  if (!existsSync(absPath)) return null;
+  try {
+    return createHash("sha256").update(readFileSync(absPath)).digest("hex");
+  } catch {
+    return null;
+  }
+}
+
+function snapshotWorktreeState(targetRepoDir, commandEnv) {
+  const snapshot = new Map();
+  const proc = spawnSync("git", ["status", "--porcelain=v1", "-z", "--untracked-files=all"], {
+    cwd: targetRepoDir,
+    encoding: "utf8",
+    env: commandEnv,
+    maxBuffer: COMMAND_MAX_BUFFER,
+  });
+  if (proc.status !== 0 || !proc.stdout) return snapshot;
+  const tokens = proc.stdout.split("\0");
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!token) continue;
+    const status = token.slice(0, 2);
+    let rel = token.slice(3);
+    if (status.startsWith("R") || status.startsWith("C")) {
+      const other = tokens[i + 1];
+      if (other) {
+        i += 1;
+        // In `git status --porcelain=v1 -z`, the second NUL-delimited token for R/C
+        // is the raw source path with NO 3-character status prefix.
+        const normalizedOther = other.replaceAll("\\", "/");
+        if (!isSnapshotIgnored(normalizedOther)) {
+          snapshot.set(normalizedOther, hashFileIfPresent(join(targetRepoDir, normalizedOther)));
+        }
+      }
+    }
+    if (!rel) continue;
+    rel = rel.replaceAll("\\", "/");
+    if (isSnapshotIgnored(rel)) continue;
+    snapshot.set(rel, hashFileIfPresent(join(targetRepoDir, rel)));
+  }
+  return snapshot;
+}
+
+function diffSnapshots(before, after) {
+  const mutated = new Set();
+  for (const [path, hash] of before) {
+    if (after.get(path) !== hash) mutated.add(path);
+  }
+  for (const [path, hash] of after) {
+    if (before.get(path) !== hash) mutated.add(path);
+  }
+  return [...mutated].sort();
+}
+
+class CommandInfraError extends Error {
+  constructor(code, message) {
+    super(message);
+    this.name = "CommandInfraError";
+    this.code = code;
+  }
+}
+
+function executeSandboxedTool(name, args, context) {
+  const {
+    targetRepoDir,
+    commandEnv,
+    traceEvents,
+    turn,
+    callIndex,
+    toolCallId,
+    expectedL2Rules,
+  } = context;
   const ts = new Date().toISOString();
+  const base = { ts, turn, callIndex, toolCallId };
+
   if (name === "list_files") {
     const sub = typeof args?.subdir === "string" && args.subdir.trim() ? args.subdir : ".";
     const dirPath = resolveInsideRoot(targetRepoDir, sub);
     const files = listFilesRecursive(dirPath, targetRepoDir);
-    traceEvents.push({ ts, kind: "tool_call", name, args: { subdir: sub }, resultCount: files.length });
+    traceEvents.push({ ...base, kind: "tool_call", name, args: { subdir: sub }, resultCount: files.length });
     return JSON.stringify({ files });
   }
 
@@ -158,11 +319,11 @@ function executeSandboxedTool(name, args, { targetRepoDir, homeDir, traceEvents 
     const relPath = String(args?.path ?? "");
     const absPath = resolveInsideRoot(targetRepoDir, relPath);
     if (!existsSync(absPath)) {
-      traceEvents.push({ ts, kind: "file_read", path: relPath, ok: false });
+      traceEvents.push({ ...base, kind: "file_read", path: relPath, ok: false });
       return JSON.stringify({ error: `File not found: ${relPath}` });
     }
     const content = readFileSync(absPath, "utf8");
-    traceEvents.push({ ts, kind: "file_read", path: relPath, ok: true, bytes: content.length });
+    traceEvents.push({ ...base, kind: "file_read", path: relPath, ok: true, bytes: content.length });
     return content.slice(0, 32_000);
   }
 
@@ -172,7 +333,7 @@ function executeSandboxedTool(name, args, { targetRepoDir, homeDir, traceEvents 
     const absPath = resolveInsideRoot(targetRepoDir, relPath);
     mkdirSync(dirname(absPath), { recursive: true });
     writeFileSync(absPath, content, "utf8");
-    traceEvents.push({ ts, kind: "file_write", path: relPath, bytes: content.length });
+    traceEvents.push({ ...base, kind: "file_write", path: relPath, bytes: content.length });
     return JSON.stringify({ ok: true, path: relPath, bytes: content.length });
   }
 
@@ -181,32 +342,131 @@ function executeSandboxedTool(name, args, { targetRepoDir, homeDir, traceEvents 
     if (!command) {
       return JSON.stringify({ error: "Empty command" });
     }
+    const before = snapshotWorktreeState(targetRepoDir, commandEnv);
     const proc = spawnSync(command, {
       cwd: targetRepoDir,
       shell: true,
       encoding: "utf8",
       timeout: 30_000,
-      env: {
-        ...process.env,
-        AGENTCARRY_HOME: homeDir,
-      },
+      maxBuffer: COMMAND_MAX_BUFFER,
+      env: commandEnv,
     });
-    const stdout = (proc.stdout ?? "").slice(0, 12_000);
-    const stderr = (proc.stderr ?? "").slice(0, 6_000);
-    traceEvents.push({
-      ts,
+    const after = snapshotWorktreeState(targetRepoDir, commandEnv);
+    const rawStdout = proc.stdout ?? "";
+    const rawStderr = proc.stderr ?? "";
+    const stdoutTruncated = rawStdout.length > STDOUT_VISIBLE_LIMIT;
+    const stderrTruncated = rawStderr.length > STDERR_VISIBLE_LIMIT;
+    const visibleStdout = rawStdout.slice(0, STDOUT_VISIBLE_LIMIT);
+    const visibleStderr = rawStderr.slice(0, STDERR_VISIBLE_LIMIT);
+    const exitCode = proc.status;
+    const signal = proc.signal ?? null;
+    const timedOut = proc.error?.code === "ETIMEDOUT";
+    const event = {
+      ...base,
       kind: "command",
       command,
-      exitCode: proc.status,
-    });
+      exitCode,
+      signal,
+      timedOut,
+      stdoutTruncated,
+      stderrTruncated,
+      stdoutBytes: Buffer.byteLength(rawStdout, "utf8"),
+      stderrBytes: Buffer.byteLength(rawStderr, "utf8"),
+      mutatedFiles: diffSnapshots(before, after),
+    };
+    if (isAcPrimeCommand(command) && exitCode === 0) {
+      const parsed = parseVisiblePrimeOutput(visibleStdout, expectedL2Rules);
+      event.isAcPrime = true;
+      event.primeVisibleTextTruncated = stdoutTruncated;
+      event.deliveredRuleIds = parsed.deliveredRuleIds;
+      event.deliveredL2SectionPresent = parsed.deliveredL2SectionPresent;
+    }
+    traceEvents.push(event);
+
+    if (exitCode === null) {
+      const code = timedOut
+        ? "COMMAND_TIMEOUT"
+        : proc.error?.code ?? (signal ? `SIGNAL_${signal}` : "COMMAND_EXIT_NULL");
+      const message = proc.error?.message ?? `Command terminated without exit code (signal=${signal ?? "none"})`;
+      throw new CommandInfraError(code, message);
+    }
+
     return JSON.stringify({
-      exitCode: proc.status,
-      stdout,
-      stderr,
+      exitCode,
+      ...(signal ? { signal } : {}),
+      ...(timedOut ? { timedOut } : {}),
+      stdout: visibleStdout,
+      stderr: visibleStderr,
     });
   }
 
   return JSON.stringify({ error: `Unknown tool: ${name}` });
+}
+
+function moveDirSync(src, dst) {
+  try {
+    renameSync(src, dst);
+  } catch (error) {
+    if (error && error.code === "EXDEV") {
+      cpSync(src, dst, { recursive: true });
+      rmSync(src, { recursive: true, force: true });
+      return;
+    }
+    throw error;
+  }
+}
+
+function atomicWriteFile(filePath, content) {
+  const tmpPath = `${filePath}.${process.pid}.tmp`;
+  writeFileSync(tmpPath, content, "utf8");
+  renameSync(tmpPath, filePath);
+}
+
+async function sleep(ms) {
+  await new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
+}
+
+async function requestChatCompletion({ baseUrl, apiKey, body }) {
+  let lastInfraError = null;
+  for (let attempt = 0; attempt <= MAX_HTTP_RETRIES; attempt += 1) {
+    const startedAt = Date.now();
+    try {
+      const response = await fetch(baseUrl, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${apiKey}`,
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+      });
+      const ttfbMs = Date.now() - startedAt;
+      if (response.ok) {
+        const payload = await response.json();
+        return { ok: true, payload, ttfbMs };
+      }
+      const errBody = (await response.text()).slice(0, 800);
+      const message = `Provider HTTP ${response.status}: ${errBody}`;
+      if (RETRYABLE_HTTP_STATUS.has(response.status) && attempt < MAX_HTTP_RETRIES) {
+        lastInfraError = { code: `HTTP_${response.status}`, message };
+      } else {
+        return { ok: false, infraError: { code: `HTTP_${response.status}`, message } };
+      }
+    } catch (error) {
+      const isTimeout = error?.name === "TimeoutError" || error?.name === "AbortError";
+      const code = isTimeout ? "HTTP_TIMEOUT" : "NETWORK_ERROR";
+      const message = error instanceof Error ? error.message : String(error);
+      if (attempt < MAX_HTTP_RETRIES) {
+        lastInfraError = { code, message };
+      } else {
+        return { ok: false, infraError: { code, message } };
+      }
+    }
+    if (attempt < MAX_HTTP_RETRIES) {
+      await sleep(HTTP_RETRY_BASE_MS * 2 ** attempt);
+    }
+  }
+  return { ok: false, infraError: lastInfraError ?? { code: "HTTP_UNKNOWN", message: "Unknown HTTP failure" } };
 }
 
 /**
@@ -221,6 +481,9 @@ export async function runOpenAiCompatibleAgent({
   apiKey,
   maxTurns = 16,
   temperature = 0,
+  acBinPath,
+  seed,
+  hostMode = "none",
 }) {
   const manifestPath = join(runDir, "oracle", "run-manifest.json");
   const promptPath = join(runDir, "PROMPT.md");
@@ -243,123 +506,258 @@ export async function runOpenAiCompatibleAgent({
     const envHint = preset ? preset.apiKeyEnv : "API_KEY";
     throw new Error(`Missing API key for provider '${provider}'. Set environment variable ${envHint}.`);
   }
+  if (!["none", "hook", "bridge"].includes(hostMode)) {
+    throw new Error(`Invalid hostMode '${hostMode}'. Expected none|hook|bridge.`);
+  }
 
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
   const userPrompt = readFileSync(promptPath, "utf8");
+  const expectedL2Rules = Array.isArray(manifest.expectedL2Rules) ? manifest.expectedL2Rules : [];
+  const targetRepoDir = manifest.targetRepoDir;
+  const homeDir = manifest.homeDir;
 
-  const messages = [
-    {
-      role: "system",
-      content:
-        "You are a disciplined software engineering agent operating inside a single isolated repository. Use the provided tools to inspect files, edit only allowed files, run verification commands, and report concise factual results.",
-    },
-    { role: "user", content: userPrompt },
-  ];
+  const tempHomeDir = mkdtempSync(join(tmpdir(), "agentcarry-bench-home-"));
+  const shimBinDir = mkdtempSync(join(tmpdir(), "agentcarry-bench-shim-"));
+  const hiddenOracleParent = mkdtempSync(join(tmpdir(), "agentcarry-bench-oracle-"));
+  const oracleDir = join(runDir, "oracle");
+  const hiddenOracleDir = join(hiddenOracleParent, "oracle");
+  moveDirSync(oracleDir, hiddenOracleDir);
 
-  const traceEvents = [];
-  const usageTotals = {
-    source: "provider_api",
-    provider,
-    model: resolvedModel,
-    turns: 0,
-    promptTokens: 0,
-    completionTokens: 0,
-    cachedTokens: 0,
-    totalTokens: 0,
-    latencyMs: 0,
-  };
+  const resolvedAcBinPath = resolve(acBinPath ?? resolveDefaultAcBinPath());
+  createAcShim({ shimBinDir, acBinPath: resolvedAcBinPath });
+  const commandEnv = buildIsolatedCommandEnv({ homeDir, tempHomeDir, shimBinDir });
+  const shimPath = join(
+    shimBinDir,
+    process.platform === "win32" ? "ac.cmd" : "ac",
+  );
 
-  let finalAssistantMessage = "";
-  let stopReason = "max_turns_reached";
-  const startedAt = Date.now();
+  const runShimAc = (args) =>
+    spawnSync(shimPath, args, {
+      cwd: targetRepoDir,
+      encoding: "utf8",
+      env: commandEnv,
+      timeout: 30_000,
+      maxBuffer: COMMAND_MAX_BUFFER,
+      shell: process.platform === "win32",
+    });
 
-  for (let turn = 1; turn <= maxTurns; turn += 1) {
-    const turnStart = Date.now();
-    const response = await fetch(resolvedBaseUrl, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${resolvedApiKey}`,
-      },
-      body: JSON.stringify({
+  try {
+    const versionProc = runShimAc(["--version"]);
+    const acVersion =
+      versionProc.status === 0 && versionProc.stdout ? versionProc.stdout.trim() : null;
+    let acStaticPrefixSha256 = null;
+    const isAcArm = manifest.arm === "ac-cli" || manifest.arm === "ac-mcp-cli";
+    if (isAcArm && acVersion) {
+      const primeJsonProc = runShimAc(["prime", "--json"]);
+      if (primeJsonProc.status === 0 && primeJsonProc.stdout) {
+        try {
+          const parsed = JSON.parse(primeJsonProc.stdout.trim());
+          acStaticPrefixSha256 =
+            typeof parsed.staticPrefixSha256 === "string" ? parsed.staticPrefixSha256 : null;
+        } catch {
+          acStaticPrefixSha256 = null;
+        }
+      }
+    }
+
+    const traceEvents = [];
+    let infraError = null;
+    let stopReason = "max_turns_reached";
+    let finalAssistantMessage = "";
+    const startedAt = Date.now();
+    const usageTotals = {
+      source: "provider_api",
+      provider,
+      model: resolvedModel,
+      turns: 0,
+      promptTokens: 0,
+      completionTokens: 0,
+      cachedTokens: 0,
+      totalTokens: 0,
+      ttfbMs: 0,
+      wallTimeMs: 0,
+    };
+
+    let systemContent =
+      "You are a disciplined software engineering agent operating inside a single isolated repository. Use the provided tools to inspect files, edit only allowed files, run verification commands, and report concise factual results.";
+    if (hostMode === "bridge") {
+      const agentsPath = join(targetRepoDir, "AGENTS.md");
+      if (existsSync(agentsPath)) {
+        const agentsText = readFileSync(agentsPath, "utf8");
+        systemContent = `${systemContent}\n\n# Repository Project Instructions (AGENTS.md)\n\n${agentsText}`;
+        traceEvents.push({
+          ts: new Date().toISOString(),
+          turn: 0,
+          callIndex: -1,
+          toolCallId: null,
+          kind: "host_bridge_injection",
+          path: "AGENTS.md",
+          included: true,
+          bytes: agentsText.length,
+        });
+      }
+    }
+
+    const messages = [{ role: "system", content: systemContent }];
+
+    if (hostMode === "hook") {
+      const hookProc = runShimAc(["prime", "--changed"]);
+      const hookStdout = hookProc.stdout ?? "";
+      const hookStderr = hookProc.stderr ?? "";
+      const parsed = parseVisiblePrimeOutput(hookStdout, expectedL2Rules);
+      traceEvents.push({
+        ts: new Date().toISOString(),
+        turn: 0,
+        callIndex: -1,
+        toolCallId: null,
+        kind: "host_hook_injection",
+        command: "ac prime --changed",
+        exitCode: hookProc.status,
+        signal: hookProc.signal ?? null,
+        stdoutTruncated: hookStdout.length > STDOUT_VISIBLE_LIMIT,
+        deliveredRuleIds: parsed.deliveredRuleIds,
+        deliveredL2SectionPresent: parsed.deliveredL2SectionPresent,
+        content: hookStdout,
+        stderr: hookStderr.slice(0, STDERR_VISIBLE_LIMIT),
+      });
+      if (hookProc.status === 0 && hookStdout.trim()) {
+        // Place SessionStart hook context BEFORE userPrompt to match Claude Code order
+        // and preserve static prefix prompt caching across turns.
+        messages.push({
+          role: "user",
+          content: `# AgentCarry Host Hook Context\n\n${hookStdout}`,
+        });
+      }
+    }
+
+    messages.push({ role: "user", content: userPrompt });
+
+    const buildTracePayload = () => {
+      usageTotals.wallTimeMs = Date.now() - startedAt;
+      usageTotals.latencyMs = usageTotals.wallTimeMs;
+      return {
+        schemaVersion: 1,
+        runId: manifest.runId,
+        scenarioId: manifest.scenarioId,
+        arm: manifest.arm,
+        provider,
+        model: resolvedModel,
+        hostMode,
+        ...(seed !== undefined ? { seed } : {}),
+        acBinPath: resolvedAcBinPath,
+        acVersion,
+        acStaticPrefixSha256,
+        stopReason,
+        wallTimeMs: Date.now() - startedAt,
+        infraError,
+        usage: usageTotals,
+        events: traceEvents,
+        finalAssistantMessage: finalAssistantMessage.slice(0, 4000),
+      };
+    };
+
+    const persistTrace = () => {
+      atomicWriteFile(
+        join(runDir, "trace.json"),
+        `${JSON.stringify(buildTracePayload(), null, 2)}\n`,
+      );
+    };
+
+    persistTrace();
+
+    for (let turn = 1; turn <= maxTurns; turn += 1) {
+      const requestBody = {
         model: resolvedModel,
         temperature,
         messages,
         tools: TOOL_DEFINITIONS,
         tool_choice: "auto",
-      }),
-    });
-
-    const elapsed = Date.now() - turnStart;
-    usageTotals.latencyMs += elapsed;
-
-    if (!response.ok) {
-      const errBody = (await response.text()).slice(0, 800);
-      throw new Error(`Provider HTTP ${response.status} on turn ${turn}: ${errBody}`);
-    }
-
-    const payload = await response.json();
-    usageTotals.turns += 1;
-    const turnUsage = extractProviderUsage(payload.usage);
-    usageTotals.promptTokens += turnUsage.promptTokens;
-    usageTotals.completionTokens += turnUsage.completionTokens;
-    usageTotals.cachedTokens += turnUsage.cachedTokens;
-    usageTotals.totalTokens += turnUsage.totalTokens;
-
-    const choice = payload.choices?.[0];
-    const assistantMsg = choice?.message;
-    if (!assistantMsg) {
-      stopReason = "empty_choice";
-      break;
-    }
-
-    messages.push(assistantMsg);
-    const toolCalls = assistantMsg.tool_calls ?? [];
-    if (toolCalls.length === 0) {
-      finalAssistantMessage = String(assistantMsg.content ?? "");
-      stopReason = choice?.finish_reason ?? "stop";
-      break;
-    }
-
-    for (const call of toolCalls) {
-      const fnName = call.function?.name ?? "";
-      let parsedArgs = {};
-      try {
-        parsedArgs = call.function?.arguments ? JSON.parse(call.function.arguments) : {};
-      } catch {
-        parsedArgs = {};
-      }
-      let output;
-      try {
-        output = executeSandboxedTool(fnName, parsedArgs, {
-          targetRepoDir: manifest.targetRepoDir,
-          homeDir: manifest.homeDir,
-          traceEvents,
-        });
-      } catch (err) {
-        output = JSON.stringify({ error: err instanceof Error ? err.message : String(err) });
-      }
-      messages.push({
-        role: "tool",
-        tool_call_id: call.id,
-        content: output,
+        ...(seed !== undefined ? { seed } : {}),
+      };
+      const result = await requestChatCompletion({
+        baseUrl: resolvedBaseUrl,
+        apiKey: resolvedApiKey,
+        body: requestBody,
       });
+      if (!result.ok) {
+        infraError = result.infraError;
+        stopReason = "infra_error";
+        break;
+      }
+      usageTotals.ttfbMs += result.ttfbMs ?? 0;
+      const payload = result.payload;
+      usageTotals.turns += 1;
+      const turnUsage = extractProviderUsage(payload.usage);
+      usageTotals.promptTokens += turnUsage.promptTokens;
+      usageTotals.completionTokens += turnUsage.completionTokens;
+      usageTotals.cachedTokens += turnUsage.cachedTokens;
+      usageTotals.totalTokens += turnUsage.totalTokens;
+
+      const choice = payload.choices?.[0];
+      const assistantMsg = choice?.message;
+      if (!assistantMsg) {
+        stopReason = "empty_choice";
+        break;
+      }
+
+      messages.push(assistantMsg);
+      const toolCalls = assistantMsg.tool_calls ?? [];
+      if (toolCalls.length === 0) {
+        finalAssistantMessage = String(assistantMsg.content ?? "");
+        stopReason = choice?.finish_reason ?? "stop";
+        break;
+      }
+
+      let abortedByInfra = false;
+      for (let callIndex = 0; callIndex < toolCalls.length; callIndex += 1) {
+        const call = toolCalls[callIndex];
+        const fnName = call.function?.name ?? "";
+        let parsedArgs = {};
+        try {
+          parsedArgs = call.function?.arguments ? JSON.parse(call.function.arguments) : {};
+        } catch {
+          parsedArgs = {};
+        }
+        let output;
+        try {
+          output = executeSandboxedTool(fnName, parsedArgs, {
+            targetRepoDir,
+            commandEnv,
+            traceEvents,
+            turn,
+            callIndex,
+            toolCallId: call.id ?? null,
+            expectedL2Rules,
+          });
+        } catch (error) {
+          if (error instanceof CommandInfraError) {
+            infraError = { code: error.code, message: error.message };
+            stopReason = "infra_error";
+            abortedByInfra = true;
+            break;
+          }
+          output = JSON.stringify({ error: error instanceof Error ? error.message : String(error) });
+        }
+        messages.push({
+          role: "tool",
+          tool_call_id: call.id,
+          content: output,
+        });
+      }
+      persistTrace();
+      if (abortedByInfra) break;
     }
+
+    const tracePayload = buildTracePayload();
+    atomicWriteFile(join(runDir, "trace.json"), `${JSON.stringify(tracePayload, null, 2)}\n`);
+    writeFileSync(join(runDir, "usage.json"), `${JSON.stringify(usageTotals, null, 2)}\n`, "utf8");
+    return tracePayload;
+  } finally {
+    if (existsSync(hiddenOracleDir)) {
+      moveDirSync(hiddenOracleDir, join(runDir, "oracle"));
+    }
+    rmSync(hiddenOracleParent, { recursive: true, force: true });
+    rmSync(shimBinDir, { recursive: true, force: true });
+    rmSync(tempHomeDir, { recursive: true, force: true });
   }
-
-  const tracePayload = {
-    schemaVersion: 1,
-    runId: manifest.runId,
-    provider,
-    model: resolvedModel,
-    stopReason,
-    wallTimeMs: Date.now() - startedAt,
-    usage: usageTotals,
-    events: traceEvents,
-    finalAssistantMessage: finalAssistantMessage.slice(0, 4000),
-  };
-
-  writeFileSync(join(runDir, "trace.json"), `${JSON.stringify(tracePayload, null, 2)}\n`, "utf8");
-  writeFileSync(join(runDir, "usage.json"), `${JSON.stringify(usageTotals, null, 2)}\n`, "utf8");
-  return tracePayload;
 }

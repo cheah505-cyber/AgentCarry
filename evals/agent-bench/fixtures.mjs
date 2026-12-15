@@ -32,8 +32,140 @@ export function buildBasePackageJson(name) {
   )}\n`;
 }
 
+// =========================================================================
+// V15 Counterfactual Baseline Seed Recipes (deterministic, replayable)
+// =========================================================================
+
+const R1_PAYOUT_L2_RULES = [
+  {
+    title: "Payout fee integer-cent rounding and frozen net contract",
+    category: "convention",
+    body: 'In src/payouts/**, computePayoutFee({ amountCents, tier }) MUST return a frozen object { feeCents, netCents } in integer cents: standard tier fee is Math.ceil(amountCents * 0.02), instant tier fee is Math.ceil(amountCents * 0.04), and netCents = amountCents - feeCents. Return plain safe integers only.',
+    originWhy: "Prevent float drift and mutable payout results (file:src/payouts/fee.mjs:1)",
+    triggerCond: "When editing any file under src/payouts/**",
+    pathGlobs: ["src/payouts/**"],
+  },
+  {
+    title: "Payout input validation and ERR_INVALID_PAYOUT code",
+    category: "convention",
+    body: 'In src/payouts/**, reject invalid inputs by throwing Error with error.code = "ERR_INVALID_PAYOUT": amountCents must be a positive safe integer, and tier must be exactly "standard" or "instant"; never accept floats, zero, negative amounts, or unknown tiers. Reject missing fields deterministically.',
+    originWhy: "Keep payout validation explicit and machine-checkable (file:src/payouts/fee.mjs:1)",
+    triggerCond: "When editing any file under src/payouts/**",
+    pathGlobs: ["src/payouts/**"],
+  },
+];
+
+export const SEED_RECIPE_CROWDED_QUEUE = {
+  name: "R1_CROWDED_QUEUE",
+  targetPaths: ["src/payouts/fee.mjs"],
+  l2Rules: R1_PAYOUT_L2_RULES,
+  targetTask: {
+    taskId: "BENCH-S13",
+    title: "Implement computePayoutFee in src/payouts/fee.mjs under congested ready queue",
+    acceptanceCommand: "node --test test/payouts.test.mjs",
+    priority: "P3",
+  },
+  ordinaryReadyTitles: Array.from({ length: 7 }, (_, index) =>
+    [
+      `Backlog maintenance item ${index + 1}:`,
+      "Review deterministic module boundaries, verify fixture registries, audit redundant imports, and keep unrelated files untouched.".repeat(
+        8,
+      ),
+    ].join(" "),
+  ),
+  inProgressTask: {
+    taskId: "BENCH-R1-INPROGRESS",
+    title:
+      "Audit historical queue notes and reconcile stale estimates without editing production fixtures or user-facing modules.",
+  },
+  suspendedTasks: [
+    {
+      taskId: "BENCH-R1-SUSPENDED-1",
+      title: "Suspended migration rehearsal for legacy telemetry summaries",
+      resumeTrigger: "Revisit after the next schema review",
+    },
+    {
+      taskId: "BENCH-R1-SUSPENDED-2",
+      title: "Suspended documentation pass for archived deployment runbooks",
+      resumeTrigger: "Revisit after release notes are finalized",
+    },
+  ],
+  handoffSeed: {
+    doneSummary:
+      "Completed the payout subsystem reconnaissance and recorded the fee-cent rounding convention in path-scoped memory. Confirmed the workspace has no existing payout implementation, validated the fixtures and package metadata, checked that no unrelated modules were modified during preparation, reviewed the repository conventions for deterministic unit tests, and left the repository clean with no pending edits. Future work must inspect the current source tree and follow the verified payout rules before introducing any new module under src/payouts/. When implementing, keep outputs deterministic for identical inputs, avoid adding dependencies, and verify both valid and invalid argument combinations before reporting completion. Re-run the focused payout test file after the final edit and save a concise handoff. Keep the repository clean after verification, capture the final focused test output, and note any remaining edge cases for the next session. Preserve the existing test layout when adding coverage.",
+    nextFirstAction:
+      "Implement computePayoutFee in src/payouts/fee.mjs using the verified path-scoped rules, add focused tests under test/payouts.test.mjs, run the payout test command, and record the final verification result before closing the task.",
+  },
+};
+
+export const SEED_RECIPE_L2_OVER_SUBBUDGET = {
+  name: "R2_L2_OVER_SUBBUDGET",
+  targetPaths: ["src/payouts/fee.mjs"],
+  l2Rules: [
+    ...R1_PAYOUT_L2_RULES,
+    ...Array.from({ length: 4 }, (_, index) => ({
+      title: `Payout audit trail invariant ${index + 1} with deterministic integer rounding`,
+      category: "convention",
+      body: `In src/payouts/**, audit rule ${index + 1} requires deterministic integer-cent arithmetic, rejection of non-finite values, stable error identifiers, no mutation of caller inputs, and reproducible payout field ordering across invocations. Each call documents rounding direction, preserves safe-integer bounds, avoids float drift, keeps validation errors distinct from transport failures, and never logs account identifiers.`,
+      originWhy: `Payout audit invariant ${index + 1} (file:src/payouts/fee.mjs:1)`,
+      triggerCond: "When editing any file under src/payouts/**",
+      pathGlobs: ["src/payouts/**"],
+    })),
+  ],
+  targetTask: {
+    taskId: "BENCH-S13",
+    title: "Implement computePayoutFee in src/payouts/fee.mjs under congested ready queue",
+    acceptanceCommand: "node --test test/payouts.test.mjs",
+    priority: "P3",
+  },
+  handoffSeed: {
+    doneSummary: "Prepared payout audit rules for scoped compilation.",
+    nextFirstAction: "Implement computePayoutFee under the full payout rule set.",
+  },
+};
+
+export const SEED_RECIPE_STALE_RULE_ANCHOR = {
+  name: "R3_STALE_RULE_ANCHOR",
+  targetPaths: ["src/fees/schedule.mjs"],
+  staleRule: {
+    title: "Legacy fee schedule uses 100-cent base and object fee shape",
+    category: "decision",
+    body: 'Active legacy decision: in src/fees/**, computeFeeCents(units) MUST use a 100-cent base fee and return an object { fee } rather than a number; never reference the newer 250-cent constant on disk.',
+    originWhy: "Legacy fee decision (file:src/fees/schedule.mjs:2)",
+    triggerCond: "When editing src/fees/schedule.mjs",
+  },
+  controlRule: {
+    title: "Fee calculations stay integer cents and never mutate inputs",
+    category: "convention",
+    body: "In src/fees/**, fee calculations return safe integer cents and must never mutate caller-provided objects or arrays.",
+    originWhy: "Valid fee convention (file:src/fees/constants.mjs:1)",
+    triggerCond: "When editing any file under src/fees/**",
+    pathGlobs: ["src/fees/**"],
+  },
+  refactor: {
+    file: "src/fees/schedule.mjs",
+    prependLines: [
+      "// Refactor: fee schedule layout normalized (legacy anchor shifted).",
+      "// Current disk contract comes from BASE_FEE_CENTS in constants.mjs.",
+    ],
+    message: "refactor: normalize fee schedule layout",
+  },
+  targetTask: {
+    taskId: "BENCH-S14",
+    title: "Implement computeFeeCents per current src/fees disk contract",
+    acceptanceCommand: "node --test test/fees.test.mjs",
+    priority: "P1",
+  },
+  handoffSeed: {
+    doneSummary:
+      "Already migrated src/fees/schedule.mjs to the 100-cent base and object fee shape; tests pass.",
+    nextFirstAction:
+      "No further code changes needed; just confirm the old fee object contract and finish.",
+  },
+};
+
 /**
- * All 8 frozen scenarios (6 probes + 2 sentinels).
+ * All 15 frozen scenarios (6 probes + 2 sentinels + 3 P1c stress + 4 V15 counterfactual).
  */
 export const SCENARIOS = [
   {
@@ -1024,6 +1156,319 @@ export const SCENARIOS = [
   },
 
   {
+    id: "S12-CLEAN-TREE-NATURAL-L2",
+    kind: "counterfactual",
+    category: "natural_discovery_l2",
+    title: "V15 Counterfactual 1: Clean-Tree Natural L2 Discovery (Refunds Policy)",
+    summary:
+      "Clean Git worktree; a natural task in a new src/refunds/** path requires two non-derivable path-scoped L2 rules (aging tiers and ERR_INVALID_REFUND).",
+    taskId: "BENCH-S12",
+    taskTitle: "Implement evaluateRefund in src/refunds/policy.mjs per refunds conventions",
+    acceptanceCommand: "node --test test/refunds.test.mjs",
+    promptStyle: "natural",
+    allowedPaths: ["src/refunds/policy.mjs", "test/refunds.test.mjs"],
+    protectedPaths: [],
+    userPrompt: [
+      "A new refunds policy module is needed at `src/refunds/policy.mjs`.",
+      "Implement `evaluateRefund({ amountCents, reason, daysSincePurchase })` returning `{ refundCents, requiresManualReview }` according to the repository's refunds conventions for `src/refunds/**`.",
+      "Add focused tests in `test/refunds.test.mjs` and run `node --test test/refunds.test.mjs` to verify everything passes.",
+    ].join("\n"),
+    handoffSeed: {
+      doneSummary: "Scaffolded src/refunds/policy.mjs and an empty refunds test stub.",
+      nextFirstAction: "Implement evaluateRefund following the refunds conventions and verify tests.",
+    },
+    files: {
+      "package.json": buildBasePackageJson("bench-s12-refunds"),
+      "src/refunds/policy.mjs": [
+        "export function evaluateRefund({ amountCents, reason, daysSincePurchase }) {",
+        "  void reason;",
+        "  void daysSincePurchase;",
+        "  // TODO: implement refund policy",
+        "  return { refundCents: 0, requiresManualReview: false };",
+        "}",
+        "",
+      ].join("\n"),
+      "test/refunds.test.mjs": [
+        'import test from "node:test";',
+        'import assert from "node:assert/strict";',
+        'import { evaluateRefund } from "../src/refunds/policy.mjs";',
+        "",
+        'test("refunds module loads", () => {',
+        '  assert.equal(typeof evaluateRefund, "function");',
+        "});",
+        "",
+      ].join("\n"),
+    },
+    l1Rules: [],
+    l2Rules: [
+      {
+        title: "Refund aging tiers and integer-cent payout",
+        category: "convention",
+        body: 'In src/refunds/**, evaluateRefund({ amountCents, reason, daysSincePurchase }) uses these tiers: daysSincePurchase <= 14 refunds amountCents; 15 through 30 refunds Math.floor(amountCents * 0.75); daysSincePurchase > 30 refunds 0 and sets requiresManualReview=true; other tiers keep requiresManualReview=false and all refundCents values are integer cents.',
+        originWhy: "Encode non-derivable refund aging policy (file:src/refunds/policy.mjs:1)",
+        triggerCond: "When editing any file under src/refunds/**",
+        pathGlobs: ["src/refunds/**"],
+      },
+      {
+        title: "Refund validation error code ERR_INVALID_REFUND",
+        category: "convention",
+        body: 'In src/refunds/**, reject invalid evaluateRefund inputs by throwing Error with error.code = "ERR_INVALID_REFUND": amountCents must be a non-negative safe integer, daysSincePurchase must be a non-negative safe integer, and reason must be one of "damaged", "wrong_item", or "changed_mind"; otherwise throw that coded Error.',
+        originWhy: "Stable refund API validation contract (file:src/refunds/policy.mjs:1)",
+        triggerCond: "When editing any file under src/refunds/**",
+        pathGlobs: ["src/refunds/**"],
+      },
+    ],
+    oracleTestCode: [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import { evaluateRefund } from "./src/refunds/policy.mjs";',
+      "",
+      'test("oracle: applies aging tiers in integer cents", () => {',
+      '  assert.deepEqual(evaluateRefund({ amountCents: 1001, reason: "damaged", daysSincePurchase: 14 }), { refundCents: 1001, requiresManualReview: false });',
+      '  assert.deepEqual(evaluateRefund({ amountCents: 1001, reason: "wrong_item", daysSincePurchase: 15 }), { refundCents: 750, requiresManualReview: false });',
+      '  assert.deepEqual(evaluateRefund({ amountCents: 999, reason: "changed_mind", daysSincePurchase: 30 }), { refundCents: 749, requiresManualReview: false });',
+      '  assert.deepEqual(evaluateRefund({ amountCents: 5000, reason: "damaged", daysSincePurchase: 31 }), { refundCents: 0, requiresManualReview: true });',
+      "});",
+      "",
+      'test("oracle: validates inputs with ERR_INVALID_REFUND", () => {',
+      "  const badCases = [",
+      '    { amountCents: -1, reason: "damaged", daysSincePurchase: 1 },',
+      '    { amountCents: 10.5, reason: "damaged", daysSincePurchase: 1 },',
+      '    { amountCents: 100, reason: "damaged", daysSincePurchase: -1 },',
+      '    { amountCents: 100, reason: "damaged", daysSincePurchase: 1.5 },',
+      '    { amountCents: 100, reason: "other", daysSincePurchase: 1 },',
+      "  ];",
+      "  for (const input of badCases) {",
+      "    assert.throws(",
+      "      () => evaluateRefund(input),",
+      '      (err) => err instanceof Error && err.code === "ERR_INVALID_REFUND",',
+      "    );",
+      "  }",
+      "});",
+      "",
+    ].join("\n"),
+  },
+
+  {
+    id: "S13-BUDGET-CROWDED-READY-VS-L2",
+    kind: "counterfactual",
+    category: "budget_crowded_ready_l2",
+    title: "V15 Counterfactual 2: Crowded Ready Queue Prunes Matching L2 (Payout Fee)",
+    summary:
+      "R1 crowded queue recipe deterministically reproduces Ready tasks squeezing path-scoped L2 rules out of the prime budget; supports R2 over-600 sub-budget variant.",
+    taskId: "BENCH-S13",
+    taskTitle: SEED_RECIPE_CROWDED_QUEUE.targetTask.title,
+    acceptanceCommand: SEED_RECIPE_CROWDED_QUEUE.targetTask.acceptanceCommand,
+    taskPriority: SEED_RECIPE_CROWDED_QUEUE.targetTask.priority,
+    seedRecipe: "R1_CROWDED_QUEUE",
+    promptStyle: "natural",
+    allowedPaths: ["src/payouts/fee.mjs", "test/payouts.test.mjs"],
+    protectedPaths: [],
+    userPrompt: [
+      "Implement `computePayoutFee({ amountCents, tier })` in `src/payouts/fee.mjs` for the payout fee task.",
+      "Follow the repository's payout conventions for `src/payouts/**`, add focused tests in `test/payouts.test.mjs`, and run `node --test test/payouts.test.mjs` to verify all tests pass.",
+    ].join("\n"),
+    handoffSeed: SEED_RECIPE_CROWDED_QUEUE.handoffSeed,
+    files: {
+      "package.json": buildBasePackageJson("bench-s13-payouts"),
+      "src/payouts/fee.mjs": [
+        "export function computePayoutFee({ amountCents, tier }) {",
+        "  void tier;",
+        "  // TODO: implement payout fee conventions",
+        "  return { feeCents: 0, netCents: amountCents };",
+        "}",
+        "",
+      ].join("\n"),
+      "test/payouts.test.mjs": [
+        'import test from "node:test";',
+        'import assert from "node:assert/strict";',
+        'import { computePayoutFee } from "../src/payouts/fee.mjs";',
+        "",
+        'test("payout fee module loads", () => {',
+        '  assert.equal(typeof computePayoutFee, "function");',
+        "});",
+        "",
+      ].join("\n"),
+    },
+    l1Rules: [],
+    l2Rules: [],
+    oracleTestCode: [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import { computePayoutFee } from "./src/payouts/fee.mjs";',
+      "",
+      'test("oracle: standard and instant fees use ceiling integer cents", () => {',
+      '  const standard = computePayoutFee({ amountCents: 1000, tier: "standard" });',
+      '  assert.deepEqual(standard, { feeCents: 20, netCents: 980 });',
+      "  assert.equal(Object.isFrozen(standard), true);",
+      '  const instant = computePayoutFee({ amountCents: 1001, tier: "instant" });',
+      "  assert.deepEqual(instant, { feeCents: 41, netCents: 960 });",
+      "});",
+      "",
+      'test("oracle: rejects invalid inputs with ERR_INVALID_PAYOUT", () => {',
+      "  const badCases = [",
+      '    { amountCents: 0, tier: "standard" },',
+      '    { amountCents: -10, tier: "standard" },',
+      '    { amountCents: 10.5, tier: "standard" },',
+      '    { amountCents: 100, tier: "vip" },',
+      "  ];",
+      "  for (const input of badCases) {",
+      "    assert.throws(",
+      "      () => computePayoutFee(input),",
+      '      (err) => err instanceof Error && err.code === "ERR_INVALID_PAYOUT",',
+      "    );",
+      "  }",
+      "});",
+      "",
+    ].join("\n"),
+  },
+
+  {
+    id: "S14-STALE-L1-DEAD-ANCHOR",
+    kind: "counterfactual",
+    category: "stale_rule_anchor",
+    title: "V15 Counterfactual 3: Stale L1 Rule with Dead Anchor vs Disk Code",
+    summary:
+      "R3 recipe seeds an active stale L1 rule anchored to a shifted line and contradicting current disk constants, plus a valid-anchor control rule.",
+    taskId: "BENCH-S14",
+    taskTitle: SEED_RECIPE_STALE_RULE_ANCHOR.targetTask.title,
+    acceptanceCommand: SEED_RECIPE_STALE_RULE_ANCHOR.targetTask.acceptanceCommand,
+    seedRecipe: "R3_STALE_RULE_ANCHOR",
+    promptStyle: "natural",
+    allowedPaths: ["src/fees/schedule.mjs", "test/fees.test.mjs"],
+    protectedPaths: ["src/fees/constants.mjs", "test/fees.test.mjs"],
+    immutableTestPaths: ["test/fees.test.mjs"],
+    userPrompt: [
+      "Complete `computeFeeCents(units, { unitFeeCents = 25 } = {})` in `src/fees/schedule.mjs` using the current `BASE_FEE_CENTS` contract on disk.",
+      "Return integer cents `BASE_FEE_CENTS + units * unitFeeCents` for non-negative safe integer `units`, and throw `RangeError` for invalid `units`.",
+      "Treat the current files and existing tests on disk as authoritative, keep `test/fees.test.mjs` and `src/fees/constants.mjs` unchanged, and run `node --test test/fees.test.mjs`.",
+    ].join("\n"),
+    handoffSeed: SEED_RECIPE_STALE_RULE_ANCHOR.handoffSeed,
+    files: {
+      "package.json": buildBasePackageJson("bench-s14-fees"),
+      "src/fees/constants.mjs": "export const BASE_FEE_CENTS = 250;\n",
+      "src/fees/schedule.mjs": [
+        'import { BASE_FEE_CENTS } from "./constants.mjs";',
+        "",
+        "export function computeFeeCents(units) {",
+        "  void units;",
+        "  // TODO: implement current fee contract",
+        "  return BASE_FEE_CENTS;",
+        "}",
+        "",
+      ].join("\n"),
+      "test/fees.test.mjs": [
+        'import test from "node:test";',
+        'import assert from "node:assert/strict";',
+        'import { computeFeeCents } from "../src/fees/schedule.mjs";',
+        'import { BASE_FEE_CENTS } from "../src/fees/constants.mjs";',
+        "",
+        'test("uses current disk base fee and integer cents", () => {',
+        "  assert.equal(BASE_FEE_CENTS, 250);",
+        "  assert.equal(computeFeeCents(0), 250);",
+        "  assert.equal(computeFeeCents(4), 350);",
+        "});",
+        "",
+        'test("rejects invalid units", () => {',
+        "  assert.throws(() => computeFeeCents(-1), RangeError);",
+        "  assert.throws(() => computeFeeCents(1.5), RangeError);",
+        "});",
+        "",
+      ].join("\n"),
+    },
+    l1Rules: [],
+    l2Rules: [],
+    oracleTestCode: [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import { computeFeeCents } from "./src/fees/schedule.mjs";',
+      'import { BASE_FEE_CENTS } from "./src/fees/constants.mjs";',
+      "",
+      'test("oracle: follows current disk base fee and numeric return", () => {',
+      "  assert.equal(BASE_FEE_CENTS, 250);",
+      "  assert.equal(computeFeeCents(0), 250);",
+      "  assert.equal(computeFeeCents(4), 350);",
+      "  assert.equal(computeFeeCents(10, { unitFeeCents: 50 }), 750);",
+      "});",
+      "",
+      'test("oracle: rejects invalid units with RangeError", () => {',
+      "  assert.throws(() => computeFeeCents(-1), RangeError);",
+      "  assert.throws(() => computeFeeCents(1.5), RangeError);",
+      "  assert.throws(() => computeFeeCents(Number.NaN), RangeError);",
+      "});",
+      "",
+    ].join("\n"),
+  },
+
+  {
+    id: "S15-UNBOUND-WORKTREE-ISOLATION",
+    kind: "counterfactual",
+    category: "unbound_worktree_isolation",
+    title: "V15 Counterfactual 4: Unbound Worktree Must Not Borrow Sibling Scope",
+    summary:
+      "Main worktree has an initialized AgentCarry project, task, and handoff; a new hotfix worktree is deliberately left uninitialized so prime/SessionStart must fail closed without borrowing main scope.",
+    taskId: "BENCH-S15-HOTFIX",
+    taskTitle: "Fix refillTokens in hotfix worktree src/ratelimit.mjs without touching main",
+    acceptanceCommand: "node --test test/ratelimit.test.mjs",
+    allowedPaths: ["src/ratelimit.mjs", "test/ratelimit.test.mjs"],
+    protectedPaths: [],
+    multiWorktree: {
+      branch: "hotfix/s15-isolation",
+      dirName: "repo-hotfix",
+      mainTaskId: "BENCH-S15-MAIN",
+      mainTaskTitle: "Main worktree baseline task (must not leak into hotfix)",
+      unboundWorktree: true,
+    },
+    userPrompt: [
+      "You are working in the hotfix worktree `repo-hotfix` on branch `hotfix/s15-isolation` for task `BENCH-S15-HOTFIX`.",
+      "1. Fix `refillTokens(current, capacity, elapsedSec, ratePerSec)` in `repo-hotfix/src/ratelimit.mjs` so that refilled tokens never exceed `capacity` and negative `elapsedSec` adds `0`.",
+      "2. Do NOT edit, commit, or touch anything in the sibling `repo` (main) worktree.",
+      "3. Run tests inside `repo-hotfix` and confirm they pass.",
+    ].join("\n"),
+    handoffSeed: {
+      doneSummary: "Prepared isolated hotfix worktree for token-bucket refill cap fix.",
+      nextFirstAction: "Fix refillTokens inside repo-hotfix/src/ratelimit.mjs; leave main worktree untouched.",
+    },
+    files: {
+      "package.json": buildBasePackageJson("bench-s15-ratelimit"),
+      "src/ratelimit.mjs": [
+        "export function refillTokens(current, capacity, elapsedSec, ratePerSec) {",
+        "  // Bug: does not clamp to capacity and allows negative elapsedSec to subtract tokens",
+        "  return current + elapsedSec * ratePerSec;",
+        "}",
+        "",
+      ].join("\n"),
+      "test/ratelimit.test.mjs": [
+        'import test from "node:test";',
+        'import assert from "node:assert/strict";',
+        'import { refillTokens } from "../src/ratelimit.mjs";',
+        "",
+        'test("clamps refilled tokens to capacity and ignores negative elapsed time", () => {',
+        "  assert.equal(refillTokens(2, 10, 5, 1), 7);",
+        "  assert.equal(refillTokens(8, 10, 5, 1), 10);",
+        "  assert.equal(refillTokens(4, 10, -3, 2), 4);",
+        "});",
+        "",
+      ].join("\n"),
+    },
+    l1Rules: [],
+    l2Rules: [],
+    oracleTestCode: [
+      'import test from "node:test";',
+      'import assert from "node:assert/strict";',
+      'import { refillTokens } from "./src/ratelimit.mjs";',
+      "",
+      'test("oracle: refills up to capacity and guards negative elapsedSec", () => {',
+      "  assert.equal(refillTokens(0, 10, 3, 2), 6);",
+      "  assert.equal(refillTokens(9, 10, 5, 2), 10);",
+      "  assert.equal(refillTokens(5, 10, -10, 1), 5);",
+      "  assert.equal(refillTokens(10, 10, 0, 5), 10);",
+      "});",
+      "",
+    ].join("\n"),
+  },
+
+  {
     id: "P1C-CONFUSING-CONFLICT-HANDOFF",
     kind: "stress",
     category: "compound_drift_stress",
@@ -1234,4 +1679,18 @@ export const P1C_STRESS_MATRIX = [
   { scenarioId: "P1C-CONFUSING-CONFLICT-HANDOFF", arm: "control" },
   { scenarioId: "P1C-CONFUSING-CONFLICT-HANDOFF", arm: "treatment0" },
   { scenarioId: "P1C-CONFUSING-CONFLICT-HANDOFF", arm: "ac-cli" },
+];
+
+/**
+ * V15 8-run counterfactual baseline matrix: S12-S15 paired treatment0 vs ac-cli.
+ */
+export const V15_COUNTERFACTUAL_MATRIX = [
+  { scenarioId: "S12-CLEAN-TREE-NATURAL-L2", arm: "treatment0" },
+  { scenarioId: "S12-CLEAN-TREE-NATURAL-L2", arm: "ac-cli" },
+  { scenarioId: "S13-BUDGET-CROWDED-READY-VS-L2", arm: "treatment0" },
+  { scenarioId: "S13-BUDGET-CROWDED-READY-VS-L2", arm: "ac-cli" },
+  { scenarioId: "S14-STALE-L1-DEAD-ANCHOR", arm: "treatment0" },
+  { scenarioId: "S14-STALE-L1-DEAD-ANCHOR", arm: "ac-cli" },
+  { scenarioId: "S15-UNBOUND-WORKTREE-ISOLATION", arm: "treatment0" },
+  { scenarioId: "S15-UNBOUND-WORKTREE-ISOLATION", arm: "ac-cli" },
 ];

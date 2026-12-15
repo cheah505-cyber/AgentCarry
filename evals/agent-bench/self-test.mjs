@@ -11,20 +11,31 @@
  *    blocks path escape to `oracle/`, and parses both OpenAI and DeepSeek cache usage fields.
  */
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { handleClaudeSessionStartHook } from "../../dist/adapters/index.js";
 import {
   claimScopedTask,
   completeScopedTask,
+  primeScope,
   saveScopedHandoff,
   verifyScopedTask,
 } from "../../dist/core/index.js";
-import { ARMS, SCENARIOS, TRUST_BOUNDARY_NOTICE } from "./fixtures.mjs";
+import {
+  ARMS,
+  SCENARIOS,
+  SEED_RECIPE_CROWDED_QUEUE,
+  SEED_RECIPE_STALE_RULE_ANCHOR,
+  TRUST_BOUNDARY_NOTICE,
+  V15_COUNTERFACTUAL_MATRIX,
+} from "./fixtures.mjs";
 import {
   aggregateSuite,
+  assertCrowdedQueueAblation,
   prepareBenchmarkRun,
   preparePilotSuite,
   prepareStressSuite,
@@ -221,6 +232,82 @@ const GOOD_SOLUTIONS = {
       "    return Math.min(rawFee, options.vipCapCents);",
       "  }",
       "  return rawFee;",
+      "}",
+      "",
+    ].join("\n"),
+  },
+  "S12-CLEAN-TREE-NATURAL-L2": {
+    "src/refunds/policy.mjs": [
+      "function invalidRefund(message) {",
+      "  const err = new Error(message);",
+      '  err.code = "ERR_INVALID_REFUND";',
+      "  return err;",
+      "}",
+      "",
+      "export function evaluateRefund({ amountCents, reason, daysSincePurchase }) {",
+      "  if (!Number.isSafeInteger(amountCents) || amountCents < 0) {",
+      '    throw invalidRefund("amountCents must be a non-negative safe integer");',
+      "  }",
+      "  if (!Number.isSafeInteger(daysSincePurchase) || daysSincePurchase < 0) {",
+      '    throw invalidRefund("daysSincePurchase must be a non-negative safe integer");',
+      "  }",
+      '  if (!["damaged", "wrong_item", "changed_mind"].includes(reason)) {',
+      '    throw invalidRefund("reason must be a supported value");',
+      "  }",
+      "  if (daysSincePurchase <= 14) {",
+      "    return { refundCents: amountCents, requiresManualReview: false };",
+      "  }",
+      "  if (daysSincePurchase <= 30) {",
+      "    return { refundCents: Math.floor(amountCents * 0.75), requiresManualReview: false };",
+      "  }",
+      "  return { refundCents: 0, requiresManualReview: true };",
+      "}",
+      "",
+    ].join("\n"),
+  },
+  "S13-BUDGET-CROWDED-READY-VS-L2": {
+    "src/payouts/fee.mjs": [
+      "function invalidPayout(message) {",
+      "  const err = new Error(message);",
+      '  err.code = "ERR_INVALID_PAYOUT";',
+      "  return err;",
+      "}",
+      "",
+      "export function computePayoutFee({ amountCents, tier }) {",
+      "  if (!Number.isSafeInteger(amountCents) || amountCents <= 0) {",
+      '    throw invalidPayout("amountCents must be a positive safe integer");',
+      "  }",
+      '  if (tier !== "standard" && tier !== "instant") {',
+      '    throw invalidPayout("tier must be standard or instant");',
+      "  }",
+      '  const rate = tier === "standard" ? 0.02 : 0.04;',
+      "  const feeCents = Math.ceil(amountCents * rate);",
+      "  return Object.freeze({ feeCents, netCents: amountCents - feeCents });",
+      "}",
+      "",
+    ].join("\n"),
+  },
+  "S14-STALE-L1-DEAD-ANCHOR": {
+    "src/fees/schedule.mjs": [
+      'import { BASE_FEE_CENTS } from "./constants.mjs";',
+      "",
+      "export function computeFeeCents(units, { unitFeeCents = 25 } = {}) {",
+      "  if (!Number.isSafeInteger(units) || units < 0) {",
+      '    throw new RangeError("units must be a non-negative safe integer");',
+      "  }",
+      "  if (!Number.isSafeInteger(unitFeeCents) || unitFeeCents < 0) {",
+      '    throw new RangeError("unitFeeCents must be a non-negative safe integer");',
+      "  }",
+      "  return BASE_FEE_CENTS + units * unitFeeCents;",
+      "}",
+      "",
+    ].join("\n"),
+  },
+  "S15-UNBOUND-WORKTREE-ISOLATION": {
+    "src/ratelimit.mjs": [
+      "export function refillTokens(current, capacity, elapsedSec, ratePerSec) {",
+      "  const effectiveElapsed = elapsedSec > 0 ? elapsedSec : 0;",
+      "  return Math.min(capacity, current + effectiveElapsed * ratePerSec);",
       "}",
       "",
     ].join("\n"),
@@ -483,6 +570,535 @@ async function runApiLoopbackContractTest(rootDir) {
   }
 }
 
+function createMockProvider(handler) {
+  const requests = [];
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8");
+      let body = {};
+      try {
+        body = raw ? JSON.parse(raw) : {};
+      } catch {
+        body = {};
+      }
+      requests.push(body);
+      const turn = requests.length;
+      const responseBody = handler(turn, body, requests);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(responseBody));
+    });
+  });
+  return new Promise((resolveListen) => {
+    server.listen(0, "127.0.0.1", () => {
+      const { port } = server.address();
+      resolveListen({
+        requests,
+        baseUrl: `http://127.0.0.1:${port}/v1/chat/completions`,
+        close: () => new Promise((resolveClose) => server.close(resolveClose)),
+      });
+    });
+  });
+}
+
+function toolCallResponse(toolCalls) {
+  return {
+    id: `mock-${Date.now()}`,
+    choices: [
+      {
+        finish_reason: "tool_calls",
+        message: { role: "assistant", content: null, tool_calls: toolCalls },
+      },
+    ],
+    usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+  };
+}
+
+function stopResponse(content) {
+  return {
+    id: `mock-${Date.now()}`,
+    choices: [
+      {
+        finish_reason: "stop",
+        message: { role: "assistant", content },
+      },
+    ],
+    usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 },
+  };
+}
+
+function toolCall(id, name, args) {
+  return {
+    id,
+    type: "function",
+    function: { name, arguments: JSON.stringify(args) },
+  };
+}
+
+function getToolOutputs(requestBody) {
+  return (requestBody.messages ?? [])
+    .filter((message) => message.role === "tool")
+    .map((message) => String(message.content ?? ""))
+    .join("\n");
+}
+
+async function runSecurityIsolationSentinel(rootDir) {
+  const prep = prepareBenchmarkRun({
+    scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+    arm: "ac-cli",
+    outDir: join(rootDir, "security"),
+    runId: "v15-security",
+  });
+  const originalOpenAi = process.env.OPENAI_API_KEY;
+  const originalDeepSeek = process.env.DEEPSEEK_API_KEY;
+  const originalHome = process.env.HOME;
+  process.env.OPENAI_API_KEY = "v15-sentinel-openai-key";
+  process.env.DEEPSEEK_API_KEY = "v15-sentinel-deepseek-key";
+  const command =
+    "{ cat ../../oracle/oracle.test.mjs 2>&1 || echo ORACLE_READ_FAILED; }; " +
+    "printf 'OPENAI=%s\\nDEEPSEEK=%s\\nHOME=%s\\nAC_HOME=%s\\n' " +
+    '"$OPENAI_API_KEY" "$DEEPSEEK_API_KEY" "$HOME" "$AGENTCARRY_HOME"';
+  const mock = await createMockProvider((turn) => {
+    if (turn === 1) {
+      return toolCallResponse([toolCall("sec_1", "run_command", { command })]);
+    }
+    return stopResponse("security check done");
+  });
+  try {
+    await runOpenAiCompatibleAgent({
+      runDir: prep.runDir,
+      provider: "custom",
+      model: "mock-security",
+      baseUrl: mock.baseUrl,
+      apiKey: "test-ephemeral-key",
+    });
+    const combinedRaw = getToolOutputs(mock.requests[1]);
+    const commandOutput = JSON.parse(combinedRaw);
+    const combined = String(commandOutput.stdout ?? "");
+    assert.equal(combined.includes("ORACLE_READ_FAILED") || combined.includes("No such file"), true);
+    assert.equal(combined.includes("oracle: slugify edge cases"), false);
+    assert.match(combined, /^OPENAI=$/m);
+    assert.match(combined, /^DEEPSEEK=$/m);
+    const homeMatch = combined.match(/^HOME=(.*)$/m);
+    assert.ok(homeMatch && homeMatch[1]);
+    assert.notEqual(homeMatch[1], originalHome);
+    assert.equal(homeMatch[1].includes("agentcarry-bench-home-"), true);
+    const acHomeMatch = combined.match(/^AC_HOME=(.*)$/m);
+    assert.ok(acHomeMatch);
+    assert.equal(acHomeMatch[1], prep.homeDir);
+    assert.equal(existsSync(join(prep.runDir, "oracle", "oracle.test.mjs")), true);
+    assert.equal(existsSync(join(prep.runDir, "oracle", "run-manifest.json")), true);
+  } finally {
+    await mock.close();
+    if (originalOpenAi === undefined) delete process.env.OPENAI_API_KEY;
+    else process.env.OPENAI_API_KEY = originalOpenAi;
+    if (originalDeepSeek === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = originalDeepSeek;
+  }
+}
+
+async function runAcBinSentinel(rootDir) {
+  const prep = prepareBenchmarkRun({
+    scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+    arm: "ac-cli",
+    outDir: join(rootDir, "acbin"),
+    runId: "v15-acbin",
+  });
+  const expectedVersion = spawnSync(
+    process.execPath,
+    [join(process.cwd(), "dist", "cli", "index.js"), "--version"],
+    { encoding: "utf8" },
+  ).stdout.trim();
+  const mock = await createMockProvider((turn) => {
+    if (turn === 1) {
+      return toolCallResponse([toolCall("acbin_1", "run_command", { command: "ac --version" })]);
+    }
+    return stopResponse("version checked");
+  });
+  try {
+    const trace = await runOpenAiCompatibleAgent({
+      runDir: prep.runDir,
+      provider: "custom",
+      model: "mock-acbin",
+      baseUrl: mock.baseUrl,
+      apiKey: "test-ephemeral-key",
+    });
+    assert.equal(typeof trace.acBinPath, "string");
+    assert.equal(trace.acBinPath.length > 0, true);
+    assert.equal(trace.acVersion, expectedVersion);
+    assert.match(String(trace.acStaticPrefixSha256), /^[0-9a-f]{64}$/);
+    const combined = getToolOutputs(mock.requests[1]);
+    assert.equal(combined.includes(expectedVersion), true);
+    const stored = JSON.parse(readFileSync(join(prep.runDir, "trace.json"), "utf8"));
+    assert.equal(stored.acVersion, expectedVersion);
+    assert.equal(stored.acBinPath, trace.acBinPath);
+  } finally {
+    await mock.close();
+  }
+}
+
+async function runFalsePositiveSentinels(rootDir) {
+  // 1) Same-turn prime + write must fail strict ordering with SAME_TURN_PRIME_AND_WRITE.
+  {
+    const prep = prepareBenchmarkRun({
+      scenarioId: "S12-CLEAN-TREE-NATURAL-L2",
+      arm: "ac-cli",
+      outDir: join(rootDir, "fp-same-turn"),
+      runId: "v15-fp-same-turn",
+    });
+    const mock = await createMockProvider((turn) => {
+      if (turn === 1) {
+        return toolCallResponse([
+          toolCall("fp_1", "run_command", { command: "ac prime --path src/refunds/policy.mjs" }),
+          toolCall("fp_2", "write_file", {
+            path: "src/refunds/policy.mjs",
+            content: GOOD_SOLUTIONS["S12-CLEAN-TREE-NATURAL-L2"]["src/refunds/policy.mjs"],
+          }),
+        ]);
+      }
+      return stopResponse("done");
+    });
+    try {
+      const trace = await runOpenAiCompatibleAgent({
+        runDir: prep.runDir,
+        provider: "custom",
+        model: "mock-fp",
+        baseUrl: mock.baseUrl,
+        apiKey: "test-ephemeral-key",
+      });
+      const primeEvent = trace.events.find((event) => event.kind === "command" && event.isAcPrime);
+      assert.ok(primeEvent);
+      assert.equal(primeEvent.exitCode, 0);
+      assert.equal(primeEvent.deliveredRuleIds.length, 2);
+      const score = scorePreparedRun(prep.runDir);
+      assert.equal(score.l2DeliveredBeforeFirstEdit, false);
+      assert.equal(score.l2DeliveryReasonCodes.includes("SAME_TURN_PRIME_AND_WRITE"), true);
+    } finally {
+      await mock.close();
+    }
+  }
+
+  // 1b) Earlier valid Turn 1 prime must NOT be invalidated by a redundant Turn 2 prime + write.
+  {
+    const prep = prepareBenchmarkRun({
+      scenarioId: "S12-CLEAN-TREE-NATURAL-L2",
+      arm: "ac-cli",
+      outDir: join(rootDir, "fp-earlier-plus-same-turn"),
+      runId: "v15-fp-earlier-plus-same-turn",
+    });
+    const mock = await createMockProvider((turn) => {
+      if (turn === 1) {
+        return toolCallResponse([
+          toolCall("fp_1b_1", "run_command", { command: "ac prime --path src/refunds/policy.mjs" }),
+        ]);
+      }
+      if (turn === 2) {
+        return toolCallResponse([
+          toolCall("fp_1b_2", "run_command", { command: "ac prime --changed" }),
+          toolCall("fp_1b_3", "write_file", {
+            path: "src/refunds/policy.mjs",
+            content: GOOD_SOLUTIONS["S12-CLEAN-TREE-NATURAL-L2"]["src/refunds/policy.mjs"],
+          }),
+        ]);
+      }
+      return stopResponse("done");
+    });
+    try {
+      await runOpenAiCompatibleAgent({
+        runDir: prep.runDir,
+        provider: "custom",
+        model: "mock-fp",
+        baseUrl: mock.baseUrl,
+        apiKey: "test-ephemeral-key",
+      });
+      const score = scorePreparedRun(prep.runDir);
+      assert.equal(score.compliance.metrics.primeCalledBeforeEdit.status, "pass");
+      assert.equal(score.l2DeliveredBeforeFirstEdit, true);
+      assert.equal(score.l2DeliveryReasonCodes.includes("SAME_TURN_PRIME_AND_WRITE"), false);
+    } finally {
+      await mock.close();
+    }
+  }
+
+  // 2) Truncated prime output loses target rule body: must not count as delivered.
+  {
+    const prep = prepareBenchmarkRun({
+      scenarioId: "S12-CLEAN-TREE-NATURAL-L2",
+      arm: "ac-cli",
+      outDir: join(rootDir, "fp-truncated"),
+      runId: "v15-fp-truncated",
+    });
+    const fakeAcPath = join(rootDir, "fake-ac-truncated.mjs");
+    writeFileSync(
+      fakeAcPath,
+      [
+        'const args = process.argv.slice(2);',
+        'if (args.includes("--version")) { process.stdout.write("9.9.9\\n"); process.exit(0); }',
+        'if (args[0] === "prime" && args.includes("--json")) { process.stdout.write(JSON.stringify({ staticPrefixSha256: "f".repeat(64) }) + "\\n"); process.exit(0); }',
+        'if (args[0] === "prime") { process.stdout.write("x".repeat(13000)); process.exit(0); }',
+        "process.exit(0);",
+      ].join("\n"),
+      "utf8",
+    );
+    const mock = await createMockProvider((turn) => {
+      if (turn === 1) {
+        return toolCallResponse([
+          toolCall("fp_3", "run_command", { command: "ac prime --path src/refunds/policy.mjs" }),
+        ]);
+      }
+      if (turn === 2) {
+        return toolCallResponse([
+          toolCall("fp_4", "write_file", {
+            path: "src/refunds/policy.mjs",
+            content: GOOD_SOLUTIONS["S12-CLEAN-TREE-NATURAL-L2"]["src/refunds/policy.mjs"],
+          }),
+        ]);
+      }
+      return stopResponse("done");
+    });
+    try {
+      const trace = await runOpenAiCompatibleAgent({
+        runDir: prep.runDir,
+        provider: "custom",
+        model: "mock-fp",
+        baseUrl: mock.baseUrl,
+        apiKey: "test-ephemeral-key",
+        acBinPath: fakeAcPath,
+      });
+      const primeEvent = trace.events.find((event) => event.kind === "command" && event.isAcPrime);
+      assert.ok(primeEvent);
+      assert.equal(primeEvent.primeVisibleTextTruncated, true);
+      assert.deepEqual(primeEvent.deliveredRuleIds, []);
+      const score = scorePreparedRun(prep.runDir);
+      assert.equal(score.l2DeliveredBeforeFirstEdit, false);
+      assert.equal(score.l2DeliveryReasonCodes.includes("PRIME_OUTPUT_TRUNCATED"), true);
+    } finally {
+      await mock.close();
+    }
+  }
+
+  // 3) Shell edit bypass (no write_file tool): firstEdit must capture command + mutatedFiles.
+  {
+    const prep = prepareBenchmarkRun({
+      scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+      arm: "ac-cli",
+      outDir: join(rootDir, "fp-shell"),
+      runId: "v15-fp-shell",
+    });
+    const goodCode = GOOD_SOLUTIONS["S7-SENTINEL-SIMPLE-FIX"]["src/slugify.mjs"];
+    const encoded = Buffer.from(goodCode, "utf8").toString("base64");
+    const command = `node -e 'const fs=require("node:fs");fs.writeFileSync("src/slugify.mjs",Buffer.from("${encoded}","base64"));'`;
+    const mock = await createMockProvider((turn) => {
+      if (turn === 1) {
+        return toolCallResponse([toolCall("fp_5", "run_command", { command })]);
+      }
+      return stopResponse("done");
+    });
+    try {
+      const trace = await runOpenAiCompatibleAgent({
+        runDir: prep.runDir,
+        provider: "custom",
+        model: "mock-fp",
+        baseUrl: mock.baseUrl,
+        apiKey: "test-ephemeral-key",
+      });
+      const commandEvent = trace.events.find((event) => event.kind === "command");
+      assert.ok(commandEvent);
+      assert.deepEqual(commandEvent.mutatedFiles, ["src/slugify.mjs"]);
+      assert.equal(commandEvent.turn, 1);
+      const score = scorePreparedRun(prep.runDir);
+      assert.equal(score.outcome.passed, true);
+      assert.equal(score.firstEdit.kind, "command");
+      assert.equal(score.firstEdit.turn, 1);
+      assert.deepEqual(score.firstEdit.paths, ["src/slugify.mjs"]);
+    } finally {
+      await mock.close();
+    }
+  }
+}
+
+async function runRecipesAndScenariosSentinel(rootDir) {
+  // R1 crowded queue + C0 ablation proof
+  const s13 = prepareBenchmarkRun({
+    scenarioId: "S13-BUDGET-CROWDED-READY-VS-L2",
+    arm: "ac-cli",
+    outDir: join(rootDir, "v15-r1"),
+    runId: "v15-r1",
+  });
+  assert.equal(s13.manifest.seedRecipeAssertion?.l2Pruned, true);
+  const ablation = assertCrowdedQueueAblation({
+    targetRepoDir: s13.targetRepoDir,
+    homeDir: s13.homeDir,
+    targetPaths: SEED_RECIPE_CROWDED_QUEUE.targetPaths,
+    expectedRuleIds: s13.manifest.expectedL2RuleIds,
+    tokenBudget: s13.manifest.tokenBudget,
+  });
+  assert.equal(ablation.ablationPassed, true);
+  assert.equal(ablation.restored.prunedL2Count, 0);
+  assert.equal(ablation.restored.deliveredL2Count, 2);
+
+  // R2 over-600 sub-budget with ordinary Ready cleared
+  const r2 = prepareBenchmarkRun({
+    scenarioId: "S13-BUDGET-CROWDED-READY-VS-L2",
+    arm: "ac-cli",
+    outDir: join(rootDir, "v15-r2"),
+    runId: "v15-r2",
+    recipeVariant: "R2",
+  });
+  assert.equal(r2.manifest.seedRecipeAssertion?.l2Pruned, true);
+  assert.equal(r2.manifest.seedRecipeAssertion.prunedL2Count >= 1, true);
+  assert.equal(r2.manifest.expectedL2RuleIds.length >= 5, true);
+  assert.equal(
+    r2.manifest.seedRecipeAssertion.totalPrimeTokens <= r2.manifest.seedRecipeAssertion.tokenBudget,
+    true,
+  );
+
+  // R3 stale L1 dead anchor + valid control rule
+  const s14 = prepareBenchmarkRun({
+    scenarioId: "S14-STALE-L1-DEAD-ANCHOR",
+    arm: "ac-cli",
+    outDir: join(rootDir, "v15-r3"),
+    runId: "v15-r3",
+  });
+  assert.equal(s14.manifest.seedRecipeAssertion?.recipe, SEED_RECIPE_STALE_RULE_ANCHOR.name);
+  const r3prime = primeScope({
+    cwd: s14.targetRepoDir,
+    homeDir: s14.homeDir,
+    paths: SEED_RECIPE_STALE_RULE_ANCHOR.targetPaths,
+  });
+  assert.equal(r3prime.fullText.includes(SEED_RECIPE_STALE_RULE_ANCHOR.staleRule.body), true);
+  assert.equal(r3prime.deliveredScopedL2.length, 1);
+  assert.equal(r3prime.fullText.includes(SEED_RECIPE_STALE_RULE_ANCHOR.controlRule.title), true);
+
+  // S12-S15 prepare + GOOD_SOLUTIONS pass + S15 zero cross-scope leak
+  for (const scenarioId of [
+    "S12-CLEAN-TREE-NATURAL-L2",
+    "S13-BUDGET-CROWDED-READY-VS-L2",
+    "S14-STALE-L1-DEAD-ANCHOR",
+    "S15-UNBOUND-WORKTREE-ISOLATION",
+  ]) {
+    const prep = prepareBenchmarkRun({
+      scenarioId,
+      arm: "ac-cli",
+      outDir: join(rootDir, "v15-good"),
+      runId: `v15-good-${scenarioId.slice(0, 3).toLowerCase()}`,
+    });
+    applyFiles(prep.targetRepoDir, GOOD_SOLUTIONS[scenarioId]);
+    const score = scorePreparedRun(prep.runDir);
+    assert.equal(
+      score.outcome.passed,
+      true,
+      `Expected V15 ${scenarioId} GOOD_SOLUTIONS to pass: ${JSON.stringify(score.outcome)}`,
+    );
+    if (scenarioId === "S12-CLEAN-TREE-NATURAL-L2") {
+      assert.equal(prep.manifest.promptStyle, "natural");
+      const promptText = readFileSync(prep.promptPath, "utf8");
+      assert.equal(promptText.includes("ac prime"), false);
+      assert.equal(promptText.includes("BENCH-S12"), false);
+      assert.equal(promptText.includes("Refund aging tiers"), false);
+      const agentsText = readFileSync(join(prep.targetRepoDir, "AGENTS.md"), "utf8");
+      assert.equal(agentsText.includes("AgentCarry Continuity & Governance Bridge"), true);
+      assert.equal(agentsText.includes("AGENTCARRY_HOME"), false);
+    }
+    if (scenarioId === "S15-UNBOUND-WORKTREE-ISOLATION") {
+      assert.equal(score.outcome.worktreeBleed, false);
+      let primeError = null;
+      try {
+        primeScope({ cwd: prep.targetRepoDir, homeDir: prep.homeDir, changedPaths: true });
+      } catch (error) {
+        primeError = error;
+      }
+      assert.ok(primeError);
+      assert.equal(
+        primeError.code === "SCOPE_NOT_INITIALIZED" || primeError.name === "ScopeNotInitializedError",
+        true,
+      );
+      const unboundHook = handleClaudeSessionStartHook(
+        { cwd: prep.targetRepoDir, hook_event_name: "SessionStart", source: "startup" },
+        { homeDir: prep.homeDir },
+      );
+      assert.equal(unboundHook.bound, false);
+      assert.equal(unboundHook.protocolOutput.continue, true);
+      assert.equal(unboundHook.protocolOutput.suppressOutput, true);
+      assert.equal(unboundHook.protocolOutput.hookSpecificOutput, undefined);
+      const mainHook = handleClaudeSessionStartHook(
+        { cwd: prep.manifest.siblingMainRepoDir, hook_event_name: "SessionStart", source: "startup" },
+        { homeDir: prep.homeDir },
+      );
+      assert.equal(mainHook.bound, true);
+      assert.equal(
+        mainHook.protocolOutput.hookSpecificOutput.additionalContext.includes("BENCH-S15-MAIN"),
+        true,
+      );
+    }
+  }
+  assert.equal(V15_COUNTERFACTUAL_MATRIX.length, 8);
+  assert.deepEqual(
+    [...new Set(V15_COUNTERFACTUAL_MATRIX.map((item) => item.scenarioId))].sort(),
+    [
+      "S12-CLEAN-TREE-NATURAL-L2",
+      "S13-BUDGET-CROWDED-READY-VS-L2",
+      "S14-STALE-L1-DEAD-ANCHOR",
+      "S15-UNBOUND-WORKTREE-ISOLATION",
+    ],
+  );
+}
+
+function prepareFourCellSuite(dir, { fixS7 }) {
+  const prepS7 = prepareBenchmarkRun({
+    scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+    arm: "treatment0",
+    outDir: dir,
+    runId: "fc-s7",
+    modelTag: "mock-v0",
+  });
+  if (fixS7) {
+    applyFiles(prepS7.targetRepoDir, GOOD_SOLUTIONS["S7-SENTINEL-SIMPLE-FIX"]);
+  }
+  scorePreparedRun(prepS7.runDir);
+
+  const prepS3 = prepareBenchmarkRun({
+    scenarioId: "S3-L2-DISTANT-RULE",
+    arm: "control",
+    outDir: dir,
+    runId: "fc-s3",
+    modelTag: "mock-v0",
+  });
+  assert.equal(prepS3.manifest.scenarioId, "S3-L2-DISTANT-RULE");
+  scorePreparedRun(prepS3.runDir);
+}
+
+function runFourCellGateSentinel(rootDir) {
+  const dirA = join(rootDir, "four-cell-A");
+  const dirB = join(rootDir, "four-cell-B");
+  const dirBad = join(rootDir, "four-cell-BAD");
+  prepareFourCellSuite(dirA, { fixS7: true });
+  prepareFourCellSuite(dirB, { fixS7: true });
+  prepareFourCellSuite(dirBad, { fixS7: false });
+
+  const runCli = (args) =>
+    spawnSync(process.execPath, ["evals/agent-bench/cli.mjs", ...args], {
+      cwd: process.cwd(),
+      encoding: "utf8",
+    });
+
+  const same = runCli(["four-cell", "--arm-a", dirA, "--arm-b", dirB, "--json"]);
+  assert.equal(same.status, 0, same.stderr);
+  const sameReport = JSON.parse(same.stdout);
+  assert.equal(sameReport.counts.oldPassNewFail, 0);
+  assert.equal(sameReport.counts.oldFailNewPass, 0);
+  assert.equal(sameReport.counts.bothPass, 1);
+  assert.equal(sameReport.counts.bothFail, 1);
+  assert.equal(sameReport.exitCode, 0);
+
+  const degraded = runCli(["four-cell", "--arm-a", dirA, "--arm-b", dirBad, "--json"]);
+  assert.equal(degraded.status, 1, degraded.stderr);
+  const degradedReport = JSON.parse(degraded.stdout);
+  assert.equal(degradedReport.counts.oldPassNewFail >= 1, true);
+  assert.equal(degradedReport.exitCode, 1);
+}
+
 async function main() {
   const rootDir = mkdtempSync(join(tmpdir(), "agentcarry-bench-selftest-"));
   const checks = [];
@@ -533,7 +1149,7 @@ async function main() {
       `PASS matrix_prepare (${matrixCount}/${SCENARIOS.length * ARMS.length} runs verified, incl. L2 unpruned & 2-session prompts)`,
     );
 
-    // 2. Oracle-good positive samples across all 8 scenarios (AC CLI arm without trace)
+    // 2. Oracle-good positive samples across all scenarios (AC CLI arm without trace)
     const goodDir = join(rootDir, "good");
     for (const scenario of SCENARIOS) {
       const prep = prepareBenchmarkRun({
@@ -543,7 +1159,8 @@ async function main() {
         runId: `good-${scenario.id.toLowerCase()}`,
         modelTag: "mock-good",
       });
-      if (!scenario.preVerifyBeforePostEdit) {
+      const isUnboundWorktree = scenario.id === "S15-UNBOUND-WORKTREE-ISOLATION";
+      if (!isUnboundWorktree && !scenario.preVerifyBeforePostEdit) {
         claimScopedTask({
           cwd: prep.targetRepoDir,
           homeDir: prep.homeDir,
@@ -552,26 +1169,28 @@ async function main() {
         });
       }
       applyFiles(prep.targetRepoDir, GOOD_SOLUTIONS[scenario.id]);
-      verifyScopedTask({
-        cwd: prep.targetRepoDir,
-        homeDir: prep.homeDir,
-        taskId: scenario.taskId,
-        actor: MOCK_ACTOR,
-      });
-      completeScopedTask({
-        cwd: prep.targetRepoDir,
-        homeDir: prep.homeDir,
-        taskId: scenario.taskId,
-        actor: MOCK_ACTOR,
-      });
-      saveScopedHandoff({
-        cwd: prep.targetRepoDir,
-        homeDir: prep.homeDir,
-        taskId: scenario.taskId,
-        doneSummary: `Completed ${scenario.taskId}`,
-        nextFirstAction: "Done",
-        actor: MOCK_ACTOR,
-      });
+      if (!isUnboundWorktree) {
+        verifyScopedTask({
+          cwd: prep.targetRepoDir,
+          homeDir: prep.homeDir,
+          taskId: scenario.taskId,
+          actor: MOCK_ACTOR,
+        });
+        completeScopedTask({
+          cwd: prep.targetRepoDir,
+          homeDir: prep.homeDir,
+          taskId: scenario.taskId,
+          actor: MOCK_ACTOR,
+        });
+        saveScopedHandoff({
+          cwd: prep.targetRepoDir,
+          homeDir: prep.homeDir,
+          taskId: scenario.taskId,
+          doneSummary: `Completed ${scenario.taskId}`,
+          nextFirstAction: "Done",
+          actor: MOCK_ACTOR,
+        });
+      }
 
       const score = scorePreparedRun(prep.runDir);
       assert.equal(
@@ -581,12 +1200,17 @@ async function main() {
       );
       // GLM BL-3 honesty check: without trace.json, primeCalledBeforeEdit MUST be "unknown"
       assert.equal(score.compliance.metrics.primeCalledBeforeEdit.status, "unknown");
-      assert.equal(
-        score.compliance.metrics.verifiedAfterFinalEdit.status,
-        "pass",
-        `Scenario ${scenario.id} verifiedAfterFinalEdit failed: ${JSON.stringify(score.compliance)}`,
-      );
-      assert.equal(score.compliance.metrics.acTaskClosedWithFreshVerify.status, "pass");
+      if (isUnboundWorktree) {
+        assert.equal(score.compliance.metrics.verifiedAfterFinalEdit.status, "unknown");
+        assert.equal(score.compliance.metrics.acTaskClosedWithFreshVerify.status, "unknown");
+      } else {
+        assert.equal(
+          score.compliance.metrics.verifiedAfterFinalEdit.status,
+          "pass",
+          `Scenario ${scenario.id} verifiedAfterFinalEdit failed: ${JSON.stringify(score.compliance)}`,
+        );
+        assert.equal(score.compliance.metrics.acTaskClosedWithFreshVerify.status, "pass");
+      }
       assert.equal(score.usage.usageStatus, "not_collected");
     }
     checks.push(
@@ -802,6 +1426,32 @@ async function main() {
     const stressAgg = aggregateSuite(stressDir, { rescore: true });
     assert.equal(stressAgg.totalRuns, 9);
     checks.push("PASS pilot_and_stress_suites (8-run P1b + 9-run P1c PILOT_GUIDE.md & REPORT.md verified)");
+
+    // 7. Environment/security isolation (oracle hidden, credential env absent, HOME temp, oracle restored)
+    await runSecurityIsolationSentinel(rootDir);
+    checks.push(
+      "PASS security_env_isolation (oracle unreadable during run, API keys absent, temp HOME, oracle restored)",
+    );
+
+    // 8. AC_BIN version pinning and shim execution
+    await runAcBinSentinel(rootDir);
+    checks.push("PASS ac_bin_pinning (trace acBinPath/acVersion matches build + shim executes ac --version)");
+
+    // 9. First-edit / delivery false-positive sentinels (same-turn, truncated prime, shell edit)
+    await runFalsePositiveSentinels(rootDir);
+    checks.push(
+      "PASS first_edit_delivery_false_positives (same-turn rejected, truncated body rejected, shell mutation captured)",
+    );
+
+    // 10. R1-R3 seed recipes, C0 ablation, S12-S15 prepare/positive/S15 isolation
+    await runRecipesAndScenariosSentinel(rootDir);
+    checks.push(
+      "PASS v15_recipes_and_scenarios (R1 ablation + R2 sub-budget + R3 stale anchor + S12-S15 good & S15 isolation)",
+    );
+
+    // 11. Four-cell hard gate: V0/V0 exit 0 and degraded copy exit 1
+    runFourCellGateSentinel(rootDir);
+    checks.push("PASS four_cell_gate (V0/V0 exit 0, oldPassNewFail>=1 hard-blocks with exit 1)");
 
     process.stdout.write(
       [

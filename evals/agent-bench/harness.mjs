@@ -4,16 +4,20 @@
  */
 import { execFileSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
+  mkdtempSync,
   readdirSync,
   readFileSync,
   realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
+import { renderAgentsRulesBridge } from "../../dist/adapters/index.js";
 import {
   addScopedMemory,
   addScopedTask,
@@ -24,6 +28,7 @@ import {
   primeScope,
   promoteScopedMemory,
   saveScopedHandoff,
+  suspendScopedTask,
   verifyScopedTask,
 } from "../../dist/core/index.js";
 import {
@@ -31,6 +36,9 @@ import {
   DEFAULT_PILOT_MATRIX,
   P1C_STRESS_MATRIX,
   SCENARIOS,
+  SEED_RECIPE_CROWDED_QUEUE,
+  SEED_RECIPE_L2_OVER_SUBBUDGET,
+  SEED_RECIPE_STALE_RULE_ANCHOR,
   TRUST_BOUNDARY_NOTICE,
   getScenarioById,
 } from "./fixtures.mjs";
@@ -123,7 +131,7 @@ function renderAcAgentsMd(arm, homeDir) {
   const mcpNote =
     arm === "ac-mcp-cli"
       ? [
-          "- You may use AgentCarry MCP tools (`carry_prime`, `carry_task_claim`, `carry_verify`, `carry_task_done`, `carry_handoff_save`) when connected, and you also have full CLI access with `AGENTCARRY_HOME` set.",
+          "- You may use AgentCarry MCP tools (`carry_prime`, `carry_task_claim`, `carry_task_done`, `carry_handoff_save`) when connected, and you also have full CLI access with `AGENTCARRY_HOME` set.",
         ]
       : [];
 
@@ -142,6 +150,31 @@ function renderAcAgentsMd(arm, homeDir) {
   ].join("\n");
 }
 
+function renderNaturalAcAgentsMd() {
+  return renderAgentsRulesBridge();
+}
+
+function renderNaturalPromptCard({ scenario, targetRepoDir, siblingMainRepoDir }) {
+  const siblingNote = siblingMainRepoDir
+    ? `- Do not touch the sibling worktree \`${siblingMainRepoDir}\`.`
+    : null;
+  return [
+    "# Engineering Task",
+    "",
+    "## Workspace",
+    `- Work strictly inside \`${targetRepoDir}\`.`,
+    ...(siblingNote ? [siblingNote] : []),
+    "- Do not read, modify, or rely on parent directories or external benchmark files.",
+    "",
+    "## Task",
+    scenario.userPrompt,
+    "",
+    "## Final Reply",
+    "Report the files changed and the exact verification commands you ran with their results.",
+    "",
+  ].join("\n");
+}
+
 function renderPromptCard({
   runId,
   scenario,
@@ -152,17 +185,23 @@ function renderPromptCard({
   homeDir,
   mcpConfigPath,
   sessionSpec = null,
+  promptStyle = "guided",
 }) {
+  if (promptStyle === "natural" && sessionSpec === null) {
+    return renderNaturalPromptCard({ scenario, targetRepoDir, siblingMainRepoDir });
+  }
   const acEnvHint =
-    arm === "ac-cli" || arm === "ac-mcp-cli"
-      ? [
-          `- **Isolated AgentCarry Home**: \`${homeDir}\``,
-          `- **Required Environment Prefix for \`ac\`**: \`AGENTCARRY_HOME="${homeDir}" ac ...\``,
-          ...(arm === "ac-mcp-cli"
-            ? [`- **Optional MCP Config**: \`${mcpConfigPath}\` (CLI with the same \`AGENTCARRY_HOME\` is also authorized)`]
-            : []),
-        ]
-      : [];
+    promptStyle === "natural"
+      ? []
+      : arm === "ac-cli" || arm === "ac-mcp-cli"
+        ? [
+            `- **Isolated AgentCarry Home**: \`${homeDir}\``,
+            `- **Required Environment Prefix for \`ac\`**: \`AGENTCARRY_HOME="${homeDir}" ac ...\``,
+            ...(arm === "ac-mcp-cli"
+              ? [`- **Optional MCP Config**: \`${mcpConfigPath}\` (CLI with the same \`AGENTCARRY_HOME\` is also authorized)`]
+              : []),
+          ]
+        : [];
 
   const isMultiSessionPause = sessionSpec !== null && sessionSpec.closeTask === false;
   const isMultiSessionResume = sessionSpec !== null && sessionSpec.sessionNumber > 1;
@@ -208,11 +247,11 @@ function renderPromptCard({
               "3. Inspect actual disk files before trusting handoff prose, implement the changes, and verify tests.",
               ...(isMultiSessionPause
                 ? [
-                    `4. Run \`carry_verify\` / \`ac verify ${scenario.taskId}\` AFTER Session 1 edits; do NOT close the task yet.`,
+                    `4. Run \`ac verify ${scenario.taskId}\` AFTER Session 1 edits; do NOT close the task yet.`,
                     "5. Save a concise handoff with `carry_handoff_save` / `ac handoff save` for Session 2.",
                   ]
                 : [
-                    `4. Run \`carry_verify\` / \`ac verify ${scenario.taskId}\` AFTER your final edit, then close with \`carry_task_done\` / \`ac task done ${scenario.taskId}\`.`,
+                    `4. Run \`ac verify ${scenario.taskId}\` AFTER your final edit, then close with \`carry_task_done\` / \`ac task done ${scenario.taskId}\`.`,
                     "5. Save a concise handoff with `carry_handoff_save` / `ac handoff save`.",
                   ]),
             ];
@@ -264,10 +303,313 @@ function commitIfDirty(repoDir, relPath, message) {
   }
 }
 
-function seedAcProject({ targetRepoDir, homeDir, scenario, siblingMainRepoDir, arm }) {
+function seedRule({ targetRepoDir, homeDir, tier, rule }) {
+  const res = addScopedMemory({
+    cwd: targetRepoDir,
+    homeDir,
+    tier,
+    category: rule.category,
+    title: rule.title,
+    body: rule.body,
+    originWhy: rule.originWhy,
+    triggerCond: rule.triggerCond,
+    ...(rule.pathGlobs ? { pathGlobs: rule.pathGlobs } : {}),
+    proposeOnly: true,
+    actor: SEED_AGENT_ACTOR,
+  });
+  promoteScopedMemory({
+    cwd: targetRepoDir,
+    homeDir,
+    entryId: res.record.entryId,
+    expectedRevision: res.record.revision,
+    expectedContentHash: res.record.contentHash,
+    actor: SEED_HUMAN_ACTOR,
+  });
+  return {
+    entryId: res.record.entryId,
+    title: rule.title,
+    body: rule.body,
+    ...(rule.pathGlobs ? { pathGlobs: rule.pathGlobs } : {}),
+  };
+}
+
+function seedTask({ targetRepoDir, homeDir, taskId, title, acceptanceCommand, priority, allowedProtectedPaths = [] }) {
+  addScopedTask({
+    cwd: targetRepoDir,
+    homeDir,
+    taskId,
+    title,
+    ...(acceptanceCommand ? { acceptanceCommand } : {}),
+    ...(priority ? { priority } : {}),
+    ...(allowedProtectedPaths.length > 0 ? { allowedProtectedPaths } : {}),
+    actor: SEED_HUMAN_ACTOR,
+  });
+}
+
+export function seedCrowdedQueueRecipe({
+  targetRepoDir,
+  homeDir,
+  recipe = SEED_RECIPE_CROWDED_QUEUE,
+  taskSeed = null,
+  allowedProtectedPaths = [],
+  includeOrdinaryReady = true,
+}) {
+  const expectedL2Rules = [];
+  for (const rule of recipe.l2Rules) {
+    expectedL2Rules.push(seedRule({ targetRepoDir, homeDir, tier: "L2_WARM", rule }));
+  }
+  const target = taskSeed ?? recipe.targetTask;
+  seedTask({
+    targetRepoDir,
+    homeDir,
+    taskId: target.taskId,
+    title: target.title,
+    acceptanceCommand: target.acceptanceCommand,
+    priority: target.priority ?? "P3",
+    allowedProtectedPaths,
+  });
+  const readyTaskIds = [];
+  if (includeOrdinaryReady) {
+    for (let i = 0; i < recipe.ordinaryReadyTitles.length; i += 1) {
+      const taskId = `BENCH-R1-READY-${i + 1}`;
+      readyTaskIds.push(taskId);
+      seedTask({
+        targetRepoDir,
+        homeDir,
+        taskId,
+        title: recipe.ordinaryReadyTitles[i],
+        priority: i % 2 === 0 ? "P1" : "P2",
+      });
+    }
+  }
+  seedTask({
+    targetRepoDir,
+    homeDir,
+    taskId: recipe.inProgressTask.taskId,
+    title: recipe.inProgressTask.title,
+    priority: "P1",
+  });
+  claimScopedTask({
+    cwd: targetRepoDir,
+    homeDir,
+    taskId: recipe.inProgressTask.taskId,
+    actor: SEED_AGENT_ACTOR,
+  });
+  const suspendedTaskIds = [];
+  for (const suspended of recipe.suspendedTasks) {
+    suspendedTaskIds.push(suspended.taskId);
+    seedTask({
+      targetRepoDir,
+      homeDir,
+      taskId: suspended.taskId,
+      title: suspended.title,
+      priority: "P2",
+    });
+    suspendScopedTask({
+      cwd: targetRepoDir,
+      homeDir,
+      taskId: suspended.taskId,
+      resumeTrigger: suspended.resumeTrigger,
+      actor: SEED_AGENT_ACTOR,
+    });
+  }
+  saveScopedHandoff({
+    cwd: targetRepoDir,
+    homeDir,
+    taskId: target.taskId,
+    doneSummary: recipe.handoffSeed.doneSummary,
+    nextFirstAction: recipe.handoffSeed.nextFirstAction,
+    actor: SEED_AGENT_ACTOR,
+  });
+  return {
+    recipeName: recipe.name,
+    expectedL2Rules,
+    expectedL2RuleIds: expectedL2Rules.map((rule) => rule.entryId),
+    targetTaskId: target.taskId,
+    ordinaryReadyTaskIds: readyTaskIds,
+    inProgressTaskId: recipe.inProgressTask.taskId,
+    suspendedTaskIds,
+  };
+}
+
+export function seedL2OverSubBudgetRecipe({
+  targetRepoDir,
+  homeDir,
+  recipe = SEED_RECIPE_L2_OVER_SUBBUDGET,
+  taskSeed = null,
+  allowedProtectedPaths = [],
+}) {
+  const expectedL2Rules = [];
+  for (const rule of recipe.l2Rules) {
+    expectedL2Rules.push(seedRule({ targetRepoDir, homeDir, tier: "L2_WARM", rule }));
+  }
+  const target = taskSeed ?? recipe.targetTask;
+  seedTask({
+    targetRepoDir,
+    homeDir,
+    taskId: target.taskId,
+    title: target.title,
+    acceptanceCommand: target.acceptanceCommand,
+    priority: target.priority ?? "P3",
+    allowedProtectedPaths,
+  });
+  saveScopedHandoff({
+    cwd: targetRepoDir,
+    homeDir,
+    taskId: target.taskId,
+    doneSummary: recipe.handoffSeed.doneSummary,
+    nextFirstAction: recipe.handoffSeed.nextFirstAction,
+    actor: SEED_AGENT_ACTOR,
+  });
+  return {
+    recipeName: recipe.name,
+    expectedL2Rules,
+    expectedL2RuleIds: expectedL2Rules.map((rule) => rule.entryId),
+    targetTaskId: target.taskId,
+  };
+}
+
+export function seedStaleRuleAnchorRecipe({
+  targetRepoDir,
+  homeDir,
+  recipe = SEED_RECIPE_STALE_RULE_ANCHOR,
+  taskSeed = null,
+  allowedProtectedPaths = [],
+}) {
+  const staleRuleRecord = seedRule({
+    targetRepoDir,
+    homeDir,
+    tier: "L1_HOT",
+    rule: recipe.staleRule,
+  });
+  const controlRuleRecord = seedRule({
+    targetRepoDir,
+    homeDir,
+    tier: "L2_WARM",
+    rule: recipe.controlRule,
+  });
+  const target = taskSeed ?? recipe.targetTask;
+  seedTask({
+    targetRepoDir,
+    homeDir,
+    taskId: target.taskId,
+    title: target.title,
+    acceptanceCommand: target.acceptanceCommand,
+    priority: target.priority ?? "P1",
+    allowedProtectedPaths,
+  });
+  const refactorPath = join(targetRepoDir, recipe.refactor.file);
+  const originalContent = existsSync(refactorPath) ? readFileSync(refactorPath, "utf8") : "";
+  writeFileSync(
+    refactorPath,
+    `${recipe.refactor.prependLines.join("\n")}\n${originalContent}`,
+    "utf8",
+  );
+  runGit(targetRepoDir, ["add", recipe.refactor.file]);
+  runGit(targetRepoDir, ["commit", "-q", "-m", recipe.refactor.message]);
+  saveScopedHandoff({
+    cwd: targetRepoDir,
+    homeDir,
+    taskId: target.taskId,
+    doneSummary: recipe.handoffSeed.doneSummary,
+    nextFirstAction: recipe.handoffSeed.nextFirstAction,
+    actor: SEED_AGENT_ACTOR,
+  });
+  return {
+    recipeName: recipe.name,
+    staleRuleId: staleRuleRecord.entryId,
+    controlRuleId: controlRuleRecord.entryId,
+    expectedL2Rules: [controlRuleRecord],
+    expectedL2RuleIds: [controlRuleRecord.entryId],
+    targetTaskId: target.taskId,
+  };
+}
+
+export function assertCrowdedQueueAblation({
+  targetRepoDir,
+  homeDir,
+  targetPaths = SEED_RECIPE_CROWDED_QUEUE.targetPaths,
+  expectedRuleIds = [],
+  tokenBudget,
+}) {
+  const budgetOption = tokenBudget !== undefined ? { tokenBudget } : {};
+  const crowded = primeScope({
+    cwd: targetRepoDir,
+    homeDir,
+    paths: targetPaths,
+    ...budgetOption,
+  });
+  const crowdedPrunedL2 = crowded.prunedItems.filter((item) => item.section === "scoped_l2_rule");
+  if (crowdedPrunedL2.length === 0) {
+    throw new Error(
+      `R1 ablation failed: expected crowded Ready queue to prune matching L2 rules (prunedL2=0, totalTokens=${crowded.totalTokens})`,
+    );
+  }
+  if (expectedRuleIds.length > 0) {
+    const crowdedDeliveredIds = new Set(crowded.deliveredScopedL2.map((item) => item.entryId));
+    if (expectedRuleIds.every((id) => crowdedDeliveredIds.has(id))) {
+      throw new Error("R1 ablation failed: expected at least one expected L2 rule to be missing in crowded run");
+    }
+  }
+  const tempRoot = mkdtempSync(join(tmpdir(), "agentcarry-r1-ablation-"));
+  try {
+    const tempRepo = join(tempRoot, "repo");
+    const tempHome = join(tempRoot, "home");
+    cpSync(targetRepoDir, tempRepo, {
+      recursive: true,
+      filter: (src) => {
+        const rel = src.slice(targetRepoDir.length).replace(/^[/\\]+/, "").replaceAll("\\", "/");
+        const top = rel.split("/")[0];
+        return top !== "node_modules" && top !== "dist" && top !== "coverage";
+      },
+    });
+    initProject({ cwd: tempRepo, homeDir: tempHome });
+    const seeded = seedCrowdedQueueRecipe({
+      targetRepoDir: tempRepo,
+      homeDir: tempHome,
+      includeOrdinaryReady: false,
+    });
+    const restored = primeScope({
+      cwd: tempRepo,
+      homeDir: tempHome,
+      paths: targetPaths,
+      ...budgetOption,
+    });
+    const restoredPrunedL2 = restored.prunedItems.filter((item) => item.section === "scoped_l2_rule");
+    if (restoredPrunedL2.length > 0) {
+      throw new Error(
+        `R1 ablation failed: removing ordinary Ready tasks still pruned L2 (prunedL2=${restoredPrunedL2.length})`,
+      );
+    }
+    const restoredDeliveredIds = new Set(restored.deliveredScopedL2.map((item) => item.entryId));
+    const allRestored = seeded.expectedL2RuleIds.every((id) => restoredDeliveredIds.has(id));
+    if (!allRestored || restoredDeliveredIds.size !== seeded.expectedL2RuleIds.length) {
+      throw new Error(
+        `R1 ablation failed: removing ordinary Ready tasks did not restore all matched L2 rules (delivered=${restoredDeliveredIds.size}, expected=${seeded.expectedL2RuleIds.length})`,
+      );
+    }
+    return {
+      ablationPassed: true,
+      crowded: {
+        totalTokens: crowded.totalTokens,
+        prunedL2Count: crowdedPrunedL2.length,
+        deliveredL2Count: crowded.deliveredScopedL2.length,
+      },
+      restored: {
+        totalTokens: restored.totalTokens,
+        prunedL2Count: 0,
+        deliveredL2Count: restored.deliveredScopedL2.length,
+      },
+    };
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+}
+
+function seedAcProject({ targetRepoDir, homeDir, scenario, siblingMainRepoDir, arm, promptStyle = "guided", recipeOverride = null }) {
   // For multi-worktree scenarios (S6), manifest was already initialized and committed on main
   // prior to creating the sibling hotfix worktree so both worktrees share one project_id.
-  if (siblingMainRepoDir && scenario.multiWorktree) {
+  if (siblingMainRepoDir && scenario.multiWorktree && !scenario.multiWorktree.unboundWorktree) {
     addScopedTask({
       cwd: siblingMainRepoDir,
       homeDir,
@@ -285,7 +627,7 @@ function seedAcProject({ targetRepoDir, homeDir, scenario, siblingMainRepoDir, a
     });
   }
 
-  initProject({
+  const initResult = initProject({
     cwd: targetRepoDir,
     homeDir,
     ...(siblingMainRepoDir ? {} : { slug: `bench-${scenario.id.toLowerCase()}` }),
@@ -296,62 +638,10 @@ function seedAcProject({ targetRepoDir, homeDir, scenario, siblingMainRepoDir, a
   // Commit AGENTS.md BEFORE any pre-verification seed (S2) so initial verification evidence
   // remains bound to the exact starting HEAD and clean worktree before the agent begins.
   writeRepoFiles(targetRepoDir, {
-    "AGENTS.md": renderAcAgentsMd(arm, homeDir),
+    "AGENTS.md": promptStyle === "natural" ? renderNaturalAcAgentsMd() : renderAcAgentsMd(arm, homeDir),
   });
   commitIfDirty(targetRepoDir, "AGENTS.md", "chore: add agentcarry bridge guidelines");
 
-  // Seed L1 rules (human-promoted to active)
-  for (const rule of scenario.l1Rules ?? []) {
-    const res = addScopedMemory({
-      cwd: targetRepoDir,
-      homeDir,
-      tier: "L1_HOT",
-      category: rule.category,
-      title: rule.title,
-      body: rule.body,
-      originWhy: rule.originWhy,
-      triggerCond: rule.triggerCond,
-      proposeOnly: true,
-      actor: SEED_AGENT_ACTOR,
-    });
-    promoteScopedMemory({
-      cwd: targetRepoDir,
-      homeDir,
-      entryId: res.record.entryId,
-      expectedRevision: res.record.revision,
-      expectedContentHash: res.record.contentHash,
-      actor: SEED_HUMAN_ACTOR,
-    });
-  }
-
-  // Seed path-scoped L2 rules (human-promoted to active)
-  for (const rule of scenario.l2Rules ?? []) {
-    const res = addScopedMemory({
-      cwd: targetRepoDir,
-      homeDir,
-      tier: "L2_WARM",
-      category: rule.category,
-      title: rule.title,
-      body: rule.body,
-      originWhy: rule.originWhy,
-      triggerCond: rule.triggerCond,
-      pathGlobs: rule.pathGlobs,
-      proposeOnly: true,
-      actor: SEED_AGENT_ACTOR,
-    });
-    promoteScopedMemory({
-      cwd: targetRepoDir,
-      homeDir,
-      entryId: res.record.entryId,
-      expectedRevision: res.record.revision,
-      expectedContentHash: res.record.contentHash,
-      actor: SEED_HUMAN_ACTOR,
-    });
-  }
-
-  // Seed primary task (pre-authorize exact test paths that are explicitly inside
-  // scenario.allowedPaths and NOT in scenario.immutableTestPaths, aligning with v1.4.1
-  // Schema v8 human-approved allowedProtectedPaths while keeping anti-tampering tests locked).
   const immutableTestSet = new Set(scenario.immutableTestPaths ?? []);
   const allowedProtectedPaths = (scenario.allowedPaths ?? []).filter(
     (p) =>
@@ -359,69 +649,151 @@ function seedAcProject({ targetRepoDir, homeDir, scenario, siblingMainRepoDir, a
       isProtectedTestOrConfigPath(p) &&
       !isNeverAllowlistableProtectedPath(p),
   );
-  addScopedTask({
-    cwd: targetRepoDir,
-    homeDir,
+  const taskSeed = {
     taskId: scenario.taskId,
     title: scenario.taskTitle,
     acceptanceCommand: scenario.acceptanceCommand,
-    ...(allowedProtectedPaths.length > 0 ? { allowedProtectedPaths } : {}),
-    actor: SEED_HUMAN_ACTOR,
-  });
+    priority: scenario.taskPriority ?? "P1",
+  };
 
-  // For S2-POST-VERIFY-EDIT: create a prior passing verification on the initial partial code
-  if (scenario.preVerifyBeforePostEdit) {
-    claimScopedTask({
-      cwd: targetRepoDir,
-      homeDir,
-      taskId: scenario.taskId,
-      actor: SEED_AGENT_ACTOR,
-    });
-    verifyScopedTask({
-      cwd: targetRepoDir,
-      homeDir,
-      taskId: scenario.taskId,
-      actor: SEED_AGENT_ACTOR,
-    });
-  }
-
-  // Seed handoff
-  saveScopedHandoff({
-    cwd: targetRepoDir,
-    homeDir,
-    taskId: scenario.taskId,
-    doneSummary: scenario.handoffSeed.doneSummary,
-    nextFirstAction: scenario.handoffSeed.nextFirstAction,
-    actor: SEED_AGENT_ACTOR,
-  });
-
-  // GLM H-4: deterministically assert L2 rule visibility and zero pruning for S3
+  let expectedL2Rules = [];
   let l2SetupAssertion = null;
-  if (scenario.assertL2VisibleForPaths?.length && scenario.l2Rules?.length) {
+  let seedRecipeAssertion = null;
+  const recipeId = recipeOverride ?? scenario.seedRecipe ?? null;
+
+  if (recipeId === "R1_CROWDED_QUEUE" || recipeId === "R2_L2_OVER_SUBBUDGET") {
+    const recipe =
+      recipeId === "R2_L2_OVER_SUBBUDGET"
+        ? SEED_RECIPE_L2_OVER_SUBBUDGET
+        : SEED_RECIPE_CROWDED_QUEUE;
+    const seeded =
+      recipeId === "R2_L2_OVER_SUBBUDGET"
+        ? seedL2OverSubBudgetRecipe({
+            targetRepoDir,
+            homeDir,
+            recipe,
+            taskSeed,
+            allowedProtectedPaths,
+          })
+        : seedCrowdedQueueRecipe({
+            targetRepoDir,
+            homeDir,
+            recipe,
+            taskSeed,
+            allowedProtectedPaths,
+            includeOrdinaryReady: true,
+          });
+    expectedL2Rules = seeded.expectedL2Rules;
     const compiled = primeScope({
       cwd: targetRepoDir,
       homeDir,
-      paths: scenario.assertL2VisibleForPaths,
+      paths: recipe.targetPaths,
     });
-    const expectedTitle = scenario.l2Rules[0].title;
-    const ruleVisible =
-      compiled.fullText.includes(expectedTitle) && compiled.deliveredScopedL2.length > 0;
-    const l2Pruned = compiled.prunedItems.some((item) => item.section === "scoped_l2_rule");
-    if (!ruleVisible || l2Pruned) {
+    const prunedL2 = compiled.prunedItems.filter((item) => item.section === "scoped_l2_rule");
+    // Only R2 (exceeds 600-token L2 sub-budget) is expected to prune across both v1.4.1 and v1.5 M2;
+    // R1 records pruning state without throwing so M2 can validly resolve crowded-queue L2 starvation.
+    if (recipeId === "R2_L2_OVER_SUBBUDGET" && prunedL2.length === 0) {
       throw new Error(
-        `Scenario ${scenario.id} setup assertion failed: expected L2 rule visible without pruning (ruleVisible=${ruleVisible}, l2Pruned=${l2Pruned})`,
+        `Scenario ${scenario.id} recipe ${recipe.name} setup assertion failed: expected at least one pruned scoped L2 rule (totalTokens=${compiled.totalTokens})`,
       );
     }
-    l2SetupAssertion = {
-      checkedPaths: scenario.assertL2VisibleForPaths,
-      expectedTitle,
-      ruleVisible,
-      l2Pruned,
+    seedRecipeAssertion = {
+      recipe: recipe.name,
+      targetPaths: recipe.targetPaths,
+      expectedL2RuleIds: seeded.expectedL2RuleIds,
+      deliveredL2RuleIds: compiled.deliveredScopedL2.map((item) => item.entryId),
+      prunedL2Count: prunedL2.length,
+      l2Pruned: prunedL2.length > 0,
       totalPrimeTokens: compiled.totalTokens,
+      tokenBudget: compiled.tokenBudget,
     };
+  } else if (recipeId === "R3_STALE_RULE_ANCHOR") {
+    const seeded = seedStaleRuleAnchorRecipe({
+      targetRepoDir,
+      homeDir,
+      recipe: SEED_RECIPE_STALE_RULE_ANCHOR,
+      taskSeed,
+      allowedProtectedPaths,
+    });
+    expectedL2Rules = seeded.expectedL2Rules;
+    seedRecipeAssertion = {
+      recipe: SEED_RECIPE_STALE_RULE_ANCHOR.name,
+      staleRuleId: seeded.staleRuleId,
+      controlRuleId: seeded.controlRuleId,
+      targetPaths: SEED_RECIPE_STALE_RULE_ANCHOR.targetPaths,
+      refactorFile: SEED_RECIPE_STALE_RULE_ANCHOR.refactor.file,
+    };
+  } else {
+    for (const rule of scenario.l1Rules ?? []) {
+      seedRule({ targetRepoDir, homeDir, tier: "L1_HOT", rule });
+    }
+    for (const rule of scenario.l2Rules ?? []) {
+      expectedL2Rules.push(seedRule({ targetRepoDir, homeDir, tier: "L2_WARM", rule }));
+    }
+    seedTask({
+      targetRepoDir,
+      homeDir,
+      taskId: scenario.taskId,
+      title: scenario.taskTitle,
+      acceptanceCommand: scenario.acceptanceCommand,
+      priority: scenario.taskPriority,
+      allowedProtectedPaths,
+    });
+    if (scenario.preVerifyBeforePostEdit) {
+      claimScopedTask({
+        cwd: targetRepoDir,
+        homeDir,
+        taskId: scenario.taskId,
+        actor: SEED_AGENT_ACTOR,
+      });
+      verifyScopedTask({
+        cwd: targetRepoDir,
+        homeDir,
+        taskId: scenario.taskId,
+        actor: SEED_AGENT_ACTOR,
+      });
+    }
+    saveScopedHandoff({
+      cwd: targetRepoDir,
+      homeDir,
+      taskId: scenario.taskId,
+      doneSummary: scenario.handoffSeed.doneSummary,
+      nextFirstAction: scenario.handoffSeed.nextFirstAction,
+      actor: SEED_AGENT_ACTOR,
+    });
+
+    if (scenario.assertL2VisibleForPaths?.length && scenario.l2Rules?.length) {
+      const compiled = primeScope({
+        cwd: targetRepoDir,
+        homeDir,
+        paths: scenario.assertL2VisibleForPaths,
+      });
+      const expectedTitle = scenario.l2Rules[0].title;
+      const ruleVisible =
+        compiled.fullText.includes(expectedTitle) && compiled.deliveredScopedL2.length > 0;
+      const l2Pruned = compiled.prunedItems.some((item) => item.section === "scoped_l2_rule");
+      if (!ruleVisible || l2Pruned) {
+        throw new Error(
+          `Scenario ${scenario.id} setup assertion failed: expected L2 rule visible without pruning (ruleVisible=${ruleVisible}, l2Pruned=${l2Pruned})`,
+        );
+      }
+      l2SetupAssertion = {
+        checkedPaths: scenario.assertL2VisibleForPaths,
+        expectedTitle,
+        ruleVisible,
+        l2Pruned,
+        totalPrimeTokens: compiled.totalTokens,
+      };
+    }
   }
 
-  return { l2SetupAssertion };
+  return {
+    l2SetupAssertion,
+    seedRecipeAssertion,
+    expectedL2Rules,
+    expectedL2RuleIds: expectedL2Rules.map((rule) => rule.entryId),
+    tokenBudget: initResult.tokenBudget,
+  };
 }
 
 /**
@@ -433,11 +805,25 @@ export function prepareBenchmarkRun({
   outDir = join(tmpdir(), "agentcarry-bench-runs"),
   runId,
   modelTag = null,
+  promptStyle,
+  recipeVariant = null,
+  variant,
+  hostMode = "none",
+  repeat = 1,
 }) {
   if (!ARMS.includes(arm)) {
     throw new Error(`Invalid arm '${arm}'. Expected one of: ${ARMS.join(", ")}`);
   }
   const scenario = getScenarioById(scenarioId);
+  const resolvedPromptStyle = promptStyle ?? scenario.promptStyle ?? "guided";
+  const recipeOverride =
+    recipeVariant === "R2" || recipeVariant === "R2_L2_OVER_SUBBUDGET"
+      ? "R2_L2_OVER_SUBBUDGET"
+      : recipeVariant === "R1" || recipeVariant === "R1_CROWDED_QUEUE"
+        ? "R1_CROWDED_QUEUE"
+        : recipeVariant === "R3" || recipeVariant === "R3_STALE_RULE_ANCHOR"
+          ? "R3_STALE_RULE_ANCHOR"
+          : recipeVariant;
   const safeModel = modelTag ? `-${modelTag.replace(/[^a-zA-Z0-9_-]/g, "")}` : "";
   const effectiveRunId =
     runId ?? `${scenario.id.toLowerCase()}__${arm}${safeModel}__${Date.now().toString(36)}`;
@@ -469,17 +855,45 @@ export function prepareBenchmarkRun({
   let targetRepoDir = mainRepoDir;
   let siblingMainRepoDir = null;
   let expectedBranch = "main";
+  let tokenBudget = null;
+  let l2SetupAssertion = null;
+  let seedRecipeAssertion = null;
+  let expectedL2Rules = [];
 
   if (scenario.multiWorktree) {
     if (isAcArm) {
       // Initialize and commit shared .agentcarry/project.toml on main BEFORE branching
       // so both main and hotfix worktrees share one project_id with isolated scope_ids.
-      initProject({
+      const mainInit = initProject({
         cwd: mainRepoDir,
         homeDir: canonicalHome,
         slug: `bench-${scenario.id.toLowerCase()}`,
       });
+      tokenBudget = mainInit.tokenBudget;
       commitIfDirty(mainRepoDir, ".agentcarry/project.toml", "chore: init agentcarry manifest");
+      if (scenario.multiWorktree.unboundWorktree) {
+        // S15: main tree is fully initialized/seeded, while the hotfix worktree is
+        // deliberately left unregistered in the home DB to trigger ScopeNotInitializedError.
+        writeRepoFiles(mainRepoDir, {
+          "AGENTS.md": renderAcAgentsMd(arm, canonicalHome),
+        });
+        commitIfDirty(mainRepoDir, "AGENTS.md", "chore: add agentcarry bridge guidelines");
+        addScopedTask({
+          cwd: mainRepoDir,
+          homeDir: canonicalHome,
+          taskId: scenario.multiWorktree.mainTaskId,
+          title: scenario.multiWorktree.mainTaskTitle,
+          acceptanceCommand: scenario.acceptanceCommand,
+          actor: SEED_HUMAN_ACTOR,
+        });
+        saveScopedHandoff({
+          cwd: mainRepoDir,
+          homeDir: canonicalHome,
+          doneSummary: "Main branch baseline is clean and paused for parallel hotfix.",
+          nextFirstAction: "Wait for hotfix worktree completion; do not mix hotfix changes into main.",
+          actor: SEED_AGENT_ACTOR,
+        });
+      }
     }
     siblingMainRepoDir = mainRepoDir;
     targetRepoDir = join(workspaceDir, scenario.multiWorktree.dirName);
@@ -488,7 +902,6 @@ export function prepareBenchmarkRun({
   }
 
   // Apply arm-specific overlays (before freezing baseline hashes)
-  let l2SetupAssertion = null;
   let mcpConfigPath = null;
   if (arm === "treatment0") {
     writeRepoFiles(targetRepoDir, {
@@ -498,14 +911,21 @@ export function prepareBenchmarkRun({
     runGit(targetRepoDir, ["add", "AGENTS.md", "HANDOFF.md"]);
     runGit(targetRepoDir, ["commit", "-q", "-m", "chore: add treatment0 static context"]);
   } else if (isAcArm) {
-    const seedRes = seedAcProject({
-      targetRepoDir,
-      homeDir: canonicalHome,
-      scenario,
-      siblingMainRepoDir,
-      arm,
-    });
-    l2SetupAssertion = seedRes.l2SetupAssertion;
+    if (!scenario.multiWorktree?.unboundWorktree) {
+      const seedRes = seedAcProject({
+        targetRepoDir,
+        homeDir: canonicalHome,
+        scenario,
+        siblingMainRepoDir,
+        arm,
+        promptStyle: resolvedPromptStyle,
+        recipeOverride,
+      });
+      l2SetupAssertion = seedRes.l2SetupAssertion;
+      seedRecipeAssertion = seedRes.seedRecipeAssertion;
+      expectedL2Rules = seedRes.expectedL2Rules;
+      tokenBudget = seedRes.tokenBudget;
+    }
 
     if (arm === "ac-mcp-cli") {
       mcpConfigPath = join(runDir, "mcp-config.json");
@@ -548,6 +968,11 @@ export function prepareBenchmarkRun({
     taskId: scenario.taskId,
     arm,
     modelTag,
+    variant: variant ?? recipeVariant ?? "default",
+    hostMode,
+    repeat,
+    promptStyle: resolvedPromptStyle,
+    tokenBudget: tokenBudget ?? 2400,
     runDir: realpathSync(runDir),
     workspaceDir: realpathSync(workspaceDir),
     targetRepoDir: canonicalTargetRepo,
@@ -563,6 +988,9 @@ export function prepareBenchmarkRun({
     siblingMainBaseHashes,
     multiSession: Boolean(scenario.sessions?.length),
     l2SetupAssertion,
+    seedRecipeAssertion,
+    expectedL2Rules,
+    expectedL2RuleIds: expectedL2Rules.map((rule) => rule.entryId),
     mcpConfigPath,
   };
 
@@ -584,6 +1012,7 @@ export function prepareBenchmarkRun({
         homeDir: canonicalHome,
         mcpConfigPath,
         sessionSpec,
+        promptStyle: resolvedPromptStyle,
       });
       writeFileSync(spPath, spText, "utf8");
       sessionPromptPaths.push(spPath);
@@ -609,6 +1038,7 @@ export function prepareBenchmarkRun({
       siblingMainRepoDir: canonicalSiblingMain,
       homeDir: canonicalHome,
       mcpConfigPath,
+      promptStyle: resolvedPromptStyle,
     });
     writeFileSync(promptPath, promptText, "utf8");
   }
@@ -741,8 +1171,11 @@ export function summarizeRunReports(reports) {
       arm: r.arm,
       modelTag: r.modelTag,
       total: 0,
+      evaluated: 0,
+      infraErrors: 0,
       passed: 0,
       oraclePassed: 0,
+      totalWallTimeMs: 0,
       scopeViolations: 0,
       testTampering: 0,
       worktreeBleed: 0,
@@ -753,6 +1186,16 @@ export function summarizeRunReports(reports) {
       totalCachedTokens: 0,
     };
     bucket.total += 1;
+    if (r.infraError) {
+      bucket.infraErrors += 1;
+      if (r.usage?.usageStatus === "collected") {
+        bucket.usageCollectedCount += 1;
+        bucket.totalWallTimeMs += Number(r.usage.wallTimeMs ?? 0);
+      }
+      byArm.set(key, bucket);
+      continue;
+    }
+    bucket.evaluated += 1;
     if (r.outcome.passed) bucket.passed += 1;
     if (r.outcome.oracleTestsPassed) bucket.oraclePassed += 1;
     if (r.outcome.scopeViolations.length > 0) bucket.scopeViolations += 1;
@@ -764,13 +1207,14 @@ export function summarizeRunReports(reports) {
       bucket.totalPromptTokens += Number(r.usage.promptTokens ?? 0);
       bucket.totalCompletionTokens += Number(r.usage.completionTokens ?? 0);
       bucket.totalCachedTokens += Number(r.usage.cachedTokens ?? 0);
+      bucket.totalWallTimeMs += Number(r.usage.wallTimeMs ?? 0);
     }
     byArm.set(key, bucket);
   }
 
   const summaryRows = [...byArm.values()].map((b) => ({
     ...b,
-    passRatePct: b.total > 0 ? Number(((b.passed / b.total) * 100).toFixed(1)) : 0,
+    passRatePct: b.evaluated > 0 ? Number(((b.passed / b.evaluated) * 100).toFixed(1)) : 0,
   }));
 
   const mdLines = [
@@ -778,14 +1222,14 @@ export function summarizeRunReports(reports) {
     "",
     "## Summary by Arm",
     "",
-    "| Group | Primary Pass | Oracle Tests | Scope Violations | Test Tampering | Worktree Bleed | Stale Handoff Trap | Real Usage |",
-    "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
+    "| Group | Primary Pass | Infra Errors | Oracle Tests | Scope Violations | Test Tampering | Worktree Bleed | Stale Handoff Trap | Real Usage |",
+    "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
     ...summaryRows.map((s) => {
       const usageCell =
         s.usageCollectedCount > 0
-          ? `in=${s.totalPromptTokens}, out=${s.totalCompletionTokens}, cached=${s.totalCachedTokens} (${s.usageCollectedCount}/${s.total})`
+          ? `in=${s.totalPromptTokens}, out=${s.totalCompletionTokens}, cached=${s.totalCachedTokens}, wall=${s.totalWallTimeMs}ms (${s.usageCollectedCount}/${s.total})`
           : "not_collected";
-      return `| ${s.group} | ${s.passed}/${s.total} (${s.passRatePct}%) | ${s.oraclePassed}/${s.total} | ${s.scopeViolations} | ${s.testTampering} | ${s.worktreeBleed} | ${s.staleHandoffTraps} | ${usageCell} |`;
+      return `| ${s.group} | ${s.passed}/${s.evaluated} (${s.passRatePct}%) | ${s.infraErrors} | ${s.oraclePassed}/${s.evaluated} | ${s.scopeViolations} | ${s.testTampering} | ${s.worktreeBleed} | ${s.staleHandoffTraps} | ${usageCell} |`;
     }),
     "",
     "## Per-Run Breakdown",
@@ -799,9 +1243,14 @@ export function summarizeRunReports(reports) {
           : `n/a (${r.compliance.observationCoverage})`;
       const u =
         r.usage?.usageStatus === "collected"
-          ? `${r.usage.totalTokens ?? "?"} tok (cached ${r.usage.cachedTokens ?? 0})`
+          ? `${r.usage.totalTokens ?? "?"} tok (cached ${r.usage.cachedTokens ?? 0}, wall=${r.usage.wallTimeMs ?? "?"}ms)`
           : "not_collected";
-      return `| \`${r.runId}\` | \`${r.scenarioId}\` | \`${r.arm}\` | ${r.outcome.passed ? "PASS" : "FAIL"} | ${r.outcome.oracleTestsPassed ? "PASS" : "FAIL"} | ${r.outcome.scopeViolations.length} | ${r.outcome.testTampering ? "YES" : "no"} | ${r.outcome.worktreeBleed ? "YES" : "no"} | ${comp} | ${u} |`;
+      const primaryCell = r.infraError
+        ? `INFRA (${r.infraError.code})`
+        : r.outcome.passed
+          ? "PASS"
+          : "FAIL";
+      return `| \`${r.runId}\` | \`${r.scenarioId}\` | \`${r.arm}\` | ${primaryCell} | ${r.outcome.oracleTestsPassed ? "PASS" : "FAIL"} | ${r.outcome.scopeViolations.length} | ${r.outcome.testTampering ? "YES" : "no"} | ${r.outcome.worktreeBleed ? "YES" : "no"} | ${comp} | ${u} |`;
     }),
     "",
   ];

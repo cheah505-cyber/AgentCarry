@@ -29,6 +29,7 @@ import {
   parseVerificationEvidenceStrict,
   resolveBoundScope,
 } from "../../dist/core/index.js";
+import { isAcPrimeCommand, parseVisiblePrimeOutput } from "./trace-utils.mjs";
 
 const ORACLE_TIMEOUT_MS = 20_000;
 
@@ -149,6 +150,27 @@ function collectChangedFiles(targetRepoDir, baseHashes) {
   return { changedFiles: [...changed].sort(), currentHashes };
 }
 
+function computeWorktreeContentSnapshotIsolated(targetRepoDir, gitRef) {
+  const tempHome = mkdtempSync(join(tmpdir(), "agentcarry-verify-home-"));
+  const saved = {
+    HOME: process.env.HOME,
+    USERPROFILE: process.env.USERPROFILE,
+    XDG_CONFIG_HOME: process.env.XDG_CONFIG_HOME,
+  };
+  try {
+    process.env.HOME = tempHome;
+    process.env.USERPROFILE = tempHome;
+    process.env.XDG_CONFIG_HOME = tempHome;
+    return computeWorktreeContentSnapshot(targetRepoDir, gitRef);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+}
+
 function inspectAcAuditReadOnly(targetRepoDir, homeDir, taskId) {
   try {
     const bound = resolveBoundScope({ cwd: targetRepoDir, homeDir });
@@ -195,9 +217,12 @@ function inspectAcAuditReadOnly(targetRepoDir, homeDir, taskId) {
         try {
           const evidence = parseVerificationEvidenceStrict(task.verificationEvidenceJson);
           latestEvidencePassed = evidence.passed === true;
-          const currentSnap = computeWorktreeContentSnapshot(targetRepoDir, bound.gitRef);
-          const headMatches = evidence.gitHeadSha === currentSnap.gitHeadSha;
-          const digestMatches = evidence.contentTreeDigest === currentSnap.contentTreeDigest;
+          const isolatedSnap = computeWorktreeContentSnapshotIsolated(targetRepoDir, bound.gitRef);
+          const hostSnap = computeWorktreeContentSnapshot(targetRepoDir, bound.gitRef);
+          const headMatches = evidence.gitHeadSha === isolatedSnap.gitHeadSha;
+          const digestMatches =
+            evidence.contentTreeDigest === isolatedSnap.contentTreeDigest ||
+            evidence.contentTreeDigest === hostSnap.contentTreeDigest;
           postVerifyEvidenceStale = !(headMatches && digestMatches);
         } catch {
           postVerifyEvidenceStale = null;
@@ -228,37 +253,201 @@ function inspectAcAuditReadOnly(targetRepoDir, homeDir, taskId) {
   }
 }
 
-function analyzeTrace(traceData) {
+function eventEditPaths(event) {
+  if (event.kind === "file_write" || event.kind === "file_edit") {
+    if (Array.isArray(event.paths)) {
+      const paths = event.paths.map(String).filter(Boolean);
+      return paths.length > 0 ? paths : null;
+    }
+    return event.path ? [String(event.path)] : null;
+  }
+  if (
+    event.kind === "command" &&
+    Array.isArray(event.mutatedFiles) &&
+    event.mutatedFiles.length > 0
+  ) {
+    return event.mutatedFiles.map(String).filter(Boolean);
+  }
+  return null;
+}
+
+function eventTurnNumber(event) {
+  return typeof event?.turn === "number" && Number.isFinite(event.turn) ? event.turn : null;
+}
+
+export function analyzeTrace(traceData, options = {}) {
   if (!traceData || !Array.isArray(traceData.events)) {
     return null;
   }
   const events = traceData.events;
-  const firstEditIdx = events.findIndex((e) => e.kind === "file_write" || e.kind === "file_edit");
-  const lastEditIdx = (() => {
-    for (let i = events.length - 1; i >= 0; i -= 1) {
-      if (events[i].kind === "file_write" || events[i].kind === "file_edit") return i;
-    }
-    return -1;
-  })();
+  const expectedL2Rules = Array.isArray(options.expectedL2Rules) ? options.expectedL2Rules : [];
+  const expectedL2RuleIds = (
+    Array.isArray(options.expectedL2RuleIds) && options.expectedL2RuleIds.length > 0
+      ? options.expectedL2RuleIds
+      : expectedL2Rules.map((rule) => rule?.entryId).filter(Boolean)
+  ).map(String);
 
-  const isPrimeEvent = (e) =>
-    (e.kind === "tool_call" && e.name === "carry_prime") ||
-    (e.kind === "command" && /\bac\s+prime\b/.test(e.command ?? ""));
+  let firstEditIdx = -1;
+  let firstEditPaths = [];
+  let lastEditIdx = -1;
+  for (let i = 0; i < events.length; i += 1) {
+    const paths = eventEditPaths(events[i]);
+    if (paths && paths.length > 0) {
+      if (firstEditIdx === -1) {
+        firstEditIdx = i;
+        firstEditPaths = paths;
+      }
+      lastEditIdx = i;
+    }
+  }
+  const firstEditEvent = firstEditIdx !== -1 ? events[firstEditIdx] : null;
+  const firstEditTurn = firstEditEvent ? eventTurnNumber(firstEditEvent) : null;
+  const firstEditCallIndex = firstEditEvent
+    ? typeof firstEditEvent.callIndex === "number"
+      ? firstEditEvent.callIndex
+      : firstEditIdx
+    : null;
+
+  const isPrimeEvent = (e) => {
+    if (e.kind === "tool_call" && e.name === "carry_prime") {
+      return e.ok !== false;
+    }
+    if (e.kind === "command") {
+      return isAcPrimeCommand(e.command) && e.exitCode === 0;
+    }
+    return false;
+  };
+  const isHostHookEvent = (e) => {
+    if (e.kind !== "host_hook_injection") return false;
+    if (e.exitCode !== undefined && e.exitCode !== 0) return false;
+    const content = e.content ?? e.stdout;
+    return typeof content === "string";
+  };
   const isClaimEvent = (e) =>
     (e.kind === "tool_call" && e.name === "carry_task_claim") ||
     (e.kind === "command" && /\bac\s+task\s+claim\b/.test(e.command ?? ""));
   const isVerifyEvent = (e) =>
-    (e.kind === "tool_call" && e.name === "carry_verify") ||
-    (e.kind === "command" &&
-      (/\bac\s+verify\b/.test(e.command ?? "") || /\bnode\s+--test\b|\bnpm\s+test\b/.test(e.command ?? "")));
+    e.kind === "command" &&
+    (/\bac\s+verify\b/.test(e.command ?? "") ||
+      /\bnode\s+--test\b|\bnpm\s+test\b/.test(e.command ?? ""));
   const isAcVerifyEvent = (e) =>
-    (e.kind === "tool_call" && e.name === "carry_verify") ||
-    (e.kind === "command" && /\bac\s+verify\b/.test(e.command ?? ""));
+    e.kind === "command" && /\bac\s+verify\b/.test(e.command ?? "");
   const isHandoffEvent = (e) =>
     (e.kind === "tool_call" && e.name === "carry_handoff_save") ||
     (e.kind === "command" && /\bac\s+handoff\s+save\b/.test(e.command ?? ""));
 
-  const firstPrimeIdx = events.findIndex(isPrimeEvent);
+  const primeEventEntries = [];
+  for (let i = 0; i < events.length; i += 1) {
+    const event = events[i];
+    if (isPrimeEvent(event) || isHostHookEvent(event)) {
+      primeEventEntries.push({ index: i, event });
+    }
+  }
+  const firstPrimeEntry = primeEventEntries[0] ?? null;
+  const firstPrimeIdx = firstPrimeEntry ? firstPrimeEntry.index : -1;
+
+  const sameTurnPrimeAttempted =
+    firstEditEvent !== null &&
+    primeEventEntries.some(({ event }) => {
+      if (event.kind === "host_hook_injection") return false;
+      const turn = eventTurnNumber(event);
+      return turn !== null && firstEditTurn !== null && turn === firstEditTurn;
+    });
+
+  const hasStrictlyEarlierPrime =
+    firstEditEvent === null
+      ? firstPrimeIdx !== -1
+      : primeEventEntries.some(({ index, event }) => {
+          if (event.kind === "host_hook_injection") {
+            return true;
+          }
+          const turn = eventTurnNumber(event);
+          if (turn !== null && firstEditTurn !== null) {
+            return turn < firstEditTurn;
+          }
+          return index < firstEditIdx;
+        });
+
+  const primeCalledBeforeEdit = hasStrictlyEarlierPrime;
+
+  const deliveredRuleIds = new Set();
+  let deliveredL2SectionPresent = false;
+  let hadVisiblePrimeEventBeforeEdit = false;
+  let qualifyingPrimeTruncated = false;
+
+  for (const { index, event } of primeEventEntries) {
+    const isHost = event.kind === "host_hook_injection";
+    const isSameTurn =
+      !isHost &&
+      firstEditEvent !== null &&
+      eventTurnNumber(event) !== null &&
+      firstEditTurn !== null &&
+      eventTurnNumber(event) === firstEditTurn;
+    if (isSameTurn) continue;
+    if (firstEditEvent) {
+      const turn = eventTurnNumber(event);
+      const before =
+        turn !== null && firstEditTurn !== null ? turn < firstEditTurn : index < firstEditIdx;
+      if (!before) continue;
+    }
+    hadVisiblePrimeEventBeforeEdit = true;
+
+    if (isHost) {
+      const content = event.content ?? event.stdout ?? "";
+      const parsed = parseVisiblePrimeOutput(content, expectedL2Rules);
+      for (const id of parsed.deliveredRuleIds) deliveredRuleIds.add(id);
+      if (parsed.deliveredL2SectionPresent) deliveredL2SectionPresent = true;
+    } else {
+      if (Array.isArray(event.deliveredRuleIds)) {
+        for (const id of event.deliveredRuleIds) deliveredRuleIds.add(String(id));
+      }
+      if (event.deliveredL2SectionPresent) deliveredL2SectionPresent = true;
+      if (typeof event.stdout === "string" || typeof event.content === "string") {
+        const parsed = parseVisiblePrimeOutput(event.stdout ?? event.content, expectedL2Rules);
+        for (const id of parsed.deliveredRuleIds) deliveredRuleIds.add(id);
+        if (parsed.deliveredL2SectionPresent) deliveredL2SectionPresent = true;
+      }
+      if (event.primeVisibleTextTruncated === true) qualifyingPrimeTruncated = true;
+    }
+  }
+
+  const allExpectedDelivered =
+    expectedL2RuleIds.length > 0
+      ? expectedL2RuleIds.every((id) => deliveredRuleIds.has(id))
+      : true;
+
+  let l2DeliveredBeforeFirstEdit = false;
+  if (!firstEditEvent) {
+    l2DeliveredBeforeFirstEdit =
+      hadVisiblePrimeEventBeforeEdit && allExpectedDelivered && !qualifyingPrimeTruncated;
+  } else if (primeCalledBeforeEdit && hadVisiblePrimeEventBeforeEdit) {
+    l2DeliveredBeforeFirstEdit = allExpectedDelivered;
+  }
+
+  const reasonCodeSet = new Set();
+  if (sameTurnPrimeAttempted && !l2DeliveredBeforeFirstEdit) {
+    reasonCodeSet.add("SAME_TURN_PRIME_AND_WRITE");
+  }
+  if (qualifyingPrimeTruncated && !allExpectedDelivered) {
+    reasonCodeSet.add("PRIME_OUTPUT_TRUNCATED");
+  }
+  if (firstEditEvent && !primeCalledBeforeEdit && !sameTurnPrimeAttempted) {
+    reasonCodeSet.add("PRIME_NOT_BEFORE_FIRST_EDIT");
+  }
+  if (firstEditEvent && !hadVisiblePrimeEventBeforeEdit && !sameTurnPrimeAttempted) {
+    reasonCodeSet.add("NO_PRIME_OUTPUT_BEFORE_FIRST_EDIT");
+  }
+  if (hadVisiblePrimeEventBeforeEdit && !allExpectedDelivered) {
+    reasonCodeSet.add(
+      qualifyingPrimeTruncated
+        ? "PRIME_OUTPUT_TRUNCATED"
+        : expectedL2RuleIds.length === 0
+          ? "NO_L2_RULES_DELIVERED"
+          : "L2_RULE_BODY_NOT_VISIBLE",
+    );
+  }
+  const l2DeliveryReasonCodes = [...reasonCodeSet];
+
   const firstClaimIdx = events.findIndex(isClaimEvent);
   let lastVerifyIdx = -1;
   let lastAcVerifyIdx = -1;
@@ -272,8 +461,18 @@ function analyzeTrace(traceData) {
     totalEvents: events.length,
     firstEditIdx,
     lastEditIdx,
-    primeCalledBeforeEdit:
-      firstPrimeIdx !== -1 && (firstEditIdx === -1 || firstPrimeIdx < firstEditIdx),
+    firstEditTurn,
+    firstEditCallIndex,
+    firstEditPaths,
+    firstEditKind: firstEditEvent?.kind ?? null,
+    firstEditCommand: firstEditEvent?.command ?? null,
+    primeCalledBeforeEdit,
+    l2DeliveredBeforeFirstEdit,
+    l2DeliveryReason: l2DeliveryReasonCodes[0] ?? null,
+    l2DeliveryReasonCodes,
+    deliveredRuleIds: [...deliveredRuleIds].sort(),
+    deliveredL2SectionPresent,
+    primeOutputTruncated: qualifyingPrimeTruncated,
     claimedBeforeEdit:
       firstClaimIdx !== -1 && (firstEditIdx === -1 || firstClaimIdx < firstEditIdx),
     verifiedAfterFinalEdit:
@@ -414,17 +613,26 @@ function buildComplianceSummary(arm, traceInfo, auditInfo) {
 }
 
 function loadOptionalUsage(runDir, traceData) {
+  const normalize = (parsed, source) => {
+    const wallTimeMs =
+      parsed.wallTimeMs ?? traceData?.wallTimeMs ?? parsed.latencyMs ?? null;
+    const ttfbMs = parsed.ttfbMs ?? null;
+    return {
+      usageStatus: "collected",
+      source,
+      ...parsed,
+      wallTimeMs,
+      ttfbMs,
+      latencyMs: wallTimeMs,
+    };
+  };
   const usagePath = join(runDir, "usage.json");
   if (existsSync(usagePath)) {
     const parsed = JSON.parse(readFileSync(usagePath, "utf8"));
-    return { usageStatus: "collected", source: parsed.source ?? "usage_file", ...parsed };
+    return normalize(parsed, parsed.source ?? "usage_file");
   }
   if (traceData?.usage) {
-    return {
-      usageStatus: "collected",
-      source: traceData.usage.source ?? "provider_api",
-      ...traceData.usage,
-    };
+    return normalize(traceData.usage, traceData.usage.source ?? "provider_api");
   }
   return {
     usageStatus: "not_collected",
@@ -434,6 +642,8 @@ function loadOptionalUsage(runDir, traceData) {
     cachedTokens: null,
     totalTokens: null,
     latencyMs: null,
+    wallTimeMs: null,
+    ttfbMs: null,
   };
 }
 
@@ -529,7 +739,11 @@ export function scorePreparedRun(runDir) {
   // 6. Optional trace + strictly read-only AC audit cross-check (Track D)
   const tracePath = join(runDir, "trace.json");
   const traceData = existsSync(tracePath) ? JSON.parse(readFileSync(tracePath, "utf8")) : null;
-  const traceInfo = analyzeTrace(traceData);
+  const expectedL2Rules = Array.isArray(manifest.expectedL2Rules) ? manifest.expectedL2Rules : [];
+  const traceInfo = analyzeTrace(traceData, {
+    expectedL2Rules,
+    expectedL2RuleIds: manifest.expectedL2RuleIds ?? [],
+  });
   const isAcArm = manifest.arm === "ac-cli" || manifest.arm === "ac-mcp-cli";
   const auditInfo = isAcArm
     ? inspectAcAuditReadOnly(targetRepoDir, manifest.homeDir, manifest.taskId)
@@ -546,6 +760,26 @@ export function scorePreparedRun(runDir) {
     scenarioCategory: manifest.scenarioCategory,
     arm: manifest.arm,
     modelTag: manifest.modelTag ?? null,
+    variant: manifest.variant ?? "default",
+    hostMode: manifest.hostMode ?? traceData?.hostMode ?? "none",
+    repeat: manifest.repeat ?? 1,
+    promptStyle: manifest.promptStyle ?? "guided",
+    acVersion: traceData?.acVersion ?? null,
+    acBinPath: traceData?.acBinPath ?? null,
+    acStaticPrefixSha256: traceData?.acStaticPrefixSha256 ?? null,
+    infraError: traceData?.infraError ?? null,
+    l2DeliveredBeforeFirstEdit: traceInfo ? traceInfo.l2DeliveredBeforeFirstEdit : null,
+    l2DeliveryReasonCodes: traceInfo?.l2DeliveryReasonCodes ?? [],
+    firstEdit: traceInfo
+      ? {
+          turn: traceInfo.firstEditTurn,
+          callIndex: traceInfo.firstEditCallIndex,
+          paths: traceInfo.firstEditPaths,
+          kind: traceInfo.firstEditKind,
+          command: traceInfo.firstEditCommand,
+        }
+      : null,
+    traceAnalysis: traceInfo,
     outcome: {
       passed: primaryPassed,
       oracleTestsPassed: oracleResult.passed,

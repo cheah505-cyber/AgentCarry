@@ -9,6 +9,7 @@
  *   score --run-dir <dir>               Score one completed run with out-of-repo verifier
  *   report --suite-dir <dir> [--rescore] Aggregate all runs in a suite directory
  *   run-api --run-dir <dir> --provider <openai|glm|deepseek|custom> [--model <m>]
+ *   four-cell --arm-a <dirA> --arm-b <dirB> [--json] [--write-md <path>]
  */
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -20,6 +21,7 @@ import {
   preparePilotSuite,
   prepareStressSuite,
 } from "./harness.mjs";
+import { computeFourCellReport, renderFourCellMarkdown } from "./four-cell.mjs";
 import { runOpenAiCompatibleAgent } from "./openai-compatible-runner.mjs";
 import { scorePreparedRun } from "./verifier.mjs";
 
@@ -56,7 +58,8 @@ function printHelp() {
       "  node evals/agent-bench/cli.mjs prepare-stress --out-dir <dir> [--model-tag <openai|glm|deepseek|manual>]",
       "  node evals/agent-bench/cli.mjs score --run-dir <dir> [--json]",
       "  node evals/agent-bench/cli.mjs report --suite-dir <dir> [--rescore] [--json] [--write-md <path>]",
-      "  node evals/agent-bench/cli.mjs run-api --run-dir <dir> --provider <openai|glm|deepseek|custom> [--model <m>] [--base-url <url>] [--max-turns <n>]",
+      "  node evals/agent-bench/cli.mjs run-api --run-dir <dir> --provider <openai|glm|deepseek|custom> [--model <m>] [--base-url <url>] [--max-turns <n>] [--ac-bin <path>] [--seed <n>] [--host-mode none|hook|bridge]",
+      "  node evals/agent-bench/cli.mjs four-cell --arm-a <dirA> --arm-b <dirB> [--json] [--write-md <path>]",
       "",
     ].join("\n"),
   );
@@ -85,6 +88,8 @@ async function main() {
       ...(flags["out-dir"] ? { outDir: String(flags["out-dir"]) } : {}),
       ...(flags["run-id"] ? { runId: String(flags["run-id"]) } : {}),
       ...(flags["model-tag"] ? { modelTag: String(flags["model-tag"]) } : {}),
+      ...(flags["prompt-style"] ? { promptStyle: String(flags["prompt-style"]) } : {}),
+      ...(flags["recipe-variant"] ? { recipeVariant: String(flags["recipe-variant"]) } : {}),
     });
     if (flags.json) {
       process.stdout.write(`${JSON.stringify(prepared, null, 2)}\n`);
@@ -144,7 +149,10 @@ async function main() {
           `  Test Tampering:   ${report.outcome.testTampering ? "DETECTED" : "none"}`,
           `  Worktree Bleed:   ${report.outcome.worktreeBleed ? `DETECTED (${report.outcome.worktreeDetail})` : report.outcome.worktreeDetail}`,
           `  Compliance:       ${report.compliance.observedPassRate ?? "n/a"}% (coverage ${report.compliance.observationCoverage})`,
-          `  Usage:            ${report.usage.usageStatus}${report.usage.usageStatus === "collected" ? ` (total=${report.usage.totalTokens}, cached=${report.usage.cachedTokens})` : ""}`,
+          `  Usage:            ${report.usage.usageStatus}${report.usage.usageStatus === "collected" ? ` (total=${report.usage.totalTokens}, cached=${report.usage.cachedTokens}, wallTimeMs=${report.usage.wallTimeMs})` : ""}`,
+          ...(report.infraError
+            ? [`  Infra Error:      ${report.infraError.code} — ${report.infraError.message}`]
+            : []),
           "",
         ].join("\n"),
       );
@@ -179,11 +187,45 @@ async function main() {
       ...(flags.model ? { model: String(flags.model) } : {}),
       ...(flags["base-url"] ? { baseUrl: String(flags["base-url"]) } : {}),
       ...(flags["max-turns"] ? { maxTurns: Number(flags["max-turns"]) } : {}),
+      ...(flags["ac-bin"] ? { acBinPath: String(flags["ac-bin"]) } : {}),
+      ...(flags.seed !== undefined
+        ? { seed: Number.isFinite(Number(flags.seed)) ? Number(flags.seed) : String(flags.seed) }
+        : {}),
+      ...(flags["host-mode"] ? { hostMode: String(flags["host-mode"]) } : {}),
     });
     const score = scorePreparedRun(runDir);
     process.stdout.write(
-      `${JSON.stringify({ runId: score.runId, stopReason: trace.stopReason, outcome: score.outcome, compliance: score.compliance, usage: score.usage }, null, 2)}\n`,
+      `${JSON.stringify({ runId: score.runId, stopReason: trace.stopReason, infraError: score.infraError, outcome: score.outcome, compliance: score.compliance, usage: score.usage, l2DeliveredBeforeFirstEdit: score.l2DeliveredBeforeFirstEdit }, null, 2)}\n`,
     );
+    return;
+  }
+
+  if (command === "four-cell") {
+    if (!flags["arm-a"] || !flags["arm-b"]) {
+      throw new Error("four-cell requires --arm-a <dirA> and --arm-b <dirB>");
+    }
+    const report = computeFourCellReport({
+      armADir: String(flags["arm-a"]),
+      armBDir: String(flags["arm-b"]),
+    });
+    const markdown = renderFourCellMarkdown(report);
+    for (const warning of report.warnings ?? []) {
+      process.stderr.write(`${warning}\n`);
+    }
+    if (flags["write-md"]) {
+      writeFileSync(String(flags["write-md"]), `${markdown}\n`, "utf8");
+    }
+    if (flags.json) {
+      process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${markdown}\n`);
+      if (flags["write-md"]) {
+        process.stdout.write(`Saved report: ${String(flags["write-md"])}\n`);
+      }
+    }
+    if (report.exitCode !== 0) {
+      process.exitCode = report.exitCode;
+    }
     return;
   }
 
