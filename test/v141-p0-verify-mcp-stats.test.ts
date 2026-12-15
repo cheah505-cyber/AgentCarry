@@ -225,7 +225,7 @@ describe("v1.4.1 P0 quality and token-efficiency closure", () => {
         command: writeFixtureScript(
           fixture,
           "sec-stderr.mjs",
-          `process.stdout.write("stdout-ok");process.stderr.write(${JSON.stringify(`${secrets[0]!.token} failure`)});process.exit(1);\n`,
+          `process.stdout.write("stdout-ok");process.stderr.write(${JSON.stringify(`${secrets[0]!.token} failure`)});process.exitCode = 1;\n`,
         ),
         rawStdout: "stdout-ok",
         rawStderr: `${secrets[0]!.token} failure`,
@@ -236,7 +236,7 @@ describe("v1.4.1 P0 quality and token-efficiency closure", () => {
         command: writeFixtureScript(
           fixture,
           "sec-head.mjs",
-          `process.stdout.write(${JSON.stringify(`${secrets[1]!.token} head${"A".repeat(3000)}`)});process.exit(1);\n`,
+          `process.stdout.write(${JSON.stringify(`${secrets[1]!.token} head${"A".repeat(3000)}`)});process.exitCode = 1;\n`,
         ),
         rawStdout: `${secrets[1]!.token} head${"A".repeat(3000)}`,
         rawStderr: "",
@@ -247,7 +247,7 @@ describe("v1.4.1 P0 quality and token-efficiency closure", () => {
         command: writeFixtureScript(
           fixture,
           "sec-tail.mjs",
-          `process.stdout.write(${JSON.stringify(`${"A".repeat(3000)} ${secrets[2]!.token}`)});process.exit(1);\n`,
+          `process.stdout.write(${JSON.stringify(`${"A".repeat(3000)} ${secrets[2]!.token}`)});process.exitCode = 1;\n`,
         ),
         rawStdout: `${"A".repeat(3000)} ${secrets[2]!.token}`,
         rawStderr: "",
@@ -258,7 +258,7 @@ describe("v1.4.1 P0 quality and token-efficiency closure", () => {
         command: writeFixtureScript(
           fixture,
           "sec-boundary.mjs",
-          `process.stdout.write(${JSON.stringify(`${"A".repeat(3000)} ${secrets[0]!.token} ${"B".repeat(1000)}`)});process.exit(1);\n`,
+          `process.stdout.write(${JSON.stringify(`${"A".repeat(3000)} ${secrets[0]!.token} ${"B".repeat(1000)}`)});process.exitCode = 1;\n`,
         ),
         rawStdout: `${"A".repeat(3000)} ${secrets[0]!.token} ${"B".repeat(1000)}`,
         rawStderr: "",
@@ -371,7 +371,7 @@ describe("v1.4.1 P0 quality and token-efficiency closure", () => {
     const pemFooter = ["-----END", "RSA", "PRIVATE", "KEY-----"].join(" ");
     writeFileSync(
       join(fixture.repo, "emit-pem.mjs"),
-      `process.stderr.write(${JSON.stringify(`${pemHeader}\n${pemBody1}\n${pemBody2}\n${pemFooter}\npem error`)});\nprocess.exit(1);\n`,
+      `process.stderr.write(${JSON.stringify(`${pemHeader}\n${pemBody1}\n${pemBody2}\n${pemFooter}\npem error`)});\nprocess.exitCode = 1;\n`,
       "utf8",
     );
     addAndClaimTask(fixture, "T_PEM_BLOCK", "node emit-pem.mjs");
@@ -463,7 +463,7 @@ describe("v1.4.1 P0 quality and token-efficiency closure", () => {
       writeFixtureScript(
         fixture,
         "head-root-err.mjs",
-        'console.log("AssertionError: unexpected total");\nfor (let i = 0; i < 500; i += 1) console.log("OK trailing line " + i);\nprocess.exit(1);\n',
+        'console.log("AssertionError: unexpected total");\nfor (let i = 0; i < 500; i += 1) console.log("OK trailing line " + i);\nprocess.exitCode = 1;\n',
       ),
     );
     const headHuman = cli(fixture, ["verify", "T_HEAD_ROOT_ERR"]);
@@ -485,7 +485,7 @@ describe("v1.4.1 P0 quality and token-efficiency closure", () => {
       writeFixtureScript(
         fixture,
         "long-out.mjs",
-        'for (let i = 0; i < 500; i += 1) console.log("OK line " + i);\nconsole.error("CRITICAL_FAILURE_DETAIL");\nprocess.exit(1);\n',
+        'for (let i = 0; i < 500; i += 1) console.log("OK line " + i);\nconsole.error("CRITICAL_FAILURE_DETAIL");\nprocess.exitCode = 1;\n',
       ),
     );
     const human = cli(fixture, ["verify", "T_LONG_OUT"]);
@@ -522,7 +522,7 @@ describe("v1.4.1 P0 quality and token-efficiency closure", () => {
       writeFixtureScript(
         fixture,
         "tail-same-stdout.mjs",
-        'for (let i = 0; i < 500; i += 1) console.log("OK leading line " + i);\nconsole.log("TAIL_ASSERTION_ROOT");\nprocess.exit(1);\n',
+        'for (let i = 0; i < 500; i += 1) console.log("OK leading line " + i);\nconsole.log("TAIL_ASSERTION_ROOT");\nprocess.exitCode = 1;\n',
       ),
     );
     const tailOnlyHuman = cli(fixture, ["verify", "T_TAIL_SAME_STDOUT"]);
@@ -576,7 +576,7 @@ describe("v1.4.1 P0 quality and token-efficiency closure", () => {
       writeFixtureScript(
         fixture,
         "utf8-controls.mjs",
-        'process.stdout.write("中文😀".repeat(600) + "\\u001b[31mRED\\u001b[0m\\u202eevil");\nprocess.exit(1);\n',
+        'process.stdout.write("中文😀".repeat(600) + "\\u001b[31mRED\\u001b[0m\\u202eevil");\nprocess.exitCode = 1;\n',
       ),
     );
     const utf8Json = cli(fixture, ["verify", "T_UTF8_CONTROLS", "--json"]);
