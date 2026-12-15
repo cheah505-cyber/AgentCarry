@@ -1,17 +1,17 @@
-# AgentCarry Complete Capabilities Guide (`v1.3.1`)
+# AgentCarry Complete Capabilities Guide (`v1.4.0`)
 
 <p>
   <strong>English</strong> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.zh-CN.md">简体中文</a> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/README.md">Back to README</a>
 </p>
 
-> This guide covers AgentCarry `v1.3.1`: supported workflows, code-enforced checks, integration requirements, and known limitations. Features under consideration are listed separately in the roadmap.
+> This guide covers AgentCarry `v1.4.0`: supported workflows, code-enforced checks, integration requirements, and known limitations. Features under consideration are listed separately in the roadmap.
 
 ---
 
-## 1. Seven Core Capability Pillars (Implemented in `v1.3.1`)
+## 1. Seven Core Capability Pillars (Implemented in `v1.4.0`)
 
 ### 1.1 Cross-Tool, Cross-Session & Post-Compaction Continuity
-Switch between live-verified hosts (**Claude Code**, **Codex CLI**, **Cursor CLI**, **Google Antigravity**, **OpenCode**, **OMP**) or standards-based integrations (**pi**, **Zcode**) without copy-pasting chat history. On **Claude Code**, configuring the `SessionStart` hook re-primes automatically after resume and compaction.
+Switch between live-verified hosts (**Claude Code**, **Codex CLI**, **Cursor CLI**, **Google Antigravity**, **OpenCode**, **OMP**) or standards-based integrations (**pi**, **Zcode**) without copy-pasting chat history. On **Claude Code**, configuring the `SessionStart` hook (`startup|resume|compact|clear|fork`) re-primes automatically across session start, resume, compaction, `/clear`, and `fork`.
 
 - **What it does**:
   - `ac init`: Creates `.agentcarry/project.toml` and binds local task and handoff state to `(clone, worktree, branch)` (approved L1 and path-scoped L2 rules are shared within the project).
@@ -33,6 +33,7 @@ AgentCarry rejects task closure when verification evidence is missing, failed, o
     - `ac verify <id> --isolated-worktree` optionally runs verification in a temporary detached Git worktree (isolates the checkout directory, not the operating system);
     - `VERIFICATION_MUTATED_CONTENT` fails verification if repository files are modified while the test command is running;
     - Hidden Git index flags (`skip-worktree` / `assume-unchanged`) are detected so changes cannot be hidden from the snapshot, and `--seed` records deterministic replay seeds.
+  - **Sanitized failure diagnostics & safe evidence projection (`ac verify`)**: Full stdout/stderr streams are projected before truncation—redacting full PEM private key blocks and high-confidence secrets, stripping terminal escapes/Bidi/invisible characters with a fail-closed second pass—while preserving balanced head+tail root causes (≤1024 UTF-8 bytes persisted; ≤60 lines / ≤4096 bytes on CLI failures without starving stdout). `ac verify --json` omits raw `stdout`/`stderr` by default (pass `--show-output` to opt in).
   - **Closure recheck & rejection audit**: At task closure (`ac task done` / `carry_task_done`), AgentCarry rechecks the worktree and command digests. Missing, dirty-protected (`PROTECTED_PATH_DIRTY`), or stale (`VERIFICATION_EVIDENCE_STALE`) evidence blocks closure; verification-gate rejections are logged to `audit_events` (recording failures are reported explicitly).
   - **Git commit provenance (`ac provenance trailer` / `ac provenance log`)**: `ac provenance trailer` generates RFC 822 commit trailers (`AgentCarry-Task` / `AgentCarry-Verify`), and `ac provenance log` checks them against local verification evidence. This is an audit aid, not cryptographic proof of commit contents.
 
@@ -44,7 +45,7 @@ Keep session startup briefs predictable, bounded, and friendly to provider promp
   - **Deterministic budget pruning**: Prunes dynamic content against an estimated token budget in fixed priority order (`active_handoff` → `in_progress` → `ready` → `scoped_l2_rule` → `suspended`). The structured result always flags dropped handoffs (`activeHandoffDropped`), while inline notices depend on remaining space.
   - **Path-scoped L2 rule delivery (`ac prime --changed` / `--path` / MCP `carry_prime(paths)`)**: Injects only verified L2 rules whose `--path-glob` matches the target files (capped at **≤600 estimated tokens** per prime), keeping unrelated directory rules out of context.
   - **Change-aware delta (`ac hook delta` / `carry_prime(last_fingerprint)`)**: When the fingerprint matches, `ac hook delta` emits no reminder text; MCP `carry_prime` (compiled inside a single read-only SQLite snapshot) returns a compact `changed: false` metadata response instead of repeating the full brief.
-  - **Compact MCP toolset**: The stdio MCP server exposes **7 focused tools** (`carry_prime`, `carry_handoff_show`, `carry_handoff_save`, `carry_task_list`, `carry_task_claim`, `carry_task_done`, `carry_memory_propose`).
+  - **Compact deduplicated MCP toolset**: The stdio MCP server exposes **7 focused tools** (`carry_prime`, `carry_handoff_show`, `carry_handoff_save`, `carry_task_list`, `carry_task_claim`, `carry_task_done`, `carry_memory_propose`), and `carry_prime` returns a single deduplicated `fullText` body (omitting duplicate `staticPrefix`/`dynamicSuffix` text while preserving `staticPrefixSha256` and budget metadata).
 
 ### 1.4 Anti-Bloat Memory Governance & Offline Cold Search
 Keep standing project rules bounded, evidence-backed, and human-approved.
@@ -71,7 +72,7 @@ Defense-in-depth at supported CLI, MCP, and local UI entrypoints—entirely loca
 Inspect verification attempts, governance events, and workspace hygiene 100% locally.
 
 - **What it does**:
-  - **Governance & continuity stats (`ac stats [--all-scopes] [--days <n>] [--json]`)**: Read-only single-snapshot SQLite summary reporting open/completed tasks, active L1/L2 & quarantined rules, verification attempt pass rate, `task.complete_rejected` breakdown by reason code, secret blocks, and prompt-injection quarantines.
+  - **Governance, budget & continuity stats (`ac stats [--all-scopes] [--days <n>] [--json]`)**: Read-only single-snapshot SQLite summary reporting open/completed tasks, active L1/L2 & quarantined rules, verification attempt pass rate, `task.complete_rejected` breakdown by reason code, secret blocks, prompt-injection quarantines, and single-snapshot prime budget diagnostics (`primeBudget`: estimated usage, L1/L2 capacity, dropped-handoff / over-budget warnings).
   - **Repo & workspace doctor (`ac doctor` / `ac doctor --workspace`)**: Read-only hygiene checks (`DOC-01..07`, including summary-doc thresholds and selected external-memory config signals) plus multi-repo workspace guardrails (`WS-01..03`).
   - **Documented coexistence with external memory**: Provides the `Memory Boundary` rule (`AGENTS.md` / `.cursor/rules/agentcarry.mdc`) and `DOC-07` read-only config diagnostics so personal cross-project preferences can stay in Claude Auto-Memory / Cursor Memories / Mem0 / Hindsight while authoritative project rules, tasks, and verification live in the repo and AgentCarry.
 
@@ -86,7 +87,7 @@ Inspect verification attempts, governance events, and workspace hygiene 100% loc
 
 > Code-enforced guarantees apply to supported AgentCarry entrypoints and their documented inputs. They do not establish an OS sandbox or control what an agent says or does outside those entrypoints.
 
-| Capability / Risk | Enforcement Layer | Current Guarantee (`v1.3.1`) |
+| Capability / Risk | Enforcement Layer | Current Guarantee (`v1.4.0`) |
 | :--- | :--- | :--- |
 | Scope isolation across repos, worktrees & branches | **Code-enforced** | Tasks and handoffs are isolated by `(clone, worktree, branch)`; approved L1 and path-scoped L2 rules are shared within the project. MCP rejects `project_id`/`scope_id`/`cwd` and fails closed on mid-session drift. |
 | Blocking unverified or post-edit `ac task done` | **Code-enforced** | At closure, AgentCarry rechecks worktree and command digests; missing, dirty-protected, or stale evidence blocks closure and logs rejection events (recording failures reported explicitly). |
@@ -110,10 +111,9 @@ Inspect verification attempts, governance events, and workspace hygiene 100% loc
 
 ---
 
-## 4. Roadmap (Under Consideration — Not Shipped in `v1.3.1`)
+## 4. Roadmap (Under Consideration — Not Shipped in `v1.4.0`)
 
-*Under consideration — not shipped in `v1.3.1`. Scope and timing may change based on evaluation results; share feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1):*
+*Under consideration — not shipped in `v1.4.0`. Scope and timing may change based on evaluation results; share feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1):*
 
 1. **Real-Model Cross-Session Benchmark Suite (`evals/agent-bench/`)**: Reproducible A/B evaluation harness comparing baseline vs. AgentCarry across real coding models on independent disk-state pass rate, real host/API usage costs where available, structured hallucination/drift probes, and session-trace-based discipline metrics cross-checked against `audit_events`.
-2. **Quality-First Native Token Efficiency (Zero Schema Migration)**: Evaluating redundant payload removal in MCP `carry_prime`, safer failure-first `ac verify` log rendering, and single-snapshot read-only budget diagnostics—strictly under `DEC-07` (no degradation to work quality, rule clarity, read-only guarantees, or static-prefix stability).
-3. **`ac ui` Stats Panel & Optional Lifecycle Hooks**: Proposing read-only `ac stats` cards inside `ac ui`, and evaluating opt-in host hooks (`Stop` / targeted `PreToolUse`) only if baseline compliance data confirms clear net benefit over latency and cache impact.
+2. **`ac ui` Stats Panel & Optional Lifecycle Hooks**: Proposing read-only `ac stats` cards inside `ac ui`, and evaluating opt-in host hooks (`Stop` / targeted `PreToolUse`) only if baseline compliance data confirms clear net benefit under `DEC-07` (quality-first).

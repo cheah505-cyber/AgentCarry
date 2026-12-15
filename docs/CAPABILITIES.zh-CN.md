@@ -1,17 +1,17 @@
-# AgentCarry（智续）完整能力全景手册（`v1.3.1`）
+# AgentCarry（智续）完整能力全景手册（`v1.4.0`）
 
 <p>
   <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.md">English</a> | <strong>简体中文</strong> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/README.zh-CN.md">返回 README</a>
 </p>
 
-> 本手册介绍 AgentCarry `v1.3.1` 已支持的工作流、代码强制检查、接入条件与已知限制。尚在评估中的功能单独列于路线图。
+> 本手册介绍 AgentCarry `v1.4.0` 已支持的工作流、代码强制检查、接入条件与已知限制。尚在评估中的功能单独列于路线图。
 
 ---
 
-## 一、七大核心能力全景（`v1.3.1` 现网已实现）
+## 一、七大核心能力全景（`v1.4.0` 现网已实现）
 
 ### 1. 跨工具、跨会话与上下文压缩后的工作接续
-在已完成实机验证的 6 种宿主（**Claude Code**、**Codex CLI**、**Cursor CLI**、**Google Antigravity**、**OpenCode**、**OMP**）及标准协议接入宿主（**pi**、**Zcode**）之间无缝切换，无需手工复制聊天记录。在 **Claude Code** 上配置 `SessionStart` Hook 后，可在恢复会话与上下文压缩后自动重新注入简报。
+在已完成实机验证的 6 种宿主（**Claude Code**、**Codex CLI**、**Cursor CLI**、**Google Antigravity**、**OpenCode**、**OMP**）及标准协议接入宿主（**pi**、**Zcode**）之间无缝切换，无需手工复制聊天记录。在 **Claude Code** 上配置 `SessionStart` Hook（`startup|resume|compact|clear|fork`）后，可在启动、恢复会话、上下文压缩、`/clear` 与 `fork` 后自动重新注入简报。
 
 - **能做什么**：
   - `ac init`：创建 `.agentcarry/project.toml`，并将本机任务与交接状态按 `(clone, worktree, branch)` 隔离绑定（已批准的 L1 与路径作用域 L2 规则在同一项目内共享）。
@@ -33,6 +33,7 @@
     - 可通过 `ac verify <id> --isolated-worktree` 在独立临时 Git worktree 中运行验收（该模式隔离检出目录，不提供操作系统级沙箱）；
     - `VERIFICATION_MUTATED_CONTENT` 在测试运行期间检测到仓库内容被修改时直接判失败；
     - 拦截隐藏 Git 索引标志（`skip-worktree` / `assume-unchanged`）防止对快照隐藏改动，并支持 `--seed` 确定性复播记录。
+  - **脱敏失败诊断与安全输出投影（`ac verify`）**：在截断前对完整 `stdout`/`stderr` 流执行安全投影——整块脱敏 PEM 私钥与高置信度密钥、剥离终端转义/Bidi/不可见字符并做 fail-closed 二次复扫——同时以首尾平衡窗口保留关键根因（落库 ≤1024 UTF-8 字节；CLI 失败摘录 ≤60 行 / ≤4096 字节且 `stderr` 不饿死 `stdout`）。`ac verify --json` 默认省略原始 `stdout`/`stderr`（需原始流可显式加 `--show-output`）。
   - **结单复核与拒绝审计**：请求结单时（`ac task done` / `carry_task_done`），AgentCarry 重新核对工作树快照与命令摘要。证据缺失、受保护文件变脏（`PROTECTED_PATH_DIRTY`）或证据过期（`VERIFICATION_EVIDENCE_STALE`）均阻止结单；验收门禁拒绝会记录审计事件，记录失败时明确报告。
   - **Git 提交溯源（`ac provenance trailer` / `ac provenance log`）**：`ac provenance trailer` 生成标准 RFC 822 提交 trailer（`AgentCarry-Task` / `AgentCarry-Verify`），`ac provenance log` 将其与本机验收证据核对。该功能用于辅助追溯，不构成提交内容的密码学真实性证明。
 
@@ -44,7 +45,7 @@
   - **确定性预算裁剪**：按固定优先级（`active_handoff` → `in_progress` → `ready` → `scoped_l2_rule` → `suspended`）依据估算 Token 预算裁剪动态内容。结构化结果会明确标记活跃交接是否被裁剪（`activeHandoffDropped`），正文告警取决于剩余预算。
   - **路径作用域 L2 按需注入（`ac prime --changed` / `--path` / MCP `carry_prime(paths)`）**：仅注入匹配当前目标文件路径的已批准 L2 规则（单次 prime 上限 **≤600 估算 tokens**），避免无关目录规范占用上下文。
   - **状态指纹增量响应（`ac hook delta` / `carry_prime(last_fingerprint)`）**：指纹匹配时，`ac hook delta` 不再输出提醒正文；MCP `carry_prime`（在单个只读 SQLite 快照中编译）仅返回精简的 `changed: false` 元数据，不重复发送完整简报。
-  - **精简 MCP 工具集**：stdio MCP 服务仅提供 **7 个聚焦工具**（`carry_prime`、`carry_handoff_show`、`carry_handoff_save`、`carry_task_list`、`carry_task_claim`、`carry_task_done`、`carry_memory_propose`）。
+  - **精简去重 MCP 工具集**：stdio MCP 服务仅提供 **7 个聚焦工具**（`carry_prime`、`carry_handoff_show`、`carry_handoff_save`、`carry_task_list`、`carry_task_claim`、`carry_task_done`、`carry_memory_propose`），且 `carry_prime` 仅返回单份去重 `fullText` 正文（剔除重复的 `staticPrefix`/`dynamicSuffix`，保留 `staticPrefixSha256` 与预算元数据）。
 
 ### 4. 防膨胀记忆治理与离线冷检索
 让长期项目规则有硬配额、有证据锚点、由人工审批把关。
@@ -71,7 +72,7 @@
 纯本机查看验收尝试、拒绝原因与工作区健康状态，零遥测、零外发。
 
 - **能做什么**：
-  - **治理与连续性统计（`ac stats [--all-scopes] [--days <n>] [--json]`）**：纯只读单快照 SQLite 汇总，展示任务状态、活跃 L1/L2 与隔离规则数、验收尝试通过率、`task.complete_rejected` 原因分布、密钥拦截与提示词注入隔离次数。
+  - **治理、预算与连续性统计（`ac stats [--all-scopes] [--days <n>] [--json]`）**：纯只读单快照 SQLite 汇总，展示任务状态、活跃 L1/L2 与隔离规则数、验收尝试通过率、`task.complete_rejected` 原因分布、密钥拦截与提示词注入隔离次数，以及同快照只读启动预算诊断（`primeBudget`：估算占用、L1/L2 配额水位与交接裁剪/超预算告警）。
   - **仓库与多仓体检（`ac doctor` / `ac doctor --workspace`）**：执行只读卫生检查（`DOC-01..07`，含总览文档阈值告警与部分外部记忆配置迹象检查）及多仓工作区护栏（`WS-01..03`）。
   - **与外部记忆明确分工**：提供 `Memory Boundary` 条款（`AGENTS.md` / `.cursor/rules/agentcarry.mdc`）与 `DOC-07` 只读配置诊断，使跨项目个人偏好可留在 Claude Auto-Memory / Cursor Memories / Mem0 / Hindsight，而权威项目规则、任务状态与验收证明由仓库与 AgentCarry 负责。
 
@@ -86,7 +87,7 @@
 
 > 代码保障适用于 AgentCarry 支持的受控入口及其规定输入范围，不构成操作系统沙箱，也不控制模型在这些入口之外的言行。
 
-| 能力 / 风险场景 | 保障层级 | `v1.3.1` 现网真实机制 |
+| 能力 / 风险场景 | 保障层级 | `v1.4.0` 现网真实机制 |
 | :--- | :--- | :--- |
 | 跨仓库、跨 worktree、跨分支隔离 | **代码强执行** | 任务与交接按 `(clone, worktree, branch)` 隔离；已批准 L1 与路径 L2 规则在同一项目内共享。MCP 拒绝 `project_id`/`scope_id`/`cwd`，会话中切分支自动 fail-closed。 |
 | 拦截未验或验后改代码的 `ac task done` | **代码强执行** | 结单时重核工作树快照与命令摘要；证据缺失、受保护文件变脏或过期均阻止结单，并记录拒绝审计（记录失败显式报告）。 |
@@ -110,10 +111,9 @@
 
 ---
 
-## 四、后续演进路线（正在评估 — 尚未包含在 `v1.3.1` 中）
+## 四、后续演进路线（正在评估 — 尚未包含在 `v1.4.0` 中）
 
-*以下方向正在评估，尚未包含在 `v1.3.1` 中。具体范围与时间将根据实测结果调整，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 反馈建议：*
+*以下方向正在评估，尚未包含在 `v1.4.0` 中。具体范围与时间将根据实测结果调整，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 反馈建议：*
 
 1. **真实模型跨会话 Benchmark 套件（`evals/agent-bench/`）**：构建可复现 A/B 评测，基于仓外独立磁盘断言检验真实编程模型跨会话通过率、在宿主/API 提供用量数据时核算真实成本、运行结构化幻觉/漂移探针，并以会话调用轨迹为主、`audit_events` 交叉校验评估工作流遵循度。
-2. **质量优先的原生 Token Efficiency（零 Schema 迁移）**：严格遵循 **`DEC-07` 质量零退化前提**（不以省 Token 削弱工作质量、规则清晰度、只读契约或静态前缀稳定），评估消除 MCP `carry_prime` 正文重复、改进 `ac verify` 安全失败摘录与单快照只读预算诊断。
-3. **`ac ui` 统计卡片与可选生命周期 Hook 评估**：拟将只读 `ac stats` 卡片接入 `ac ui`；仅在基线依从度数据证实明确净收益后，再谨慎评估支持 Hook 宿主的 opt-in `Stop` 或限定路径 `PreToolUse` 片段。
+2. **`ac ui` 统计卡片与可选生命周期 Hook 评估**：拟将只读 `ac stats` 卡片接入 `ac ui`；仅在基线依从度数据证实满足 **`DEC-07` 质量零退化前提**且具明确净收益后，再谨慎评估支持 Hook 宿主的 opt-in `Stop` 或限定路径 `PreToolUse` 片段。

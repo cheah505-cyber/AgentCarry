@@ -74,7 +74,7 @@ flowchart LR
 
 - **Node.js `>= 24.0.0`** (uses built-in `node:sqlite`; no native C++ build toolchain)
 - **Git**
-- **Platform status**: Verified in GitHub Actions CI across **Linux, macOS, and Windows** (Node 24: `typecheck`, `93` tests with `0` failures — Windows skips 1 POSIX-only PTY test — and `6/6` evals).
+- **Platform status**: Verified in GitHub Actions CI across **Linux, macOS, and Windows** (Node 24: `typecheck`, `101` tests with `0` failures — Windows skips 1 POSIX-only PTY test — and `6/6` evals).
 
 ---
 
@@ -280,13 +280,13 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 | | `ac export-index` | Write a one-way snapshot to `.agentcarry/PROJECT_INDEX.md` (never reverse-synced) |
 | | `ac handoff <save\|show>` | Save or inspect scoped ≤500-token handoffs |
 | **Verification & Memory** | `ac task <add\|list\|show\|update\|set-policy\|cancel\|claim\|suspend\|resume\|verify\|done>` | Scoped task state machine with snapshot-bound verification gate and human-only `set-policy` |
-| | `ac verify <taskId>` | Run trusted acceptance command bound to current worktree snapshot & command digest |
+| | `ac verify <taskId>` | Run trusted acceptance command bound to current worktree snapshot & command digest (sanitized head+tail failure output; `--json` omits raw streams unless `--show-output`) |
 | | `ac provenance <trailer\|log>` | Generate RFC 822 commit trailers (`AgentCarry-Task` / `AgentCarry-Verify`) or cross-check Git history read-only |
 | | `ac memory <add\|list\|show\|search\|promote\|quarantine>` | L1/L2 memory governance (including `--path-glob` scoped L2 rules, read-only cold search, evidence anchors, and zero-sum replacement) |
 | | `ac distill` / `ac import` | Distill verified history or import `CLAUDE.md`/`AGENTS.md`/`.claude/rules/*.md` into the pending proposal queue |
 | **Multi-Project & Hygiene** | `ac hibernate` / `ac wake` | Project-level pause snapshots, Git drift detection, and cross-worktree export staleness check |
 | | `ac doctor` | Read-only repo hygiene checks + optional `--workspace` multi-repo checks |
-| | `ac stats [--all-scopes] [--days <n>]` | Read-only local SQLite governance, verification attempt pass rate, rejection breakdown, and memory/security statistics |
+| | `ac stats [--all-scopes] [--days <n>]` | Read-only local SQLite governance, verification attempt pass rate, rejection breakdown, single-snapshot prime budget, and memory/security statistics |
 | **Hosts & Console** | `ac mcp` | Strictly scope-bound stdio MCP server (`7` tools) |
 | | `ac hook <claude-session-start\|delta>` | Claude Code `SessionStart` injection + fingerprint-based delta reminder (no reminder text when unchanged) |
 | | `ac adapter <subcommand>` | Capability matrix & stdout host config/rule snippets |
@@ -312,7 +312,7 @@ Recorded 3-platform CI & local baseline (Node 24):
 - `ac prime` used **835 estimated tokens** vs. **1,033** for a full-history text dump (**19.2% fewer** on the synthetic fixture; path lengths affect estimates).
 - **11/11** compilations (including path-scoped L2 rule injection) produced the exact same static-prefix SHA-256 hash (`100%` prefix stability, not a provider cache-hit SLA).
 - `ac hook delta` emitted no reminder text (`0` prompt tokens) when passed back a matching `--last-fingerprint` (`--json` and MCP `carry_prime` still return compact metadata).
-- **93** unit/integration tests with **0 failures** (Ubuntu & macOS `93/93` incl. live kernel PTY `APPROVE` regression; Windows `92 pass / 1 skip` for the POSIX-only PTY test) and **6/6** local anti-drift & security probes passed on all three OSes.
+- **101** unit/integration tests with **0 failures** (Ubuntu & macOS `101/101` incl. live kernel PTY `APPROVE` regression; Windows `100 pass / 1 skip` for the POSIX-only PTY test) and **6/6** local anti-drift & security probes passed on all three OSes.
 
 </details>
 
@@ -320,11 +320,10 @@ Recorded 3-platform CI & local baseline (Node 24):
 
 ## Roadmap (Under Consideration)
 
-*Under consideration — not shipped in `v1.3.1`. Scope and timing may change based on evaluation results; share feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1):*
+*Under consideration — not shipped in `v1.4.0`. Scope and timing may change based on evaluation results; share feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1):*
 
 - **Real-model cross-session benchmark suite**: Reproducible A/B evaluation measuring real coding models across baseline vs. AgentCarry on independent disk-state pass rate, real usage costs where available, hallucination/drift probes, and session-trace-based discipline metrics cross-checked against `audit_events`.
-- **Quality-first native token efficiency**: Evaluating MCP `carry_prime` payload deduplication, safer failure-first `ac verify` log trimming, and single-snapshot read-only token-budget diagnostics without degrading work quality (`DEC-07`), read-only, or static-prefix guarantees.
-- **Dashboard & optional lifecycle hooks**: Proposing read-only `ac stats` cards for `ac ui` and evaluating opt-in host hooks (`Stop` / targeted `PreToolUse`) once baseline compliance data confirms clear net benefit.
+- **Dashboard & optional lifecycle hooks**: Proposing read-only `ac stats` cards for `ac ui` and evaluating opt-in host hooks (`Stop` / targeted `PreToolUse`) once baseline compliance data confirms clear net benefit under `DEC-07` (quality-first).
 
 ---
 

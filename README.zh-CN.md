@@ -74,7 +74,7 @@ flowchart LR
 
 - **Node.js `>= 24.0.0`**（使用内置 `node:sqlite`，无需 C++ 编译工具链）
 - **Git**
-- **平台实测状态**：已在 GitHub Actions CI 覆盖 **Linux / macOS / Windows** 全三平台实测通过（Node 24：`typecheck`、93 项测试 0 失败——Windows 跳过 1 项 POSIX 专用 PTY 用例——以及 `6/6` `evals`）。
+- **平台实测状态**：已在 GitHub Actions CI 覆盖 **Linux / macOS / Windows** 全三平台实测通过（Node 24：`typecheck`、101 项测试 0 失败——Windows 跳过 1 项 POSIX 专用 PTY 用例——以及 `6/6` `evals`）。
 
 ---
 
@@ -280,13 +280,13 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 | | `ac export-index` | 单向导出只读快照至 `.agentcarry/PROJECT_INDEX.md`（不反向写回 SQLite） |
 | | `ac handoff <save\|show>` | 保存或查看作用域隔离的 ≤500 tokens 交接记录 |
 | **验收与记忆** | `ac task <add\|list\|show\|update\|set-policy\|cancel\|claim\|suspend\|resume\|verify\|done>` | 作用域任务状态机、快照绑定强验收门禁与独立人类审批 `set-policy` |
-| | `ac verify <taskId>` | 执行受信任验收命令并绑定当前工作树快照与命令摘要 |
+| | `ac verify <taskId>` | 执行受信任验收命令并绑定当前工作树快照与命令摘要（失败时输出脱敏首尾摘录；`--json` 默认省略原始流，加 `--show-output` 显式输出） |
 | | `ac provenance <trailer\|log>` | 生成标准 Git 提交 trailer（`AgentCarry-Task` / `AgentCarry-Verify`）或只读核对提交历史 |
 | | `ac memory <add\|list\|show\|search\|promote\|quarantine>` | L1/L2 记忆治理（含 `--path-glob` 路径作用域 L2 规则、只读冷检索、证据锚点、名额满零和置换） |
 | | `ac distill` / `ac import` | 从已验收历史提炼或从 `CLAUDE.md`/`AGENTS.md`/`.claude/rules/*.md` 导入候选规则至待审提案队列 |
 | **多仓与体检** | `ac hibernate` / `ac wake` | 项目级挂起快照、唤醒 Git 漂移检测与跨 worktree 导出陈旧检测 |
 | | `ac doctor` | 只读单仓卫生体检与可选 `--workspace` 多仓检查 |
-| | `ac stats [--all-scopes] [--days <n>]` | 只读本地 SQLite 治理统计（验收尝试通过率、拒绝原因分布、记忆与安全拦截汇总） |
+| | `ac stats [--all-scopes] [--days <n>]` | 只读本地 SQLite 治理统计（验收尝试通过率、拒绝原因分布、单快照预算诊断、记忆与安全拦截汇总） |
 | **工具与面板** | `ac mcp` | 严格作用域绑定的 stdio MCP 服务（7 工具） |
 | | `ac hook <claude-session-start\|delta>` | Claude Code `SessionStart` 注入 + 基于指纹的增量提醒（指纹未变时不输出提醒正文） |
 | | `ac adapter <subcommand>` | 查看能力矩阵与向终端打印各工具配置/规则片段 |
@@ -312,7 +312,7 @@ npm run demo
 - 在合成基准样例中，`ac prime` 估算消耗 **835 tokens**，较原样文本渲染基线（**1,033 tokens**）**减少 19.2%**（路径长度会影响估算值）。
 - **11/11** 次编译（含路径作用域 L2 规则注入前后）产生完全相同的静态前缀 SHA-256 哈希（指前缀字节稳定，不代表各厂商的实际缓存命中率）。
 - 传入匹配 `--last-fingerprint` 时 `ac hook delta` 不输出提醒正文（`0` 提示词 tokens；`--json` 与 MCP `carry_prime` 仍返回精简状态元数据）。
-- 全量 **93 项单元/集成测试 0 失败**（Ubuntu / macOS 为 `93/93` 含真实内核 PTY `APPROVE` 回归；Windows 为 `92 通过 / 1 跳过` POSIX 专用 PTY 用例）及三平台 **6/6** 防漂移与安全探针全部通过。
+- 全量 **101 项单元/集成测试 0 失败**（Ubuntu / macOS 为 `101/101` 含真实内核 PTY `APPROVE` 回归；Windows 为 `100 通过 / 1 跳过` POSIX 专用 PTY 用例）及三平台 **6/6** 防漂移与安全探针全部通过。
 
 </details>
 
@@ -320,11 +320,10 @@ npm run demo
 
 ## 后续演进路线（正在评估）
 
-*以下方向正在评估，尚未包含在 `v1.3.1` 中。具体范围与时间将根据实测结果调整，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 反馈建议：*
+*以下方向正在评估，尚未包含在 `v1.4.0` 中。具体范围与时间将根据实测结果调整，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 反馈建议：*
 
 - **真实模型跨会话 Benchmark 套件**：构建可复现 A/B 评测，基于仓外独立磁盘断言检验真实编程模型跨会话通过率、在宿主/API 提供用量数据时核算真实成本、运行幻觉/漂移探针，并以会话轨迹为主、`audit_events` 交叉校验评估纪律服从率。
-- **质量优先的原生 Token Efficiency**：严格遵循 **`DEC-07` 质量零退化前提**（不牺牲工作质量、只读与静态前缀契约），评估消除 MCP `carry_prime` 正文重复、改进 `ac verify` 安全失败摘录与单快照只读预算诊断。
-- **面板与可选生命周期 Hook**：拟将只读 `ac stats` 卡片接入 `ac ui`，并仅在基线依从度数据证实明确净收益后评估支持 Hook 宿主的 opt-in `Stop` 或限定路径 `PreToolUse` 片段。
+- **面板与可选生命周期 Hook**：拟将只读 `ac stats` 卡片接入 `ac ui`，并仅在基线依从度数据证实满足 **`DEC-07` 质量零退化前提**且具明确净收益后，再评估支持 Hook 宿主的 opt-in `Stop` 或限定路径 `PreToolUse` 片段。
 
 ---
 
