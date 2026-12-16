@@ -1,46 +1,50 @@
 # HANDOFF — AgentCarry（智续）
 
-- **Updated**: 2026-12-15 18:25 (+08:00)
-- **Stage**: **`@agentcarry/cli@1.4.1` 全渠道发布与实测归档收官（进入 7–14 天真实项目 Dogfooding 阶段）**
-- **Branch / Commit**: `main`（已推基线 `05426f8`，tag `v1.4.1`；工作树仅含本交接快照更新）
+- **Updated**: 2026-12-16 14:04 (+08:00)
+- **Stage**: **Step 0 文档减负与干净基线收口（三方设计评审裁决完成，准备启动 `ac backup` → `ac setup` 一键多宿主适配 → 本机先行 Dogfooding）**
+- **Branch / Commit**: `main`（本机全局保持 `ac@1.4.1`，尚未 `git push`）
 - **Workspace**: `<repo-root>`
 
-## 本次交接快照（2026-12-15 完成）
-> 历史阶段里程碑见 `docs/reviews/`，低频静态地图见 `PROJECT_SUMMARY.md`。
+## 本次交接快照（2026-12-15 — 2026-12-16 完成）
+> 历史阶段里程碑见 `docs/reviews/`，低频静态地图见 `PROJECT_SUMMARY.md`，待办状态见 `TASKS.md`。
 
-1. **`v1.5` Schema v8：任务基线锚点（`baseline_git_head_sha`）+ 人类预授权路径（`allowed_protected_paths_json`）**：
-   - **架构升级原因**：由 P1c 三模型真实实测数据驱动，同步化解两大张力——① 合规 Agent 在任务范围内合法扩展测试被 `PROTECTED_PATH_DIRTY` 卡死于非 TTY 环境；② 越界 Agent 通过 `git commit` 将修改的受保护测试“洗清”绕过 `dirty` 检查。经用户拍板采用 **方案 A（Schema v7 → v8 渐进迁移）**。
-   - **安全与向后兼容契约**：
-     - 新增 `tasks.baseline_git_head_sha`（创建/首次为 `ready` 任务设策略时锚定 `HEAD`）与 `tasks.allowed_protected_paths_json`（仅人类 TTY 审批可写、精确 POSIX 路径、禁止通配符/遍历及 `.agentcarry/*` / `.github/workflows/*`）；
-     - 严格解耦 `allowDirtyProtectedPaths`（一次性 `--allow-dirty-path`）与 `allowCommittedProtectedPaths`（仅人类持久化 `task.allowedProtectedPaths`），防止一次性标志绕过已提交受保护路径审计；
-     - `buildSanitizedGitEnv()` 强制设置 `GIT_NO_REPLACE_OBJECTS=1` 并剥离 `GIT_REPLACE_REF_BASE`，阻断 `git replace` 伪造基线 diff；
-     - `readLiveGitHeadSha()` 使用 `rev-parse --verify HEAD^{commit}` 验证提交对象真实存在，并结合 `symbolic-ref` + `show-ref --verify --quiet` 做语言无关真 `UNBORN` 判定，缺失对象/损坏引用/Git 超时一律 fail-closed；
-     - 历史 v4–v7 DB 保持只读命令零迁移兼容（`ac task list` / `ac prime` / `ac stats` / `ac ui`），v7 历史 `audit_events.after_json`（含带 `acceptanceCommand` 的 `createTask` 事件）幂等重放经由 `defaultBaselineGitHeadSha` 指纹分离 + `normalizeReplayedTaskRecord()` 自动补齐 v8 字段且不改写只追加审计表；
-     - 历史 `in_progress` 无基线任务在 `set-policy` 未传 `--refresh-baseline` 时保持 `null`（防隐式洗白），`ac verify` 显式提示基线审计未激活。
-2. **`ac ui` 只读治理统计与 `Prime Budget` 面板**：
-   - 导出 `computeScopedStatsInReadTx`，使 `GET /api/projects/:id` 与 `GET /api/projects/:id/stats` 在单一只读连接与单一 `BEGIN DEFERRED ... ROLLBACK` 事务快照内聚合，严格零写入、零 Schema 迁移；
-   - 服务启动默认固定 `options.cwd ?? process.cwd()`，默认 scope 解析仅用纯文件系统/Git 只读推导（零额外 SQLite 连接）直接匹配已加载 `scopes`；拒绝 `allScopes=1&scopeId=...` 冲突参数（HTTP 400）；前端纯 DOM `textContent` 渲染并引入单调请求序号防乱序覆盖与明确 `Events:` 时间窗标签。
-3. **全渠道发布、文档同步与真实 API 采样归档（`913a054` → `d509f7b` → `6428a2a` → `05426f8`）**：
-   - **3-OS CI 全绿**：修复 `test/v141-p0-verify-mcp-stats.test.ts` Linux 管道非阻塞截断偶发问题（`process.exitCode = 1`），`#49485941339` 与 `#49487646470` 连续两轮三平台全绿（`120/120` tests + `6/6` evals）。
-   - **上线与升级**：GitHub Release `v1.4.1` 与 npm `@agentcarry/cli@1.4.1` 均已发布生效，本机全局 `ac --version` 已升级至 `1.4.1`。
-   - **中英文项目介绍同步**：`README.md`、`README.zh-CN.md`、`docs/CAPABILITIES.md`、`docs/CAPABILITIES.zh-CN.md` 已同步 `v1.4.1` 安全能力、质量优先 Token 效率专节、`ac ui` 统计面板与 51-run 实测报告链接。
-   - **DeepSeek 真实 API Prompt Cache 采样**：归档于 `docs/reviews/2026-12-15-api-cache-smoke-report.md`（`P1C-NOISY-L2-RECALL`：`ac-cli` 4/4 PASS + **92.8% 真实缓存命中** + `5/5` 轨迹覆盖 + 现场拦截模型自提权 vs `treatment0` 0/4 FAIL）；`evals/agent-bench/harness.mjs` 已同步接入 `v1.4.1` `allowedProtectedPaths`。
-   - **双盲审计裁决单**：归档于 `docs/reviews/2026-12-15-v150-protected-path-ui-audit-card.md`。
-4. **2026-12-15 社区平台巡检与 X `v1.4.1` 阵地同步**：
-   - 全平台公开巡检完成（GitHub 1 star / 501 clones、npm 近 7 天 1,404 下载、Dev.to 6 reactions / 5 comments 无未读、掘金 45 阅读 / 1 赞、CSDN 334 阅读 / 4 赞 / 5 收藏、Reddit `r/ClaudeAI` `1yh3fbt` 仍在审核队列）；
-   - X `@cheah505` 已更新 Bio 至 `v1.4.1`，完成 3 条近 24h 工程向回复（`@MasoNKai720` / `@ehizarci` / `@apple168haha`），并发布与置顶新 `v1.4.1` 线程（主推 `2132771630657179850` + 自回复 `2132771632448262637`），已同步至 `docs/launch/monitor-targets.json`。
+1. **多视角记忆/上下文架构调研与 12 份外部评审裁决归档（`9e24ec2`）**：
+   - 经 DeepSeek / GLM-5.4 / OpenAI 4 轮共 12 份报告交叉裁决，锁定 `v1.5` 范围严格为 **`M1 + M2`**（Schema v8 零迁移、零 `project.toml` 新键、零新依赖、静态前缀 100% 字节不变、`DEC-07` 质量零退化）；3:0 否决 `SIM-DOGFOOD-14D` 仿真路线，改采高龄 DB 种子配方 `R1–R3` + 反事实夹具 `S12–S15`；`M3`（`1A′` 事件型防腐烂）与 `M4`（只读历史 CLI + 多 Worktree 可见性）明确排入 `v1.6`；永久禁区 `NO-04`~`NO-06` 已写入 `PROJECT_SUMMARY.md`。
+   - 详见 `docs/reviews/2026-12-15-memory-architecture-research-report.md` §8 与 `docs/reviews/2026-12-15-sim-dogfood-14d-feasibility-review-card.md`。
+2. **`[V15-M1-COUNTERFACTUAL-EVAL]` 评测底座排雷与四格表门禁（`c150f56`）**：
+   - 完成 `evals/agent-bench/` 5 颗真雷修复（白名单 env + 临时 HOME + 运行期内存持有 `oracle/` 磁盘零副本 + 信号/异常幂等恢复、`AC_BIN` 绑定与 `dist/` 全模块树 `dist-tree-v1` 构建摘要、严格单命令 `ac prime` 与逐行完整元数据匹配、精准首写与 `git status -z` 重命名解析、自然发现去剧透、`hook` 前置保缓存、`wallTimeMs` + `infraError` 分账）、`R1–R3` 配方、`S12–S15` 反事实夹具与 `cli.mjs four-cell` 零退化硬门禁。
+3. **`[V15-M2-FIRST-EDIT-L2]` 首写前 L2 交付闭环（`4d593d5`）**：
+   - 重排 `compilePrimeContext` 动态区优先级（保护 `active_handoff`、`in_progress`、显式/隐式焦点任务 `--task`/`handoff.taskId`、Top-1 Ready 保底，将匹配 L4 `scoped_l2` 提至普通 Ready 之前，受保护项不被剪枝提示反挤）；
+   - 剪枝通告披露被裁 L2/Ready/Suspended ID（含 `full`/`compact`/`compact_l2`/`compact_count`/`none` 临界降级且可选诊断不挤占真实条目）；
+   - 新增单目标只读规则补全页（`compileScopedL2RulesPage` / `primeScopedL2RulesPage`，`--path <file> --rules-page <n> [--rules-cursor <digest>]` 与 MCP `carry_prime` 等价、快照摘要防篡改、末页短尾优化、`RULES_PAGE_BUDGET_EXCEEDED` / `SINGLE_RULE_EXCEEDS_PAGE_BUDGET`）；
+   - 新增有条件单行存在性提示（`2A′`，无 L2 严格 0 字节，支持 `--no-l2-hint` / `include_l2_hint: false`）并扩展 `delta-reminder` 精准指纹（含 `prunedScopedL2: [{id, rev}]`、`activeScopedL2Count`、`unmatchedL2HintShown`、`focusTaskId`）；MCP 工具总数保持 7 个，新增入参均先扫密钥零回显且拒绝控制/Bidi/行分隔字符。
+4. **`PROC-01` 独立双盲代码审计全收敛（`d5a4029` → `38558a8` → `ab2c8bb` → `9b52c7f` → `117416c`）**：
+   - **GLM-5.4** 第 2 轮裁决 `PASS WITH MINOR FIXES`（Blocker 0 / High 0；1200 组预算 fuzz + 800 组分页 fuzz + 598 组 9→10 页扫描 0 违例），其 8 项小残余均已清零；
+   - **OpenAI** 经 6 轮定点终审正式签收 **`PASS`**（全部发现 100% `CLOSED`，新增问题 0，20/20 对照矩阵全过）；完整闭环账本归档于 `docs/reviews/2026-12-15-v15-m1-m2-code-audit-review-card.md`。
 
-## 最近验证
-- `npm run prepublishOnly` → exit 0（`typecheck` + **120/120 PASS**, 16 suites + **6/6 evals PASS**）
-- GitHub Actions 3-OS CI `#49485941339` & `#49487646470` → **3/3 OS PASS**（`ubuntu-latest` / `macos-latest` / `windows-latest`）
-- `node evals/agent-bench/self-test.mjs` → exit 0（ALL 6/6 CHECKS PASSED）
-- `ac --version` → `1.4.1`；`npm view @agentcarry/cli version` → `1.4.1`
-- `ac doctor` → OK（`errors=0, warnings=0, info=0`）；`git diff --check` 与零本机路径检查 → PASS
+## 最近验证（全部 PASS）
+- 红线边界（`9e24ec2..HEAD` 零迁移 / 零 manifest 键 / 零新依赖 / `git diff --check` / 零本机路径）→ `GUARDRAILS_OK`
+- `npm run typecheck` → exit 0
+- `npm test` → **133/133 PASS**（17 suites，0 fail，0 skipped；含 13 组 M2 专项与 v3–v8 旧库零迁移回归）
+- `npm run evals` → **6/6 PASS**（`CACHE_PREFIX_STABILITY` 100%）
+- `node evals/agent-bench/self-test.mjs` → **ALL 11/11 CHECKS PASSED**（含全部双盲审计回归哨兵）
+- `ac doctor` → OK（`errors=0, warnings=0, info=0`）；当前仓 `staticPrefixSha256` = `37f672f98be3978fe5dea8bf0726c6dbd9df90dff47c05ecd78b716a5d8040e9`（与改前逐字节一致）
 
-## 当前约束与原则
-- 严守 **`DEC-07`（Quality-First 质量零退化前提）**、Schema v8（向下只读兼容 v4–v7，无未知 `project.toml` 键）、`DEC-02`/`DEC-04`/`DEC-06` 与公开仓库零本机路径纪律。
-- `AC-014`（Pro E2EE 云同步）继续保持 `suspended`。
+## 当前约束与未决项
+- 严守 **`DEC-07`（质量零退化）**、Schema v8 零迁移、零 `project.toml` 新键、MCP 7 工具上限与公开仓库零本机路径纪律。
+- 本地 `main` 领先 `origin/main` 8 个提交（含 `M1 + M2` 与全部审计修复），尚未 `git push`；本机全局 `ac@1.4.1` 保持未覆写（保护 `DOGFOOD-14D` 纯基线）。
+- `AC-014`（Pro E2EE 云同步）继续保持 `suspended`；`V16-M3` / `V16-M4` 待 `v1.5` 闭环后立项。
+
+## 2026-12-16 平台巡检、三方设计裁决与 Step 0 基线收口
+
+- **社区平台巡检与 X 外联**：npm `@agentcarry/cli@1.4.1` 近 7 天 **1,617** 下载（较 12-15 +213）、掘金 **54** 阅读（+9）、CSDN **335** 阅读（+1）、Dev.to 6/5 无未读、Reddit `1yh3fbt` 仍待审；已通过 `browse` 发送 4 条 X 回复（`@dashen_wang` `2133066120991318159`、`@pradyum1916` `2133066196362854779`、`@ukrroot` `2133066271105393093`、`@kanishk04094` `2133066327015489835`，全部 200 OK）；私信箱需人工抽查。
+- **Codex / DeepSeek / GLM 三方设计评审与主脑交叉裁决**（归档于 `docs/reviews/2026-12-16-ac-architecture-and-capability-roadmap-review-card.md`）：
+  - 3:0 拍板「1 命令安全初始化 + 本机多宿主先行进入 Dogfooding」，砍掉 `ac onboard`、`ac export-docs`、默认 7 文档脚手架、第 8 MCP 工具 `carry_memory_search`；`PROC-02` 正式降级为可选重治理参考；
+  - 现场实测锁定：`node:sqlite` 原生顶层 `backup()` 实现 `ac backup`（先保护本机 2 个 v7 库 + 2 个 v8 库）；`codex`/`opencode`/`agy`/`pi` 4/4 原生 `mcp add/list/remove` CLI 实现全局无损安全适配；仓库内 `AGENTS.md` 受控标记块 + 3 个严格 JSON 合入 + `--uninstall`；
+  - 已完成 Step 0 文档减负与脱敏（修复 `docs/reviews/2026-12-16-cross-project-and-first-handoff-dogfood.md:16` 本机路径、`AGENTS.md` `ac prime --changed` 先手与 `.md` 使用表、`INDEX.md` 瘦身静态指针、`TASKS.md` 与 `PROJECT_SUMMARY.md` 同步）。
 
 ## 下一步第一动作（Next First Action）
-1. 进入 **7–14 天真实项目 Dogfooding**：用 `ac@1.4.1` 与 `ac ui` 的只读统计 / `Prime Budget` 面板跑日常多工具开发，观察真实拒绝分布与预算水位。
-2. 收集真实使用与社区反馈后，再数据驱动决定下一阶段立项方向（可选：Claude Code `Stop` / 限定 `PreToolUse` 防遗漏 Hook，或评估重启 `AC-014` 本地优先跨机 E2EE 同步设计）。
+- **AC Runtime Next**：`按三方裁决顺序实施 Step 1（ac backup + ac backup verify）与 Step 2（ac setup A1 仓库无损合入/--uninstall + A2 全局原生 CLI/TTY 一步确认/自检），通过全量单测与静态前缀校验后，再经授权备份本机 4 库并升级全局 ac 进入真实 Dogfooding。`
+1. 实施 **Step 1（`B-min`）**：基于 Node 24+ `node:sqlite` 原生 `backup()` 实现 `ac backup` 与 `ac backup verify` 及 WAL 并发/权限/防入库单测。
+2. 实施 **Step 2（`A1 + A2`）**：升级 `ac setup`（仓库内无损合入、`--uninstall`、本机 4 宿主原生 MCP CLI + 预检、TTY 一步 `[y/N]` 确认、配后自检）与 `doctor.ts` 降噪修正。
+3. 完成后汇报全部验收证据，经用户确认后再执行本机 4 库备份、候选构建全局升级与 5 宿主 Dogfooding 实测（`v1.5` live `four-cell --strict` 与发版随后推进）。

@@ -26,9 +26,13 @@ AgentCarry 是本地优先、跨工具中立、安全优先的 AI Agent 项目�
 | NO-05 | 不做时间衰减自动遗忘、自动 demote、基于 `verify` 通过率自动淘汰规则或模糊语义自动判冲突 | 稳定红线长期未触发不等于失效，误删/误裁违背 `DEC-07` | 记忆生命周期、防腐烂与冲突治理评审 |
 | NO-06 | 导出只读视图永不作为 `ac import` 来源、永不进入静态前缀，无实证不建多页 Wiki 或默认持久目录投影 | 防第二事实源、信任边界旁路与缓存污染（`DEC-02`/`DEC-06`） | 任何导出形态、Wiki 或历史检索提案 |
 | PROC-01 | 双盲审计由用户手动派单，不自动调用外部 Agent | 用户明确约定审计流程 | 阶段收尾审计 |
+| PROC-02 | （可选重治理参考）主动选择多文档强治理的项目可按单一权威路径、事实源分层、交接验证与提交授权执行；**不作为 AC 默认接入要求** | 防止 7 文档流程税反噬 AC 零摩擦体验，同时保留重治理项目实操教训（2026-12-16 三方交叉裁决） | 强治理项目按需参考 |
 
 ## 文档路由与验证
 
 - `AGENTS.md`：仓库规范；`HANDOFF.md`：当前交接；`TASKS.md`：任务与验收。
+- `docs/project-management-standard.md`：可选重治理项目文档同步与交接参考（`PROC-02`）。
+- `docs/ac-onboarding-scenarios.md`：大型项目中途接入与新项目从零部署 AC 的产品剧本及能力缺口。
+- `docs/ac-adoption-risk-register.md`：AC 采用风险登记（安全/状态生命周期/大项目 scope/团队/验证/UX/原型成熟度）与优先级建议。
 - `docs/project_proposal.md`：策划；`docs/research_report.md`：调研；`docs/reviews/`：历史评审。
 - 最小验证：`npm run typecheck`、`npm test`；基准：`npm run evals`。
