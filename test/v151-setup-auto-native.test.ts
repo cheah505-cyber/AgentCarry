@@ -1417,4 +1417,203 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
       rmSync(statesDir, { recursive: true, force: true });
     }
   });
+
+  it("recognizes real-world codex/agy/opencode/pi MCP list outputs while preserving strict conflict guards", () => {
+    // 1. Real `codex mcp list --json` default null/empty fields pass; non-null customized fields still fail closed.
+    const realCodexList = JSON.stringify([
+      {
+        name: "agentcarry",
+        enabled: true,
+        disabled_reason: null,
+        transport: {
+          type: "stdio",
+          command: "ac",
+          args: ["mcp"],
+          env: null,
+          env_vars: [],
+          cwd: null,
+        },
+        startup_timeout_sec: null,
+        tool_timeout_sec: null,
+        auth_status: "unsupported",
+      },
+    ]);
+    assert.equal(inspectJsonMcpList(realCodexList, "ac"), "already_configured");
+    assert.equal(
+      inspectJsonMcpList(realCodexList.replace('"tool_timeout_sec":null', '"tool_timeout_sec":123'), "ac"),
+      "conflict",
+    );
+    assert.equal(
+      inspectJsonMcpList(realCodexList.replace('"startup_timeout_sec":null', '"startup_timeout_sec":30'), "ac"),
+      "conflict",
+    );
+    assert.equal(
+      inspectJsonMcpList(realCodexList.replace('"cwd":null', '"cwd":"/tmp"'), "ac"),
+      "conflict",
+    );
+    assert.equal(
+      inspectJsonMcpList(realCodexList.replace('"disabled_reason":null', '"disabled_reason":"manual"'), "ac"),
+      "conflict",
+    );
+    assert.equal(
+      inspectJsonMcpList(realCodexList.replace('"auth_status":"unsupported"', '"auth_status":"oauth"'), "ac"),
+      "conflict",
+    );
+
+    // 2. Real `agy mcp list` 5-column table row passes; wrapper/extra tokens still fail closed.
+    assert.equal(
+      inspectTextMcpList(
+        "NAME        TYPE   STATUS   COMMAND/URL\nagentcarry  stdio  enabled  ac mcp\n",
+        "ac",
+      ),
+      "already_configured",
+    );
+    assert.equal(
+      inspectTextMcpList("agentcarry  stdio  enabled  ac mcp --extra\n", "ac"),
+      "conflict",
+    );
+    assert.equal(
+      inspectTextMcpList("agentcarry  stdio  wrapper  ac mcp\n", "ac"),
+      "conflict",
+    );
+
+    // 3. Real `pi mcp list --json` string transport + default metadata passes; custom exposure/scope/transport fails closed.
+    const realPiList = JSON.stringify([
+      {
+        name: "agentcarry",
+        scope: "global",
+        source: "/tmp/example/.pi/agent/mcp.json",
+        enabled: true,
+        exposure: "codemode",
+        transport: "ac mcp",
+        state: "connected",
+        tools: ["carry_prime", "carry_handoff_show"],
+      },
+    ]);
+    assert.equal(inspectJsonMcpList(realPiList, "ac"), "already_configured");
+    assert.equal(
+      inspectJsonMcpList(realPiList.replace('"exposure":"codemode"', '"exposure":"direct"'), "ac"),
+      "conflict",
+    );
+    assert.equal(
+      inspectJsonMcpList(realPiList.replace('"scope":"global"', '"scope":"project"'), "ac"),
+      "conflict",
+    );
+    assert.equal(
+      inspectJsonMcpList(realPiList.replace('"transport":"ac mcp"', '"transport":"ac mcp --custom"'), "ac"),
+      "conflict",
+    );
+    assert.equal(
+      inspectJsonMcpList(
+        JSON.stringify([{ name: "agentcarry", command: "other", transport: "ac mcp" }]),
+        "ac",
+      ),
+      "conflict",
+    );
+
+    // 4. Real `opencode mcp list` leading status glyph (`✓ agentcarry  connected`) requires exact opencode.json corroboration.
+    assert.equal(inspectTextMcpList("✓ agentcarry  connected\n", "ac"), "conflict");
+    assert.equal(inspectTextMcpList("✓ agentcarry  custom-cmd mcp\n", "ac"), "conflict");
+
+    const fakeHome = mkdtempSync(join(tmpdir(), "ac-real-oc-home-"));
+    const fakeBin = mkdtempSync(join(tmpdir(), "ac-real-oc-bin-"));
+    try {
+      const ocDir = join(fakeHome, ".config", "opencode");
+      mkdirSync(ocDir, { recursive: true });
+      const ocJsonPath = join(ocDir, "opencode.json");
+      writeFileSync(
+        ocJsonPath,
+        `${JSON.stringify({ mcp: { servers: { agentcarry: { type: "local", command: ["ac", "mcp"] } } } }, null, 2)}\n`,
+        "utf8",
+      );
+      const fakeOc = join(fakeBin, "opencode");
+      writeFileSync(fakeOc, "#!/bin/sh\nprintf '✓ agentcarry  connected\\n'\n", "utf8");
+      chmodSync(fakeOc, 0o755);
+
+      const probeOk = probeNativeHostMcp({
+        hostId: "opencode",
+        binaryPath: fakeOc,
+        homeDir: fakeHome,
+        command: "ac",
+      });
+      assert.equal(probeOk.state, "already_configured");
+
+      // Contradictory dual OpenCode definitions (both mcp.servers.agentcarry and mcp.agentcarry) must conflict.
+      writeFileSync(
+        ocJsonPath,
+        `${JSON.stringify(
+          {
+            mcp: {
+              agentcarry: { type: "local", command: ["other", "mcp"] },
+              servers: { agentcarry: { type: "local", command: ["ac", "mcp"] } },
+            },
+          },
+          null,
+          2,
+        )}\n`,
+        "utf8",
+      );
+      const probeDual = probeNativeHostMcp({
+        hostId: "opencode",
+        binaryPath: fakeOc,
+        homeDir: fakeHome,
+        command: "ac",
+      });
+      assert.equal(probeDual.state, "conflict");
+    } finally {
+      rmSync(fakeHome, { recursive: true, force: true });
+      rmSync(fakeBin, { recursive: true, force: true });
+    }
+  });
+
+  it("does not auto-create .gemini/settings.json when only ~/.gemini/settings.json exists without gemini binary", () => {
+    const repo = createTempGitRepo("ac-setup-gemini-noise-");
+    const fakeHome = mkdtempSync(join(tmpdir(), "ac-setup-gemini-home-"));
+    const fakeAcHome = mkdtempSync(join(tmpdir(), "ac-setup-gemini-achome-"));
+    const fakeBin = mkdtempSync(join(tmpdir(), "ac-setup-gemini-bin-"));
+    try {
+      mkdirSync(join(fakeHome, ".gemini"), { recursive: true });
+      writeFileSync(join(fakeHome, ".gemini", "settings.json"), "{}\n", "utf8");
+
+      const implicitInspect = inspectSetup({
+        cwd: repo,
+        homeDir: fakeHome,
+        agentCarryHomeDir: fakeAcHome,
+        pathEnv: fakeBin,
+      });
+      const implicitGemini = implicitInspect.actions.find((a) => a.id === "host-gemini-mcp");
+      assert.equal(implicitGemini?.status, "manual_only");
+
+      // Explicit --host gemini-cli still creates .gemini/settings.json as ready_to_apply.
+      const explicitInspect = inspectSetup({
+        cwd: repo,
+        homeDir: fakeHome,
+        agentCarryHomeDir: fakeAcHome,
+        pathEnv: fakeBin,
+        hosts: ["gemini-cli"],
+      });
+      const explicitGemini = explicitInspect.actions.find((a) => a.id === "host-gemini-mcp");
+      assert.equal(explicitGemini?.status, "ready_to_apply");
+
+      // Presence of real `gemini` binary also plans ready_to_apply.
+      const fakeGeminiBin = join(fakeBin, process.platform === "win32" ? "gemini.cmd" : "gemini");
+      writeFileSync(fakeGeminiBin, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n", "utf8");
+      if (process.platform !== "win32") {
+        chmodSync(fakeGeminiBin, 0o755);
+      }
+      const binInspect = inspectSetup({
+        cwd: repo,
+        homeDir: fakeHome,
+        agentCarryHomeDir: fakeAcHome,
+        pathEnv: fakeBin,
+      });
+      const binGemini = binInspect.actions.find((a) => a.id === "host-gemini-mcp");
+      assert.equal(binGemini?.status, "ready_to_apply");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(fakeHome, { recursive: true, force: true });
+      rmSync(fakeAcHome, { recursive: true, force: true });
+      rmSync(fakeBin, { recursive: true, force: true });
+    }
+  });
 });

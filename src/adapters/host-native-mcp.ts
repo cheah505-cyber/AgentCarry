@@ -280,12 +280,32 @@ const ALLOWED_SAFE_MCP_ENTRY_KEYS = new Set([
   "args",
   "enabled",
   "disabled",
+  "disabled_reason",
   "status",
+  "state",
   "connected",
   "scope",
   "source",
+  "exposure",
+  "tools",
+  "cwd",
+  "startup_timeout_sec",
+  "tool_timeout_sec",
+  "auth_status",
   "env",
   "env_vars",
+]);
+
+const ALLOWED_SAFE_MCP_RUNTIME_STATES = new Set([
+  "connected",
+  "disconnected",
+  "starting",
+  "stopped",
+  "idle",
+  "error",
+  "ready",
+  "enabled",
+  "disabled",
 ]);
 
 function hasOnlySafeManagedMcpKeys(obj: Record<string, unknown>, allowNestedTransport: boolean): boolean {
@@ -311,12 +331,50 @@ function hasOnlySafeManagedMcpKeys(obj: Record<string, unknown>, allowNestedTran
           return false;
         }
       }
+    } else if (
+      key === "disabled_reason" ||
+      key === "cwd" ||
+      key === "startup_timeout_sec" ||
+      key === "tool_timeout_sec"
+    ) {
+      // Real `codex mcp list --json` emits explicit `null` defaults; any non-null value is customized (R2-B1).
+      if (val !== undefined && val !== null) {
+        return false;
+      }
+    } else if (key === "auth_status") {
+      if (val !== undefined && val !== null && val !== "unsupported") {
+        return false;
+      }
     } else if (key === "type") {
       if (val !== undefined && val !== "stdio" && val !== "local") {
         return false;
       }
     } else if (key === "enabled" || key === "disabled" || key === "connected") {
       if (val !== undefined && typeof val !== "boolean") {
+        return false;
+      }
+    } else if (key === "state") {
+      if (val !== undefined && (typeof val !== "string" || !ALLOWED_SAFE_MCP_RUNTIME_STATES.has(val.toLowerCase()))) {
+        return false;
+      }
+    } else if (key === "exposure") {
+      // Pi's default exposure mode is "codemode"; customized exposure modes must be preserved as conflicts.
+      if (val !== undefined && val !== "codemode") {
+        return false;
+      }
+    } else if (key === "scope") {
+      if (val !== undefined && val !== "global" && val !== "user") {
+        return false;
+      }
+    } else if (key === "source") {
+      if (val !== undefined && (typeof val !== "string" || val.trim().length === 0)) {
+        return false;
+      }
+    } else if (key === "tools") {
+      if (
+        val !== undefined &&
+        (!Array.isArray(val) || !val.every((item) => typeof item === "string" && item.trim().length > 0))
+      ) {
         return false;
       }
     }
@@ -354,11 +412,27 @@ export function inspectJsonMcpList(
       entry.transport !== null &&
       typeof entry.transport === "object" &&
       !Array.isArray(entry.transport);
-    if (entry.transport !== undefined && !hasTransportObj) {
+    const hasTransportString = typeof entry.transport === "string";
+    if (entry.transport !== undefined && !hasTransportObj && !hasTransportString) {
       return "conflict";
     }
     if (!hasOnlySafeManagedMcpKeys(entry, true)) {
       return "conflict";
+    }
+
+    if (hasTransportString) {
+      // Real `pi mcp list --json` reports stdio command as `"transport": "ac mcp"` without outer command/args/env.
+      if (
+        entry.command !== undefined ||
+        entry.args !== undefined ||
+        entry.env !== undefined ||
+        entry.env_vars !== undefined
+      ) {
+        return "conflict";
+      }
+      return matchesExpectedAcCommand(entry.transport, undefined, expectedCommand)
+        ? "already_configured"
+        : "conflict";
     }
 
     let cmdTarget: Record<string, unknown>;
@@ -489,9 +563,19 @@ function classifyTextMcpListInternal(
     // Lock server name strictly to column 0 (tokens[0]) and exact command tokens with ZERO
     // wrapper commands and ZERO trailing custom tokens (closes R2-B1: `other agentcarry mcp`,
     // `agentcarry mcp`, `agentcarry wrapper ac mcp`, `agentcarry ac mcp [custom]`).
+    // Real `opencode mcp list` prints a leading status glyph (`✓ agentcarry  connected`) with no
+    // command column: treat strictly as `ambiguous` so exact opencode.json corroboration is still required.
+    const isStatusOnlyToken = (t: string): boolean =>
+      /^\((?:connected|disconnected|enabled|disabled|running|stopped|stdio|local|ok|ready|status:[^)]+)\)$/i.test(t) ||
+      /^(?:connected|disconnected|enabled|disabled|running|stopped|stdio|local|ok|ready|status:?|[-|•✓✗]+)$/i.test(t);
     const isNameAtCol0 = /^agentcarry[:=]?$/i.test(tokens[0]!);
     if (!isNameAtCol0) {
-      result = "conflict";
+      const isLeadingGlyphStatusLine =
+        tokens.length >= 2 &&
+        /^[✓✔✗✘•●○*-]$/.test(tokens[0]!) &&
+        /^agentcarry[:=]?$/i.test(tokens[1]!) &&
+        tokens.slice(2).every(isStatusOnlyToken);
+      result = isLeadingGlyphStatusLine ? "ambiguous" : "conflict";
       continue;
     }
 
@@ -503,19 +587,20 @@ function classifyTextMcpListInternal(
       /^(?:stdio|local|\||-|:)$/i.test(rest[0]!) &&
       allowedCmds.has(rest[1]!) &&
       rest[2] === "mcp";
+    // Real `agy mcp list` table format: `agentcarry  stdio  enabled  ac mcp`
+    const isExactFiveToken =
+      rest.length === 4 &&
+      /^(?:stdio|local)$/i.test(rest[0]!) &&
+      /^(?:enabled|disabled|connected|disconnected|running|stopped|active|ready|ok)$/i.test(rest[1]!) &&
+      allowedCmds.has(rest[2]!) &&
+      rest[3] === "mcp";
 
-    if (isExactThreeToken || isExactFourToken) {
+    if (isExactThreeToken || isExactFourToken || isExactFiveToken) {
       result = "already_configured";
       continue;
     }
 
-    const looksStatusOnly =
-      rest.length === 0 ||
-      rest.every(
-        (t) =>
-          /^\((?:connected|disconnected|enabled|disabled|running|stopped|stdio|local|ok|ready|status:[^)]+)\)$/i.test(t) ||
-          /^(?:connected|disconnected|enabled|disabled|running|stopped|stdio|local|ok|ready|status:?|[-|•✓✗]+)$/i.test(t),
-      );
+    const looksStatusOnly = rest.length === 0 || rest.every(isStatusOnlyToken);
     result = looksStatusOnly ? "ambiguous" : "conflict";
   }
 
@@ -574,12 +659,23 @@ function probeConfigFileFallback(
       const mcp = parsed.mcp;
       if (mcp && typeof mcp === "object" && !Array.isArray(mcp)) {
         const mcpObj = mcp as Record<string, unknown>;
-        const container =
+        const serversObj =
           mcpObj.servers && typeof mcpObj.servers === "object" && !Array.isArray(mcpObj.servers)
             ? (mcpObj.servers as Record<string, unknown>)
-            : mcpObj;
-        if (Object.prototype.hasOwnProperty.call(container, "agentcarry")) {
-          return isExactManagedOpenCodeEntry(container.agentcarry, expectedCommand)
+            : null;
+        const hasInServers =
+          serversObj !== null && Object.prototype.hasOwnProperty.call(serversObj, "agentcarry");
+        const hasDirect = Object.prototype.hasOwnProperty.call(mcpObj, "agentcarry");
+        if (hasInServers && hasDirect) {
+          return "conflict";
+        }
+        if (hasInServers && serversObj) {
+          return isExactManagedOpenCodeEntry(serversObj.agentcarry, expectedCommand)
+            ? "already_configured"
+            : "conflict";
+        }
+        if (hasDirect) {
+          return isExactManagedOpenCodeEntry(mcpObj.agentcarry, expectedCommand)
             ? "already_configured"
             : "conflict";
         }
@@ -974,20 +1070,24 @@ export function applyNativeHostMcpRemove(args: {
         };
       }
       const mcpObj = { ...(parsed.mcp as Record<string, unknown>) };
+      const serversObj =
+        mcpObj.servers && typeof mcpObj.servers === "object" && !Array.isArray(mcpObj.servers)
+          ? (mcpObj.servers as Record<string, unknown>)
+          : null;
+      const hasInServers =
+        serversObj !== null && Object.prototype.hasOwnProperty.call(serversObj, "agentcarry");
+      const hasDirect = Object.prototype.hasOwnProperty.call(mcpObj, "agentcarry");
       let removed = false;
-      if (
-        mcpObj.servers &&
-        typeof mcpObj.servers === "object" &&
-        !Array.isArray(mcpObj.servers) &&
-        Object.prototype.hasOwnProperty.call(mcpObj.servers, "agentcarry")
-      ) {
-        const servers = { ...(mcpObj.servers as Record<string, unknown>) };
+      if (hasInServers && hasDirect) {
+        removed = false;
+      } else if (hasInServers && serversObj) {
+        const servers = { ...serversObj };
         if (isExactManagedOpenCodeEntry(servers.agentcarry, args.command)) {
           delete servers.agentcarry;
           mcpObj.servers = servers;
           removed = true;
         }
-      } else if (Object.prototype.hasOwnProperty.call(mcpObj, "agentcarry")) {
+      } else if (hasDirect) {
         if (isExactManagedOpenCodeEntry(mcpObj.agentcarry, args.command)) {
           delete mcpObj.agentcarry;
           removed = true;

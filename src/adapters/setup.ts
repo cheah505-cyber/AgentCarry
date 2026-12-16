@@ -1018,20 +1018,38 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
       const rel = ".gemini/settings.json";
       const targetPath = join(repoRoot, ".gemini", "settings.json");
       const presence = probeRepoFilePresence(repoRoot, rel);
+      const hostInfo = detectedById.get(hostId);
+      const explicitlySelected = options.hosts !== undefined && options.hosts.includes("gemini-cli");
+      const hasGeminiBinary = Boolean(hostInfo?.binaryPath);
+      const hasRepoGeminiMarker = Boolean(hostInfo?.signals.some((s) => s.startsWith("repo:")));
       if (presence === "missing") {
-        actions.push({
-          id: "host-gemini-mcp",
-          kind: "write_gemini_mcp",
-          hostId,
-          scope: "repo",
-          targetPath,
-          status: "ready_to_apply",
-          summary: "Create project-local Gemini CLI MCP config (.gemini/settings.json, trust: false).",
-          manualCommand: "ac adapter gemini-config",
-          contentToWrite: renderGeminiCliConfig({ command }),
-          authorizedRoot: repoRoot,
-          relativeTarget: rel,
-        });
+        if (!explicitlySelected && !hasGeminiBinary && !hasRepoGeminiMarker) {
+          actions.push({
+            id: "host-gemini-mcp",
+            kind: "write_gemini_mcp",
+            hostId,
+            scope: "manual",
+            targetPath,
+            status: "manual_only",
+            summary:
+              "Gemini CLI binary not detected (only ~/.gemini/settings.json found); pass `--host gemini-cli` to create .gemini/settings.json.",
+            manualCommand: "ac setup --apply --host gemini-cli",
+          });
+        } else {
+          actions.push({
+            id: "host-gemini-mcp",
+            kind: "write_gemini_mcp",
+            hostId,
+            scope: "repo",
+            targetPath,
+            status: "ready_to_apply",
+            summary: "Create project-local Gemini CLI MCP config (.gemini/settings.json, trust: false).",
+            manualCommand: "ac adapter gemini-config",
+            contentToWrite: renderGeminiCliConfig({ command }),
+            authorizedRoot: repoRoot,
+            relativeTarget: rel,
+          });
+        }
       } else if (presence === "unsafe_symlink") {
         actions.push({
           id: "host-gemini-mcp",
