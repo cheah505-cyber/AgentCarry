@@ -10,6 +10,10 @@ import {
   runMcpCliAsync,
 } from "./commands/adapter-commands.js";
 import {
+  parseBackupCliArgs,
+  runBackupCliAsync,
+} from "./commands/backup-command.js";
+import {
   handleHibernateCommand,
   handleWakeCommand,
 } from "./commands/capsule-commands.js";
@@ -33,8 +37,10 @@ import { CLI_VERSION, DEFAULT_IO, type CliIo, type HumanApprovalRequest } from "
 
 export {
   CLI_VERSION,
+  parseBackupCliArgs,
   parseMcpCliArgs,
   parseUiCliArgs,
+  runBackupCliAsync,
   runMcpCliAsync,
   runUiCliAsync,
   type CliIo,
@@ -55,6 +61,7 @@ Global Options:
 Commands:
   init             Initialize .agentcarry/project.toml and bind current Git worktree/ref scope
   setup            Detect installed hosts, repo & skill state, and safely apply onboarding plan (read-only by default)
+  backup           Create or verify a consistent single-file SQLite backup + SHA-256 manifest (verify)
   prime            Compile cache-friendly L1 static prefix + dynamic scope tail
   export-index     One-way read-only export of .agentcarry/PROJECT_INDEX.md from SQLite state
   hibernate        Hibernate bound project into a <=500-token cold-start capsule
@@ -160,6 +167,18 @@ export function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): number 
     return handleColdreadCommand(rest, io);
   }
 
+  if (first === "backup") {
+    const parsed = parseBackupCliArgs(rest, io);
+    if (parsed.kind === "help") {
+      return 0;
+    }
+    if (parsed.kind === "error") {
+      return parsed.exitCode;
+    }
+    io.stderr('Use CLI binary entrypoint ("ac backup") or runBackupCliAsync() to run SQLite backups.\n');
+    return 1;
+  }
+
   if (first === "mcp") {
     const parsed = parseMcpCliArgs(rest, io);
     if (parsed.kind === "help") {
@@ -198,7 +217,13 @@ if (invokedPath) {
   }
   if (import.meta.url === resolvedHref) {
     const cliArgs = process.argv.slice(2);
-    if (cliArgs[0] === "mcp") {
+    if (cliArgs[0] === "backup") {
+      void runBackupCliAsync(cliArgs.slice(1), DEFAULT_IO).then((code) => {
+        if (code !== 0) {
+          process.exitCode = code;
+        }
+      });
+    } else if (cliArgs[0] === "mcp") {
       void runMcpCliAsync(cliArgs.slice(1)).then((code) => {
         if (code !== 0) {
           process.exitCode = code;

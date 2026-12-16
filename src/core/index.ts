@@ -126,6 +126,7 @@ export {
   readSmallRegularBytesUnderRoot,
   readSmallRegularFileNoFollow,
   readSmallRegularFileUnderRoot,
+  removeExistingFileUnderRoot,
   replaceExistingFileUnderRoot,
   resolveCanonicalPath,
   type RegularFileReadResult,
@@ -381,3 +382,19 @@ export {
   type ScopedPrimeBudgetStats,
   type ScopedStatsSummary,
 } from "./stats/stats.js";
+export {
+  BACKUP_FORMAT_VERSION,
+  BackupError,
+  assertNoSymlinkPathPrefix,
+  createProjectBackup,
+  ensureSafeOutOfGitBackupDir,
+  isPathInsideAnyGitRepository,
+  verifyProjectBackup,
+  type BackupErrorCode,
+  type BackupManifest,
+  type BackupScopeSummary,
+  type CreateProjectBackupOptions,
+  type CreateProjectBackupResult,
+  type VerifyProjectBackupOptions,
+  type VerifyProjectBackupResult,
+} from "./backup/backup.js";

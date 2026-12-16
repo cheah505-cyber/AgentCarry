@@ -3,6 +3,7 @@ import {
   closeSync,
   constants,
   existsSync,
+  fchmodSync,
   fstatSync,
   linkSync,
   lstatSync,
@@ -626,22 +627,25 @@ export function replaceExistingFileUnderRoot(args: {
 
       const tmpFd = openSync(tmpViaFd, writeFlags, fileMode);
       try {
-        const tmpActual = realpathSync.native(`/proc/self/fd/${tmpFd}`);
-        if (!isPathInsideRoot(tmpActual, args.authorizedRootPath)) {
-          throw new PathEscapeError(
-            `Temporary replace file "${tmpActual}" escaped "${args.authorizedRootPath}"`,
-          );
+        try {
+          const tmpActual = realpathSync.native(`/proc/self/fd/${tmpFd}`);
+          if (!isPathInsideRoot(tmpActual, args.authorizedRootPath)) {
+            throw new PathEscapeError(
+              `Temporary replace file "${tmpActual}" escaped "${args.authorizedRootPath}"`,
+            );
+          }
+          const bytes = Buffer.from(args.content, "utf8");
+          let offset = 0;
+          while (offset < bytes.length) {
+            offset += writeSync(tmpFd, bytes, offset, bytes.length - offset);
+          }
+          if (process.platform !== "win32") {
+            fchmodSync(tmpFd, fileMode);
+          }
+        } finally {
+          closeSync(tmpFd);
         }
-        const bytes = Buffer.from(args.content, "utf8");
-        let offset = 0;
-        while (offset < bytes.length) {
-          offset += writeSync(tmpFd, bytes, offset, bytes.length - offset);
-        }
-      } finally {
-        closeSync(tmpFd);
-      }
 
-      try {
         assertTargetUnchangedAtPath(targetViaFd);
         renameSync(tmpViaFd, targetViaFd);
       } catch (error) {
@@ -669,8 +673,8 @@ export function replaceExistingFileUnderRoot(args: {
   assertTargetUnchangedAtPath(targetPath);
   const dirPath = dirname(targetPath);
   const tmpPath = join(dirPath, tmpName);
-  writeFileSync(tmpPath, args.content, { encoding: "utf8", mode: fileMode, flag: "wx" });
   try {
+    writeFileSync(tmpPath, args.content, { encoding: "utf8", mode: fileMode, flag: "wx" });
     assertTargetUnchangedAtPath(targetPath);
     renameSync(tmpPath, targetPath);
   } catch (error) {
@@ -681,5 +685,71 @@ export function replaceExistingFileUnderRoot(args: {
     }
     throw error;
   }
+  return targetPath;
+}
+
+/**
+ * Safely deletes an existing verified regular file under `authorizedRootPath` ONLY if its
+ * current `(dev, ino)` and raw content SHA-256 still match the verified snapshot, using a
+ * kernel-pinned directory descriptor on Linux (closes B-06 / L10).
+ */
+export function removeExistingFileUnderRoot(args: {
+  readonly authorizedRootPath: string;
+  readonly relativeTarget: string;
+  readonly expectedDev: number;
+  readonly expectedIno: number;
+  readonly expectedContentSha256: string;
+  readonly maxCheckBytes?: number;
+}): string {
+  if (!isAbsolute(args.authorizedRootPath)) {
+    throw new PathEscapeError(`Authorized root must be absolute: "${args.authorizedRootPath}"`);
+  }
+  const segments = splitSafeRelativeTarget(args.relativeTarget);
+  const dirSegments = segments.slice(0, -1);
+  const fileName = segments[segments.length - 1]!;
+  const expectedPath = join(args.authorizedRootPath, ...segments);
+  const maxCheckBytes = args.maxCheckBytes ?? 1024 * 1024;
+
+  const assertUnchanged = (targetPathToCheck: string): void => {
+    const fd = openNonBlockingNoFollow(targetPathToCheck);
+    try {
+      const latest = readBoundedBytesFromFd(fd, expectedPath, maxCheckBytes, { allowEmpty: true });
+      if (latest.dev !== args.expectedDev || latest.ino !== args.expectedIno) {
+        throw new UnsafeFileError(
+          "TARGET_MODIFIED_CONCURRENTLY",
+          `Target file "${expectedPath}" changed inode concurrently before delete`,
+        );
+      }
+      if (latest.contentSha256 !== args.expectedContentSha256) {
+        throw new UnsafeFileError(
+          "TARGET_MODIFIED_CONCURRENTLY",
+          `Target file "${expectedPath}" was modified concurrently before delete`,
+        );
+      }
+    } finally {
+      closeSync(fd);
+    }
+  };
+
+  if (supportsProcSelfFd()) {
+    const { dirFd } = openPinnedDirectoryOnLinux(args.authorizedRootPath, dirSegments);
+    const targetViaFd = `/proc/self/fd/${dirFd}/${fileName}`;
+    try {
+      assertUnchanged(targetViaFd);
+      unlinkSync(targetViaFd);
+      return expectedPath;
+    } finally {
+      closeSync(dirFd);
+    }
+  }
+
+  if (lstatSync(args.authorizedRootPath).isSymbolicLink()) {
+    throw new PathEscapeError(
+      `Refusing to remove through symlinked authorized root "${args.authorizedRootPath}"`,
+    );
+  }
+  const targetPath = assertNoSymlinkSegments(args.authorizedRootPath, args.relativeTarget);
+  assertUnchanged(targetPath);
+  unlinkSync(targetPath);
   return targetPath;
 }
