@@ -182,3 +182,5 @@
   1. 当期望规则含完整 `triggerCond` 与 `originWhy`（所有真实 harness 夹具均携带）时，直接要求 `bodyAndTail === "${expectedBody} (trigger: ${expectedTrigger} | why: ${expectedWhy})"` 逐字精确相等，零分隔符歧义；
   2. 当仅提供最小三元组 `{ entryId, title, body }` 时，严格校验 `triggerPart` 不得含 `" (trigger: "` 且不存在重复 `" | why: "`（歧义一律 fail-closed）；
   3. `evals/agent-bench/self-test.mjs` 新增 `Run tests. (trigger: release) only` Markdown + JSON 拒绝断言及完整元数据精确命中断言。
+- **OpenAI 第 6 轮单点终审正式签收（`117416c`）**：**`PASS`**（`R4-01 CLOSED`，关闭 1/1，新增问题 **0**，Markdown + JSON 共 20/20 对照矩阵全过，`git diff --check` exit 0）。
+- **双盲审计终态**：GLM-5.4（第 2 轮 `PASS WITH MINOR FIXES` 且全部 8 项残余已于 `38558a8` 清零）+ OpenAI（第 6 轮正式 **`PASS`**），`v1.5`（`M1 + M2`）`PROC-01` 代码审计全面收敛。
