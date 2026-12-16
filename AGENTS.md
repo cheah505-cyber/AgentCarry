@@ -26,6 +26,7 @@
 - **确定性安全优先（`DEC-04`）**：安全边界由代码与 Hook 强制执行，绝不依赖 Prompt 软约束；绝不把 `project_id` 暴露给模型自由跨项目切换；非交互环境绝不静默改全局宿主配置。
 - **防膨胀铁律（`DEC-06`）**：写入规则须附带 `origin_why` 与 `trigger_cond`；已废弃决策只标 `superseded`；严守 `ac prime` 静态前缀 `staticPrefixSha256` 逐字节稳定、零 `project.toml` 破坏性新键与 MCP 7 工具上限。
 - **验证与授权闭环**：声称完成前必须跑通确定性测试/检查并给出实测结果；受保护路径须在 `ac verify` 前干净提交，人工验收政策须在交互 TTY 由人确认；提交、推送、改写历史、升级全局 `ac` 或修改全局宿主配置均须明确授权。
+- **报告归档**：审计、评审、巡检、复盘与验收类完整报告统一写 Markdown 存至 `~/Documents/YYYY-MM-DD-<topic>.md`，不污染 Git 工作树；仅在需要时将脱敏精简裁决同步至 `docs/reviews/`。
 - **可选重治理参考（`PROC-02`）**：`docs/project-management-standard.md` 仅供主动选择强文档治理的项目参考，不作为 AC 默认接入要求。
 
 ## AgentCarry Continuity & Governance Bridge
