@@ -215,7 +215,8 @@ describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and
         pathEnv: "",
       });
       assert.equal(removed.failedCount, 0);
-      assert.equal(removed.removedCount, 4); // AGENTS.md + claude + cursor + gemini
+      assert.equal(removed.removedCount, 5); // AGENTS.md + claude + cursor mcp + cursor rules + gemini
+      assert.equal(existsSync(join(repo, ".cursor", "rules", "agentcarry.mdc")), false);
       assert.equal(
         readFileSync(join(repo, "AGENTS.md"), "utf8"),
         "# Repo Guide\r\nUser edited AFTER setup.\r\n",
@@ -1401,8 +1402,9 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         hosts: ["cursor"],
       });
       assert.equal(scopedUninst.failedCount, 0);
-      assert.equal(scopedUninst.removedCount, 1);
+      assert.equal(scopedUninst.removedCount, 2); // .cursor/mcp.json + .cursor/rules/agentcarry.mdc
       assert.equal(existsSync(cursorPath), false);
+      assert.equal(existsSync(join(repo, ".cursor", "rules", "agentcarry.mdc")), false);
       assert.equal(statSync(claudePath).ino, claudeIno);
       assert.equal(statSync(geminiPath).ino, geminiIno);
       assert.equal(statSync(agentsPath).ino, agentsIno);
@@ -1609,6 +1611,294 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
       });
       const binGemini = binInspect.actions.find((a) => a.id === "host-gemini-mcp");
       assert.equal(binGemini?.status, "ready_to_apply");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(fakeHome, { recursive: true, force: true });
+      rmSync(fakeAcHome, { recursive: true, force: true });
+      rmSync(fakeBin, { recursive: true, force: true });
+    }
+  });
+
+  it("cleanly uninstalls fresh Claude Code hook and Cursor .mdc while preserving customized ones, and supports native global MCP for claude/gemini/copilot/grok", () => {
+    const repo = createTempGitRepo("ac-setup-p0p1-");
+    const fakeHome = mkdtempSync(join(tmpdir(), "ac-setup-p0p1-home-"));
+    const fakeAcHome = mkdtempSync(join(tmpdir(), "ac-setup-p0p1-achome-"));
+    const fakeBin = mkdtempSync(join(tmpdir(), "ac-setup-p0p1-bin-"));
+    try {
+      // 1. P0 Bug #1 & #2: Fresh Claude Code hook (`matcher: "startup|resume|compact|clear|fork"`) and Cursor `.mdc` uninstall cleanly!
+      const applied = applySetup({
+        cwd: repo,
+        homeDir: fakeHome,
+        agentCarryHomeDir: fakeAcHome,
+        pathEnv: "",
+        includeSkill: false,
+        hosts: ["claude-code", "cursor"],
+      });
+      assert.equal(applied.failedCount, 0);
+      assert.equal(existsSync(join(repo, ".claude", "settings.local.json")), true);
+      assert.equal(existsSync(join(repo, ".cursor", "mcp.json")), true);
+      assert.equal(existsSync(join(repo, ".cursor", "rules", "agentcarry.mdc")), true);
+
+      const uninstClaude = uninstallSetup({
+        cwd: repo,
+        homeDir: fakeHome,
+        agentCarryHomeDir: fakeAcHome,
+        pathEnv: "",
+        hosts: ["claude-code"],
+      });
+      assert.equal(uninstClaude.failedCount, 0);
+      assert.equal(uninstClaude.manualCount, 0);
+      assert.equal(uninstClaude.removedCount, 1);
+      assert.equal(existsSync(join(repo, ".claude", "settings.local.json")), false);
+
+      // Customized matcher in Claude hook must still fail closed to manual_required.
+      const customClaudeHook = JSON.stringify(
+        {
+          hooks: {
+            SessionStart: [
+              { matcher: "startup", hooks: [{ type: "command", command: "ac hook claude-session-start" }] },
+            ],
+          },
+        },
+        null,
+        2,
+      );
+      assert.equal(inspectClaudeHookJsonUninstall(customClaudeHook, "ac").status, "manual_required");
+
+      // Customized Cursor `.mdc` must NOT be deleted on uninstall.
+      const customMdc = `${readFileSync(join(repo, ".cursor", "rules", "agentcarry.mdc"), "utf8")}\nUser custom note.\n`;
+      writeFileSync(join(repo, ".cursor", "rules", "agentcarry.mdc"), customMdc, "utf8");
+      const uninstCursor = uninstallSetup({
+        cwd: repo,
+        homeDir: fakeHome,
+        agentCarryHomeDir: fakeAcHome,
+        pathEnv: "",
+        hosts: ["cursor"],
+      });
+      assert.equal(uninstCursor.failedCount, 0);
+      assert.equal(uninstCursor.removedCount, 1); // .cursor/mcp.json removed
+      assert.equal(uninstCursor.manualCount, 1); // customized .mdc preserved
+      assert.equal(existsSync(join(repo, ".cursor", "mcp.json")), false);
+      assert.equal(readFileSync(join(repo, ".cursor", "rules", "agentcarry.mdc"), "utf8"), customMdc);
+
+      // 2. P1: Real-format native global MCP CLIs for claude-code, gemini-cli, github-copilot, grok-build
+      if (process.platform === "win32") {
+        return;
+      }
+      mkdirSync(join(fakeHome, ".claude"), { recursive: true });
+      mkdirSync(join(fakeHome, ".gemini"), { recursive: true });
+      mkdirSync(join(fakeHome, ".copilot"), { recursive: true });
+      mkdirSync(join(fakeHome, ".grok"), { recursive: true });
+
+      // Fake `claude` matching real `claude 2.1.348` output & `~/.claude.json` writes (pure POSIX sh builtins).
+      const fakeClaude = join(fakeBin, "claude");
+      writeFileSync(
+        fakeClaude,
+        `#!/bin/sh
+if [ "$1" = "mcp" ] && [ "$2" = "list" ]; then
+  line=""
+  [ -f "$HOME/.claude.json" ] && IFS= read -r line < "$HOME/.claude.json"
+  case "$line" in
+    *agentcarry*) printf 'Checking MCP server health…\\n\\nagentcarry: ac mcp - - Not checked (folder not trusted)\\n' ;;
+    *) printf 'No MCP servers configured.\\n' ;;
+  esac
+  exit 0
+fi
+if [ "$1" = "mcp" ] && [ "$2" = "add" ] && [ "$3" = "-s" ] && [ "$4" = "user" ] && [ "$5" = "agentcarry" ] && [ "$6" = "--" ] && [ "$7" = "ac" ] && [ "$8" = "mcp" ]; then
+  printf '{"mcpServers":{"agentcarry":{"type":"stdio","command":"ac","args":["mcp"],"env":{}}}}\\n' > "$HOME/.claude.json"
+  exit 0
+fi
+if [ "$1" = "mcp" ] && [ "$2" = "remove" ] && [ "$3" = "-s" ] && [ "$4" = "user" ] && [ "$5" = "agentcarry" ]; then
+  printf '{"mcpServers":{}}\\n' > "$HOME/.claude.json"
+  exit 0
+fi
+exit 1
+`,
+        "utf8",
+      );
+      chmodSync(fakeClaude, 0o755);
+
+      // Fake `gemini` matching real `gemini 0.71.1` output & `~/.gemini/settings.json` writes.
+      const fakeGemini = join(fakeBin, "gemini");
+      writeFileSync(
+        fakeGemini,
+        `#!/bin/sh
+if [ "$1" = "mcp" ] && [ "$2" = "list" ]; then
+  line=""
+  [ -f "$HOME/.gemini/settings.json" ] && IFS= read -r line < "$HOME/.gemini/settings.json"
+  case "$line" in
+    *agentcarry*) printf 'Configured MCP servers:\\n\\n○ agentcarry: ac mcp (stdio) - Disabled\\n' ;;
+    *) printf 'No MCP servers configured.\\n' ;;
+  esac
+  exit 0
+fi
+if [ "$1" = "mcp" ] && [ "$2" = "add" ] && [ "$3" = "-s" ] && [ "$4" = "user" ] && [ "$5" = "agentcarry" ] && [ "$6" = "ac" ] && [ "$7" = "mcp" ]; then
+  printf '{"mcpServers":{"agentcarry":{"command":"ac","args":["mcp"]}}}\\n' > "$HOME/.gemini/settings.json"
+  exit 0
+fi
+if [ "$1" = "mcp" ] && [ "$2" = "remove" ] && [ "$3" = "-s" ] && [ "$4" = "user" ] && [ "$5" = "agentcarry" ]; then
+  printf '{"mcpServers":{}}\\n' > "$HOME/.gemini/settings.json"
+  exit 0
+fi
+exit 1
+`,
+        "utf8",
+      );
+      chmodSync(fakeGemini, 0o755);
+
+      // Fake `copilot` matching real `copilot 1.0.127` JSON output & `~/.copilot/mcp-config.json`.
+      const fakeCopilot = join(fakeBin, "copilot");
+      writeFileSync(
+        fakeCopilot,
+        `#!/bin/sh
+if [ "$1" = "mcp" ] && [ "$2" = "list" ] && [ "$3" = "--json" ]; then
+  line=""
+  [ -f "$HOME/.copilot/mcp-config.json" ] && IFS= read -r line < "$HOME/.copilot/mcp-config.json"
+  case "$line" in
+    *agentcarry*) printf '{"mcpServers":{"agentcarry":{"tools":["*"],"source":"user","command":"ac","args":["mcp"],"enabled":true}}}\\n' ;;
+    *) printf '{"mcpServers":{}}\\n' ;;
+  esac
+  exit 0
+fi
+if [ "$1" = "mcp" ] && [ "$2" = "add" ] && [ "$3" = "agentcarry" ] && [ "$4" = "--" ] && [ "$5" = "ac" ] && [ "$6" = "mcp" ]; then
+  printf '{"mcpServers":{"agentcarry":{"tools":["*"],"type":"local","command":"ac","args":["mcp"]}}}\\n' > "$HOME/.copilot/mcp-config.json"
+  exit 0
+fi
+if [ "$1" = "mcp" ] && [ "$2" = "remove" ] && [ "$3" = "agentcarry" ]; then
+  printf '{"mcpServers":{}}\\n' > "$HOME/.copilot/mcp-config.json"
+  exit 0
+fi
+exit 1
+`,
+        "utf8",
+      );
+      chmodSync(fakeCopilot, 0o755);
+
+      // Fake `grok` matching real `grok 1.0.112` output & `~/.grok/config.toml`.
+      const fakeGrok = join(fakeBin, "grok");
+      writeFileSync(
+        fakeGrok,
+        `#!/bin/sh
+if [ "$1" = "mcp" ] && [ "$2" = "list" ]; then
+  line=""
+  [ -f "$HOME/.grok/config.toml" ] && IFS= read -r line < "$HOME/.grok/config.toml"
+  case "$line" in
+    *agentcarry*) printf '  agentcarry: ac mcp\\n' ;;
+    *) printf 'No MCP servers configured.\\n' ;;
+  esac
+  exit 0
+fi
+if [ "$1" = "mcp" ] && [ "$2" = "add" ] && [ "$3" = "-s" ] && [ "$4" = "user" ] && [ "$5" = "agentcarry" ] && [ "$6" = "--" ] && [ "$7" = "ac" ] && [ "$8" = "mcp" ]; then
+  printf '[mcp_servers.agentcarry]\\ncommand = "ac"\\nargs = ["mcp"]\\nenabled = true\\n' > "$HOME/.grok/config.toml"
+  exit 0
+fi
+if [ "$1" = "mcp" ] && [ "$2" = "remove" ] && [ "$3" = "-s" ] && [ "$4" = "user" ] && [ "$5" = "agentcarry" ]; then
+  printf '' > "$HOME/.grok/config.toml"
+  exit 0
+fi
+exit 1
+`,
+        "utf8",
+      );
+      chmodSync(fakeGrok, 0o755);
+
+      const cleanEnv: NodeJS.ProcessEnv = { PATH: fakeBin, HOME: fakeHome };
+      const fourHosts = ["claude-code", "gemini-cli", "github-copilot", "grok-build"] as const;
+
+      // Redirect env guards must fail closed to unavailable for all 4 new hosts.
+      assert.equal(
+        probeNativeHostMcp({
+          hostId: "claude-code",
+          binaryPath: fakeClaude,
+          homeDir: fakeHome,
+          command: "ac",
+          env: { ...cleanEnv, CLAUDE_CONFIG_DIR: "/tmp/redirect-claude" },
+        }).state,
+        "unavailable",
+      );
+      assert.equal(
+        probeNativeHostMcp({
+          hostId: "gemini-cli",
+          binaryPath: fakeGemini,
+          homeDir: fakeHome,
+          command: "ac",
+          env: { ...cleanEnv, GEMINI_CLI_HOME: "/tmp/redirect-gemini" },
+        }).state,
+        "unavailable",
+      );
+      assert.equal(
+        probeNativeHostMcp({
+          hostId: "github-copilot",
+          binaryPath: fakeCopilot,
+          homeDir: fakeHome,
+          command: "ac",
+          env: { ...cleanEnv, COPILOT_HOME: "/tmp/redirect-copilot" },
+        }).state,
+        "unavailable",
+      );
+      assert.equal(
+        probeNativeHostMcp({
+          hostId: "grok-build",
+          binaryPath: fakeGrok,
+          homeDir: fakeHome,
+          command: "ac",
+          env: { ...cleanEnv, GROK_HOME: "/tmp/redirect-grok" },
+        }).state,
+        "unavailable",
+      );
+
+      // Apply global MCP across all 4 new hosts.
+      const globalApply = applySetup({
+        cwd: repo,
+        homeDir: fakeHome,
+        agentCarryHomeDir: fakeAcHome,
+        pathEnv: fakeBin,
+        env: cleanEnv,
+        includeInit: false,
+        includeSkill: false,
+        includeGlobal: true,
+        globalWriteApproved: true,
+        hosts: fourHosts,
+      });
+      assert.equal(globalApply.failedCount, 0, JSON.stringify(globalApply.outcomes));
+      for (const h of fourHosts) {
+        const out = globalApply.outcomes.find((o) => o.id === `host-${h}-global-mcp`);
+        assert.equal(out?.outcome, "applied", `Expected ${h} global MCP applied`);
+      }
+
+      // Re-inspect must be 100% idempotent (4/4 already_configured).
+      const reInspect = inspectSetup({
+        cwd: repo,
+        homeDir: fakeHome,
+        agentCarryHomeDir: fakeAcHome,
+        pathEnv: fakeBin,
+        env: cleanEnv,
+        includeInit: false,
+        includeSkill: false,
+        includeGlobal: true,
+        hosts: fourHosts,
+      });
+      for (const h of fourHosts) {
+        const act = reInspect.actions.find((a) => a.id === `host-${h}-global-mcp`);
+        assert.equal(act?.status, "already_configured", `Expected ${h} already_configured`);
+      }
+
+      // Uninstall global MCP across all 4 new hosts cleanly.
+      const globalUninst = uninstallSetup({
+        cwd: repo,
+        homeDir: fakeHome,
+        agentCarryHomeDir: fakeAcHome,
+        pathEnv: fakeBin,
+        env: cleanEnv,
+        includeGlobal: true,
+        globalWriteApproved: true,
+        hosts: fourHosts,
+      });
+      assert.equal(globalUninst.failedCount, 0, JSON.stringify(globalUninst.outcomes));
+      for (const h of fourHosts) {
+        const out = globalUninst.outcomes.find((o) => o.id === `host-${h}-global-mcp`);
+        assert.equal(out?.outcome, "removed", `Expected ${h} global MCP removed`);
+      }
     } finally {
       rmSync(repo, { recursive: true, force: true });
       rmSync(fakeHome, { recursive: true, force: true });

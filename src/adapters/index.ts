@@ -146,7 +146,8 @@ export const DEFAULT_HOST_CAPABILITY_MATRIX: readonly HostAdapterDescriptor[] = 
   {
     hostId: "gemini-cli",
     displayName: "Gemini CLI",
-    verified: false,
+    verified: true,
+    minVerifiedVersion: "0.71.1",
     protocolAdapterImplemented: true,
     capabilities: {
       sessionStartInjection: false,
@@ -157,7 +158,41 @@ export const DEFAULT_HOST_CAPABILITY_MATRIX: readonly HostAdapterDescriptor[] = 
     },
     fallbackEntrypoint: "cli-wrapper",
     notes:
-      "Read-only `.gemini/settings.json` (`trust: false`) + `AGENTS.md` bridge generators implemented and unit-tested; live Gemini CLI binary signoff pending.",
+      "Live-verified on Gemini CLI 0.71.1 (2026-12-16): `.gemini/settings.json` (`trust: false`) create/idempotent/uninstall and native `gemini mcp add/list/remove -s user` passed isolated binary verification.",
+  },
+  {
+    hostId: "github-copilot",
+    displayName: "GitHub Copilot CLI",
+    verified: true,
+    minVerifiedVersion: "1.0.127",
+    protocolAdapterImplemented: true,
+    capabilities: {
+      sessionStartInjection: false,
+      preToolBlock: false,
+      postToolContext: false,
+      postCompactRecovery: false,
+      stdioMcp: true,
+    },
+    fallbackEntrypoint: "rules-bridge",
+    notes:
+      "Live-verified on GitHub Copilot CLI 1.0.127 (2026-12-16): native `copilot mcp add/list --json/remove` against `~/.copilot/mcp-config.json` + `AGENTS.md` bridge passed isolated binary verification.",
+  },
+  {
+    hostId: "grok-build",
+    displayName: "Grok Build",
+    verified: true,
+    minVerifiedVersion: "1.0.112",
+    protocolAdapterImplemented: true,
+    capabilities: {
+      sessionStartInjection: false,
+      preToolBlock: false,
+      postToolContext: false,
+      postCompactRecovery: false,
+      stdioMcp: true,
+    },
+    fallbackEntrypoint: "rules-bridge",
+    notes:
+      "Live-verified on Grok Build 1.0.112 (2026-12-16): native `grok mcp add/list/list-tools/remove -s user` against `~/.grok/config.toml` verified all 7 AgentCarry MCP tools.",
   },
   {
     hostId: "generic-agent",

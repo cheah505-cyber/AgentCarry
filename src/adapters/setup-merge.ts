@@ -798,9 +798,12 @@ export function inspectClaudeHookJsonUninstall(
           continue;
         }
         const otherKeys = Object.keys(obj).filter((k) => k !== "hooks");
-        const isDefaultEmptyMatcher =
-          otherKeys.length === 0 || (otherKeys.length === 1 && otherKeys[0] === "matcher" && obj.matcher === "");
-        if (!isDefaultEmptyMatcher) {
+        const isDefaultManagedMatcher =
+          otherKeys.length === 0 ||
+          (otherKeys.length === 1 &&
+            otherKeys[0] === "matcher" &&
+            (obj.matcher === "" || obj.matcher === "startup|resume|compact|clear|fork"));
+        if (!isDefaultManagedMatcher) {
           customizedFound = true;
           nextSessionStart.push({ ...obj, hooks: filteredHooks });
         }

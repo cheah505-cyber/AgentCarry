@@ -63,7 +63,9 @@ export type SetupHostId =
   | "pi"
   | "hermes"
   | "openclaw"
-  | "gemini-cli";
+  | "gemini-cli"
+  | "github-copilot"
+  | "grok-build";
 
 export const SUPPORTED_SETUP_HOSTS: readonly SetupHostId[] = [
   "claude-code",
@@ -76,6 +78,8 @@ export const SUPPORTED_SETUP_HOSTS: readonly SetupHostId[] = [
   "hermes",
   "openclaw",
   "gemini-cli",
+  "github-copilot",
+  "grok-build",
 ];
 
 export type SetupActionStatus =
@@ -330,10 +334,26 @@ const HOST_PROBES: readonly HostProbeSpec[] = [
   {
     hostId: "gemini-cli",
     displayName: "Gemini CLI",
-    verified: false,
+    verified: true,
     binaries: ["gemini"],
     homeMarkers: [join(".gemini", "settings.json")],
     repoMarkers: [".gemini"],
+  },
+  {
+    hostId: "github-copilot",
+    displayName: "GitHub Copilot CLI",
+    verified: true,
+    binaries: ["copilot"],
+    homeMarkers: [".copilot"],
+    repoMarkers: [],
+  },
+  {
+    hostId: "grok-build",
+    displayName: "Grok Build",
+    verified: true,
+    binaries: ["grok"],
+    homeMarkers: [".grok"],
+    repoMarkers: [],
   },
 ];
 
@@ -1109,12 +1129,15 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
     }
 
     if (isNativeGlobalMcpHost(hostId)) {
+      const hasRepoAdapter = hostId === "claude-code" || hostId === "gemini-cli";
       const hostInfo = detectedById.get(hostId);
       const addSpec = getNativeMcpAddArgs(hostId, command);
-      const configPathHint = resolveHostConfigPathHint(hostId, homeDir);
+      const configPathHint = resolveHostConfigPathHint(hostId, homeDir, options.env);
       const actionId = `host-${hostId}-global-mcp`;
 
-      if (probeGlobalHosts && hostInfo?.binaryPath) {
+      if (!probeGlobalHosts && hasRepoAdapter) {
+        // Dual-mode hosts already plan repo-local configs without --global; avoid extra manual noise.
+      } else if (probeGlobalHosts && hostInfo?.binaryPath) {
         const preProbeIdentity = captureBinaryIdentity(hostInfo.binaryPath);
         const probe = probeNativeHostMcp({
           hostId,
@@ -1687,6 +1710,27 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
           }),
       },
       {
+        id: "host-cursor-rules",
+        hostId: "cursor",
+        rel: ".cursor/rules/agentcarry.mdc",
+        inspectFn: (content) => {
+          const expectedNorm = normalizeLineEndings(renderCursorRulesMdc());
+          if (normalizeLineEndings(content) === expectedNorm) {
+            return {
+              status: "ready_to_uninstall",
+              nextContent: "",
+              removeFile: true,
+              summary: "Remove managed Cursor continuity rule (.cursor/rules/agentcarry.mdc).",
+            };
+          }
+          return {
+            status: "manual_required",
+            reason:
+              "Existing .cursor/rules/agentcarry.mdc was customized; refusing automatic removal.",
+          };
+        },
+      },
+      {
         id: "host-gemini-mcp",
         hostId: "gemini-cli",
         rel: ".gemini/settings.json",
@@ -1828,7 +1872,7 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
         continue;
       }
       const hostId: NativeGlobalMcpHostId = host.hostId;
-      const configPathHint = resolveHostConfigPathHint(hostId, homeDir);
+      const configPathHint = resolveHostConfigPathHint(hostId, homeDir, options.env);
       const actionId = `host-${hostId}-global-mcp`;
       if (!host.binaryPath) {
         skippedCount += 1;

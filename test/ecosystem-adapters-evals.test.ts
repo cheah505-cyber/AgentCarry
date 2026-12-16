@@ -31,19 +31,14 @@ function createCliBuffer(): { io: CliIo; out: () => string; err: () => string } 
 describe("AC-012: Cursor / Antigravity / Gemini CLI adapters & reproducible evals benchmark", () => {
   it("registers cursor, antigravity, and gemini-cli honestly in capability matrix and renders valid read-only configs", () => {
     const hostIds = new Set(DEFAULT_HOST_CAPABILITY_MATRIX.map((h) => h.hostId));
-    for (const id of ["cursor", "antigravity", "gemini-cli"]) {
+    for (const id of ["cursor", "antigravity", "gemini-cli", "github-copilot", "grok-build"]) {
       assert.equal(hostIds.has(id), true, `Missing hostId ${id}`);
       const entry = DEFAULT_HOST_CAPABILITY_MATRIX.find((h) => h.hostId === id)!;
       assert.equal(entry.protocolAdapterImplemented, true);
       assert.equal(entry.capabilities.stdioMcp, true);
-      if (id === "gemini-cli") {
-        // Honest reporting: unverified until live @google/gemini-cli binary signoff is performed.
-        assert.equal(entry.verified, false);
-      } else {
-        // Live-verified on agy 1.5.26 and cursor-agent 2026.12.04-3564be9 (2026-12-09).
-        assert.equal(entry.verified, true);
-        assert.ok(entry.minVerifiedVersion && entry.minVerifiedVersion.length > 0);
-      }
+      // All 5 hosts have completed live binary verification (2026-12-09..2026-12-16).
+      assert.equal(entry.verified, true);
+      assert.ok(entry.minVerifiedVersion && entry.minVerifiedVersion.length > 0);
     }
 
     const cursorJson = JSON.parse(renderCursorMcpConfig({ cwd: "/repo/demo" })) as {

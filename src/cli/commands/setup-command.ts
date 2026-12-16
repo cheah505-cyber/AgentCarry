@@ -38,7 +38,7 @@ Description:
   - Pass --apply to safely create or losslessly merge repo configs (AGENTS.md marker block
     and strict JSON hooks/MCP) with automatic backups under ~/.agentcarry/backups/setup/.
   - Pass --apply --global (interactive TTY confirmation required) to also register AgentCarry
-    MCP on detected native-CLI hosts (codex, opencode, agy, pi).
+    MCP on detected native-CLI hosts (codex, opencode, agy, pi, claude, gemini, copilot, grok).
   - Pass --uninstall (optionally with --global) to cleanly remove AgentCarry-managed blocks
     and MCP entries without clobbering user edits.
 

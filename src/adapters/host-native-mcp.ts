@@ -14,13 +14,25 @@ import {
 } from "./setup-merge.js";
 import type { SetupHostId } from "./setup.js";
 
-export type NativeGlobalMcpHostId = "codex-cli" | "opencode" | "antigravity" | "pi";
+export type NativeGlobalMcpHostId =
+  | "codex-cli"
+  | "opencode"
+  | "antigravity"
+  | "pi"
+  | "claude-code"
+  | "gemini-cli"
+  | "github-copilot"
+  | "grok-build";
 
 export const NATIVE_GLOBAL_MCP_HOSTS: readonly NativeGlobalMcpHostId[] = [
   "codex-cli",
   "opencode",
   "antigravity",
   "pi",
+  "claude-code",
+  "gemini-cli",
+  "github-copilot",
+  "grok-build",
 ];
 
 export type NativeMcpProbeState =
@@ -125,6 +137,26 @@ function buildVerifiedHostChildEnv(
     if (err) {
       return { ok: false, reason: err };
     }
+  } else if (hostId === "claude-code") {
+    const err = checkRedirect("CLAUDE_CONFIG_DIR", join(canonicalHome, ".claude"));
+    if (err) {
+      return { ok: false, reason: err };
+    }
+  } else if (hostId === "gemini-cli") {
+    const err = checkRedirect("GEMINI_CLI_HOME", canonicalHome);
+    if (err) {
+      return { ok: false, reason: err };
+    }
+  } else if (hostId === "github-copilot") {
+    const err = checkRedirect("COPILOT_HOME", join(canonicalHome, ".copilot"));
+    if (err) {
+      return { ok: false, reason: err };
+    }
+  } else if (hostId === "grok-build") {
+    const err = checkRedirect("GROK_HOME", join(canonicalHome, ".grok"));
+    if (err) {
+      return { ok: false, reason: err };
+    }
   }
 
   return {
@@ -142,7 +174,11 @@ export function isNativeGlobalMcpHost(hostId: SetupHostId): hostId is NativeGlob
   return (NATIVE_GLOBAL_MCP_HOSTS as readonly string[]).includes(hostId);
 }
 
-export function resolveHostConfigPathHint(hostId: NativeGlobalMcpHostId, homeDir: string): string {
+export function resolveHostConfigPathHint(
+  hostId: NativeGlobalMcpHostId,
+  homeDir: string,
+  env?: NodeJS.ProcessEnv,
+): string {
   switch (hostId) {
     case "codex-cli":
       return join(homeDir, ".codex", "config.toml");
@@ -161,6 +197,19 @@ export function resolveHostConfigPathHint(hostId: NativeGlobalMcpHostId, homeDir
     }
     case "pi":
       return join(homeDir, ".pi", "agent", "mcp.json");
+    case "claude-code": {
+      const rawClaudeDir = (env ?? process.env).CLAUDE_CONFIG_DIR;
+      if (rawClaudeDir && rawClaudeDir.trim().length > 0) {
+        return join(homeDir, ".claude", ".claude.json");
+      }
+      return join(homeDir, ".claude.json");
+    }
+    case "gemini-cli":
+      return join(homeDir, ".gemini", "settings.json");
+    case "github-copilot":
+      return join(homeDir, ".copilot", "mcp-config.json");
+    case "grok-build":
+      return join(homeDir, ".grok", "config.toml");
   }
 }
 
@@ -197,6 +246,30 @@ export function getNativeMcpAddArgs(
         args: ["mcp", "add", "agentcarry", "--", command, "mcp"],
         display: `pi mcp add agentcarry -- ${command} mcp`,
       };
+    case "claude-code":
+      return {
+        binaryName: "claude",
+        args: ["mcp", "add", "-s", "user", "agentcarry", "--", command, "mcp"],
+        display: `claude mcp add -s user agentcarry -- ${command} mcp`,
+      };
+    case "gemini-cli":
+      return {
+        binaryName: "gemini",
+        args: ["mcp", "add", "-s", "user", "agentcarry", command, "mcp"],
+        display: `gemini mcp add -s user agentcarry ${command} mcp`,
+      };
+    case "github-copilot":
+      return {
+        binaryName: "copilot",
+        args: ["mcp", "add", "agentcarry", "--", command, "mcp"],
+        display: `copilot mcp add agentcarry -- ${command} mcp`,
+      };
+    case "grok-build":
+      return {
+        binaryName: "grok",
+        args: ["mcp", "add", "-s", "user", "agentcarry", "--", command, "mcp"],
+        display: `grok mcp add -s user agentcarry -- ${command} mcp`,
+      };
   }
 }
 
@@ -224,6 +297,30 @@ export function getNativeMcpRemoveArgs(
         args: ["mcp", "remove", "agentcarry"],
         display: "pi mcp remove agentcarry",
       };
+    case "claude-code":
+      return {
+        binaryName: "claude",
+        args: ["mcp", "remove", "-s", "user", "agentcarry"],
+        display: "claude mcp remove -s user agentcarry",
+      };
+    case "gemini-cli":
+      return {
+        binaryName: "gemini",
+        args: ["mcp", "remove", "-s", "user", "agentcarry"],
+        display: "gemini mcp remove -s user agentcarry",
+      };
+    case "github-copilot":
+      return {
+        binaryName: "copilot",
+        args: ["mcp", "remove", "agentcarry"],
+        display: "copilot mcp remove agentcarry",
+      };
+    case "grok-build":
+      return {
+        binaryName: "grok",
+        args: ["mcp", "remove", "-s", "user", "agentcarry"],
+        display: "grok mcp remove -s user agentcarry",
+      };
   }
 }
 
@@ -237,7 +334,24 @@ function getNativeMcpListArgs(hostId: NativeGlobalMcpHostId): readonly string[] 
       return ["mcp", "list"];
     case "pi":
       return ["mcp", "list", "--json"];
+    case "claude-code":
+      return ["mcp", "list"];
+    case "gemini-cli":
+      return ["mcp", "list"];
+    case "github-copilot":
+      return ["mcp", "list", "--json"];
+    case "grok-build":
+      return ["mcp", "list"];
   }
+}
+
+function shouldRunGlobalCliInHomeCwd(hostId: NativeGlobalMcpHostId): boolean {
+  return (
+    hostId === "claude-code" ||
+    hostId === "gemini-cli" ||
+    hostId === "github-copilot" ||
+    hostId === "grok-build"
+  );
 }
 
 function matchesExpectedAcCommand(commandVal: unknown, argsVal: unknown, expectedCommand: string): boolean {
@@ -570,12 +684,24 @@ function classifyTextMcpListInternal(
       /^(?:connected|disconnected|enabled|disabled|running|stopped|stdio|local|ok|ready|status:?|[-|•✓✗]+)$/i.test(t);
     const isNameAtCol0 = /^agentcarry[:=]?$/i.test(tokens[0]!);
     if (!isNameAtCol0) {
-      const isLeadingGlyphStatusLine =
+      const isLeadingGlyphNameAtCol1 =
         tokens.length >= 2 &&
         /^[✓✔✗✘•●○*-]$/.test(tokens[0]!) &&
-        /^agentcarry[:=]?$/i.test(tokens[1]!) &&
-        tokens.slice(2).every(isStatusOnlyToken);
-      result = isLeadingGlyphStatusLine ? "ambiguous" : "conflict";
+        /^agentcarry[:=]?$/i.test(tokens[1]!);
+      if (isLeadingGlyphNameAtCol1) {
+        const tail = tokens.slice(2);
+        const isGlyphStatusOnly = tail.every(isStatusOnlyToken);
+        // Real `gemini mcp list` format: `○ agentcarry: ac mcp (stdio) - Disabled`
+        // Classify strictly as `ambiguous` so exact `~/.gemini/settings.json` corroboration is still required.
+        const isGeminiAnnotatedCmd =
+          tail.length >= 3 &&
+          allowedCmds.has(tail[0]!) &&
+          tail[1] === "mcp" &&
+          tail.slice(2).every(isStatusOnlyToken);
+        result = isGlyphStatusOnly || isGeminiAnnotatedCmd ? "ambiguous" : "conflict";
+        continue;
+      }
+      result = "conflict";
       continue;
     }
 
@@ -600,8 +726,18 @@ function classifyTextMcpListInternal(
       continue;
     }
 
+    // Real `claude mcp list` format: `agentcarry: ac mcp - ✓ Connected` or
+    // `agentcarry: ac mcp - - Not checked (...)` — treat strictly as `ambiguous` so exact
+    // `~/.claude.json` (or `$CLAUDE_CONFIG_DIR/.claude.json`) corroboration is required.
+    const isClaudeAnnotatedCmd =
+      /^agentcarry:$/i.test(tokens[0]!) &&
+      rest.length >= 3 &&
+      allowedCmds.has(rest[0]!) &&
+      rest[1] === "mcp" &&
+      rest[2] === "-";
+
     const looksStatusOnly = rest.length === 0 || rest.every(isStatusOnlyToken);
-    result = looksStatusOnly ? "ambiguous" : "conflict";
+    result = looksStatusOnly || isClaudeAnnotatedCmd ? "ambiguous" : "conflict";
   }
 
   return result;
@@ -714,7 +850,7 @@ export function probeNativeHostMcp(args: {
 }): NativeMcpProbeResult {
   const addSpec = getNativeMcpAddArgs(args.hostId, args.command);
   const removeSpec = getNativeMcpRemoveArgs(args.hostId);
-  const configPathHint = resolveHostConfigPathHint(args.hostId, args.homeDir);
+  const configPathHint = resolveHostConfigPathHint(args.hostId, args.homeDir, args.env);
 
   const envRes = buildVerifiedHostChildEnv(args.hostId, args.homeDir, args.env);
   if (!envRes.ok) {
@@ -729,12 +865,16 @@ export function probeNativeHostMcp(args: {
     };
   }
 
+  const canonicalHome = existsSync(args.homeDir) ? resolveCanonicalPath(args.homeDir) : resolve(args.homeDir);
+  const childCwd =
+    shouldRunGlobalCliInHomeCwd(args.hostId) && existsSync(canonicalHome) ? canonicalHome : undefined;
   const listArgs = getNativeMcpListArgs(args.hostId);
   const res = spawnSync(args.binaryPath, listArgs, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     timeout: args.timeoutMs ?? NATIVE_CLI_TIMEOUT_MS,
     env: envRes.env,
+    ...(childCwd ? { cwd: childCwd } : {}),
     shell: false,
   });
 
@@ -777,7 +917,8 @@ export function probeNativeHostMcp(args: {
   }
 
   const stdout = typeof res.stdout === "string" ? res.stdout.trim() : "";
-  const isJsonHost = args.hostId === "codex-cli" || args.hostId === "pi";
+  const isJsonHost =
+    args.hostId === "codex-cli" || args.hostId === "pi" || args.hostId === "github-copilot";
   let parsedState: NativeMcpProbeState;
   if (isJsonHost) {
     const jsonRes = inspectJsonMcpList(stdout, args.command);
@@ -796,6 +937,10 @@ export function probeNativeHostMcp(args: {
       parsedState = fileFallback === "already_configured" ? "already_configured" : "conflict";
     } else if (textCls === "unavailable") {
       parsedState = "unavailable";
+    } else if (textCls === "missing" && fileFallback === "already_configured") {
+      // Hosts like Gemini CLI suppress user-level servers in `mcp list` when run in untrusted dirs
+      // even though `~/.gemini/settings.json` already registers the exact managed `agentcarry` entry.
+      parsedState = "already_configured";
     } else {
       parsedState = textCls;
     }
@@ -905,7 +1050,7 @@ export function applyNativeHostMcpAdd(args: {
   }
 
   const canonicalHome = existsSync(args.homeDir) ? resolveCanonicalPath(args.homeDir) : resolve(args.homeDir);
-  const configPath = resolveHostConfigPathHint(args.hostId, canonicalHome);
+  const configPath = resolveHostConfigPathHint(args.hostId, canonicalHome, envRes.env);
 
   const backupRes = backupExistingHostFileIfPresent({
     filePath: configPath,
@@ -931,11 +1076,14 @@ export function applyNativeHostMcpAdd(args: {
     };
   }
 
+  const childCwd =
+    shouldRunGlobalCliInHomeCwd(args.hostId) && existsSync(canonicalHome) ? canonicalHome : undefined;
   const res = spawnSync(args.binaryPath, addSpec.args, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     timeout: args.timeoutMs ?? NATIVE_CLI_TIMEOUT_MS,
     env: envRes.env,
+    ...(childCwd ? { cwd: childCwd } : {}),
     shell: false,
   });
 
@@ -1016,7 +1164,7 @@ export function applyNativeHostMcpRemove(args: {
   }
 
   const canonicalHome = existsSync(args.homeDir) ? resolveCanonicalPath(args.homeDir) : resolve(args.homeDir);
-  const configPath = resolveHostConfigPathHint(args.hostId, canonicalHome);
+  const configPath = resolveHostConfigPathHint(args.hostId, canonicalHome, envRes.env);
   const removeSpec = getNativeMcpRemoveArgs(args.hostId);
 
   if (!removeSpec) {
@@ -1140,11 +1288,14 @@ export function applyNativeHostMcpRemove(args: {
     };
   }
 
+  const childCwd =
+    shouldRunGlobalCliInHomeCwd(args.hostId) && existsSync(canonicalHome) ? canonicalHome : undefined;
   const res = spawnSync(args.binaryPath, removeSpec.args, {
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     timeout: args.timeoutMs ?? NATIVE_CLI_TIMEOUT_MS,
     env: envRes.env,
+    ...(childCwd ? { cwd: childCwd } : {}),
     shell: false,
   });
 
