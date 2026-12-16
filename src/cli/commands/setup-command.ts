@@ -1,3 +1,4 @@
+import { isatty } from "node:tty";
 import { parseArgs } from "node:util";
 
 import {
@@ -5,48 +6,74 @@ import {
   applySetup,
   inspectSetup,
   sanitizeSetupInspectForJson,
+  uninstallSetup,
+  validateSetupCommand,
   type SetupApplyResult,
   type SetupHostId,
   type SetupInspectResult,
+  type SetupUninstallResult,
 } from "../../adapters/index.js";
-import { rejectEmptyStringFlags, type CliIo } from "../shared.js";
+import { scanTextForSecrets } from "../../security/index.js";
+import {
+  defaultConfirmHumanApproval,
+  emitInvalidArgsError,
+  readInteractiveTtyLine,
+  rejectEmptyStringFlags,
+  sanitizeCliErrorMessage,
+  sanitizeTerminalInline,
+  type CliIo,
+} from "../shared.js";
 
 const SETUP_HELP = `Usage:
-  ac setup [--cwd <path>] [--host <id> ...] [--apply] [--no-init] [--no-skill] [--command <cmd>] [--json]
+  ac setup [--cwd <path>] [--home <path>] [--host <id> ...] [--apply] [--global] [--uninstall]
+           [--no-init] [--no-skill] [--command <cmd>] [--json]
 
 Description:
-  Read-only by default. Detects repository initialization state, installed AI coding
-  hosts on this machine, and the universal AgentCarry SKILL.md status, then prints
-  the minimal onboarding plan.
+  Detects repository initialization state, installed AI coding hosts on this machine,
+  and the universal AgentCarry SKILL.md status, then shows the minimal onboarding plan.
 
-  Pass --apply to safely create missing repo config files / install the universal
-  SKILL.md without ever overwriting existing user files or editing global host configs.
+  - Non-interactive / --json: strictly read-only by default.
+  - Interactive TTY (bare "ac setup"): previews the full plan (including detected native
+    global host MCP registrations) and asks one [y/N] confirmation (default N = zero writes).
+  - Pass --apply to safely create or losslessly merge repo configs (AGENTS.md marker block
+    and strict JSON hooks/MCP) with automatic backups under ~/.agentcarry/backups/setup/.
+  - Pass --apply --global (interactive TTY confirmation required) to also register AgentCarry
+    MCP on detected native-CLI hosts (codex, opencode, agy, pi).
+  - Pass --uninstall (optionally with --global) to cleanly remove AgentCarry-managed blocks
+    and MCP entries without clobbering user edits.
 
 Supported --host values:
   ${SUPPORTED_SETUP_HOSTS.join(", ")}
 
 Options:
   --cwd <path>       Target repository directory (defaults to current working directory)
+  --home <path>      Override AgentCarry home directory (backups & SQLite state)
   --host <id>        Explicitly select host(s) to configure (repeatable)
-  --apply            Apply ready_to_apply actions safely (exclusive create, never overwrites)
+  --apply            Apply ready_to_apply actions safely (backups saved before modifying files)
+  --global           Include detected native global host MCP CLIs (requires interactive TTY)
+  --uninstall        Surgically remove AgentCarry-managed repo bridges/nodes (and global MCP with --global)
   --no-init          Skip repository initialization (ac init)
   --no-skill         Skip universal ~/.agents/skills/agentcarry/SKILL.md check/install
   --command <cmd>    CLI command name to embed in generated snippets (default: ac)
-  --json             Emit machine-readable JSON output
+  --json             Emit machine-readable JSON output (never interactive)
   -h, --help         Show this help message
 `;
 
-function formatInspectText(result: SetupInspectResult): string {
+function formatInspectText(result: SetupInspectResult, interactivePreview = false): string {
   const lines: string[] = [];
-  lines.push("AgentCarry Setup Inspection (read-only)");
+  lines.push(
+    interactivePreview
+      ? "AgentCarry Setup Plan (preview — existing files are backed up before any change)"
+      : "AgentCarry Setup Inspection (read-only)",
+  );
   lines.push("");
 
   lines.push("Repository:");
   if (!result.repository.isGitRepo) {
-    lines.push(`  - Status: NOT a Git repository (${result.repository.cwd})`);
+    lines.push(`  - Status: NOT a Git repository (${sanitizeTerminalInline(result.repository.cwd)})`);
   } else {
-    lines.push(`  - Root: ${result.repository.repoRoot}`);
-    lines.push(`  - Ref: ${result.repository.gitRef ?? "unknown"}`);
+    lines.push(`  - Root: ${sanitizeTerminalInline(result.repository.repoRoot ?? result.repository.cwd)}`);
+    lines.push(`  - Ref: ${sanitizeTerminalInline(result.repository.gitRef ?? "unknown")}`);
     lines.push(
       `  - AgentCarry: ${
         result.repository.initialized && result.repository.scopeBound
@@ -73,7 +100,9 @@ function formatInspectText(result: SetupInspectResult): string {
   }
   lines.push("");
 
-  lines.push(`Universal Skill: ${result.sharedSkill.state} (${result.sharedSkill.targetPath})`);
+  lines.push(
+    `Universal Skill: ${result.sharedSkill.state} (${sanitizeTerminalInline(result.sharedSkill.targetPath)})`,
+  );
   lines.push("");
 
   lines.push("Setup Plan:");
@@ -82,18 +111,22 @@ function formatInspectText(result: SetupInspectResult): string {
   } else {
     for (const action of result.actions) {
       const manualHint = action.manualCommand ? ` -> run: ${action.manualCommand}` : "";
-      lines.push(`  - [${action.status}] ${action.summary} (${action.targetPath})${manualHint}`);
+      lines.push(
+        `  - [${action.status}] (${action.scope}) ${sanitizeTerminalInline(action.summary)} (${sanitizeTerminalInline(action.targetPath)})${manualHint}`,
+      );
     }
   }
 
-  const readyCount = result.actions.filter((a) => a.status === "ready_to_apply").length;
-  lines.push("");
-  if (readyCount > 0) {
-    lines.push(
-      `Next step: run "ac setup --apply" to safely apply ${readyCount} ready action(s) without overwriting existing files.`,
-    );
-  } else {
-    lines.push('Next step: run "ac prime --changed" to verify your scoped continuity brief.');
+  if (!interactivePreview) {
+    const readyCount = result.actions.filter((a) => a.status === "ready_to_apply").length;
+    lines.push("");
+    if (readyCount > 0) {
+      lines.push(
+        `Next step: run "ac setup --apply" to safely apply ${readyCount} ready action(s) (add --global in an interactive TTY to configure global host MCPs).`,
+      );
+    } else {
+      lines.push('Next step: run "ac prime --changed" to verify your scoped continuity brief.');
+    }
   }
   return `${lines.join("\n")}\n`;
 }
@@ -103,16 +136,49 @@ function formatApplyText(result: SetupApplyResult): string {
   lines.push(
     `AgentCarry Setup Apply Summary: applied=${result.appliedCount}, skipped=${result.skippedCount}, manual=${result.manualCount}, failed=${result.failedCount}`,
   );
+  if (result.backupDir) {
+    lines.push(`Backups saved (0700/0600): ${sanitizeTerminalInline(result.backupDir)}`);
+  }
   lines.push("");
   for (const item of result.outcomes) {
     const manualHint = item.manualCommand ? ` -> run: ${item.manualCommand}` : "";
-    lines.push(`  - [${item.outcome}] ${item.detail} (${item.targetPath})${manualHint}`);
+    lines.push(
+      `  - [${item.outcome}] ${sanitizeTerminalInline(item.detail)} (${sanitizeTerminalInline(item.targetPath)})${manualHint}`,
+    );
+  }
+  if (result.selfCheck) {
+    lines.push("");
+    lines.push("Self-Check (read-only):");
+    lines.push(
+      `  - ac prime:  ${result.selfCheck.primeOk ? "OK" : "NOT READY"} (${sanitizeTerminalInline(result.selfCheck.primeDetail)})`,
+    );
+    lines.push(
+      `  - ac doctor: errors=${result.selfCheck.doctorErrors}, warnings=${result.selfCheck.doctorWarnings}`,
+    );
   }
   lines.push("");
   if (result.failedCount === 0) {
     lines.push('Next step: run "ac prime --changed" to start your first scoped session.');
   } else {
     lines.push("Some actions failed or were blocked; review the items above before retrying.");
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function formatUninstallText(result: SetupUninstallResult): string {
+  const lines: string[] = [];
+  lines.push(
+    `AgentCarry Setup Uninstall Summary: removed=${result.removedCount}, skipped=${result.skippedCount}, manual=${result.manualCount}, failed=${result.failedCount}`,
+  );
+  if (result.backupDir) {
+    lines.push(`Pre-uninstall backups saved: ${sanitizeTerminalInline(result.backupDir)}`);
+  }
+  lines.push("");
+  for (const item of result.outcomes) {
+    const manualHint = item.manualCommand ? ` -> run: ${item.manualCommand}` : "";
+    lines.push(
+      `  - [${item.outcome}] ${sanitizeTerminalInline(item.detail)} (${sanitizeTerminalInline(item.targetPath)})${manualHint}`,
+    );
   }
   return `${lines.join("\n")}\n`;
 }
@@ -124,8 +190,11 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
       args: [...argv],
       options: {
         cwd: { type: "string" },
+        home: { type: "string" },
         host: { type: "string", multiple: true },
         apply: { type: "boolean", default: false },
+        global: { type: "boolean", default: false },
+        uninstall: { type: "boolean", default: false },
         "no-init": { type: "boolean", default: false },
         "no-skill": { type: "boolean", default: false },
         command: { type: "string" },
@@ -135,9 +204,8 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
       allowPositionals: false,
       strict: true,
     });
-  } catch (error) {
-    io.stderr(`Invalid arguments for "ac setup": ${(error as Error).message}\n`);
-    return 2;
+  } catch {
+    return emitInvalidArgsError("ac setup", io);
   }
 
   if (parsed.values.help) {
@@ -145,8 +213,40 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
     return 0;
   }
 
-  if (rejectEmptyStringFlags(parsed.values, ["cwd", "command"], io)) {
+  if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "command"], io)) {
     return 2;
+  }
+
+  for (const [flagName, flagVal] of [
+    ["--cwd", parsed.values.cwd],
+    ["--home", parsed.values.home],
+  ] as const) {
+    if (flagVal !== undefined && scanTextForSecrets(flagVal).length > 0) {
+      io.stderr(`Invalid ${flagName} value: contains a high-confidence secret pattern.\n`);
+      return 2;
+    }
+  }
+
+  if (parsed.values.apply && parsed.values.uninstall) {
+    io.stderr('Cannot combine --apply and --uninstall in the same "ac setup" invocation.\n');
+    return 2;
+  }
+
+  if (parsed.values.json && parsed.values.global && (parsed.values.apply || parsed.values.uninstall)) {
+    io.stderr(
+      'Cannot combine --json with --global and --apply/--uninstall: global host modifications require interactive TTY human confirmation.\n',
+    );
+    return 2;
+  }
+
+  let validatedCommand: string | undefined;
+  if (parsed.values.command !== undefined) {
+    const commandError = validateSetupCommand(parsed.values.command);
+    if (commandError !== null) {
+      io.stderr(`Invalid --command value: ${sanitizeCliErrorMessage(commandError)}\n`);
+      return 2;
+    }
+    validatedCommand = parsed.values.command;
   }
 
   const rawHosts = parsed.values.host ?? [];
@@ -156,7 +256,7 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
     const trimmed = h.trim();
     if (!trimmed || !validHostSet.has(trimmed)) {
       io.stderr(
-        `Invalid --host value: "${h}". Supported hosts: ${SUPPORTED_SETUP_HOSTS.join(", ")}\n`,
+        `Invalid --host value: "${sanitizeCliErrorMessage(h)}". Supported hosts: ${SUPPORTED_SETUP_HOSTS.join(", ")}\n`,
       );
       return 2;
     }
@@ -165,14 +265,113 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
 
   const setupOptions = {
     ...(parsed.values.cwd ? { cwd: parsed.values.cwd } : {}),
-    ...(parsed.values.command ? { command: parsed.values.command } : {}),
+    ...(parsed.values.home ? { agentCarryHomeDir: parsed.values.home } : {}),
+    ...(validatedCommand ? { command: validatedCommand } : {}),
     ...(hosts.length > 0 ? { hosts } : {}),
     includeInit: !parsed.values["no-init"],
     includeSkill: !parsed.values["no-skill"],
+    includeGlobal: Boolean(parsed.values.global),
+    probeGlobalHosts: Boolean(parsed.values.global),
   };
 
   try {
+    if (parsed.values.uninstall) {
+      let globalWriteApproved = false;
+      if (parsed.values.global) {
+        const confirmFn = io.confirmHumanApproval ?? ((req) => defaultConfirmHumanApproval(req, io));
+        const approved = confirmFn({
+          action: "setup.uninstall.global",
+          summary: "Remove AgentCarry MCP registrations from detected global AI coding hosts",
+          details: [
+            "Removes only matching \"agentcarry\" MCP entries via host native CLIs (backups saved with 0600 permissions).",
+            "Does not delete .agentcarry/ or local SQLite databases.",
+          ],
+        });
+        if (!approved) {
+          return 1;
+        }
+        globalWriteApproved = true;
+      }
+
+      const uninstalled = uninstallSetup({
+        ...setupOptions,
+        ...(globalWriteApproved ? { globalWriteApproved: true } : {}),
+      });
+      if (parsed.values.json) {
+        io.stdout(
+          `${JSON.stringify(
+            {
+              removedCount: uninstalled.removedCount,
+              skippedCount: uninstalled.skippedCount,
+              manualCount: uninstalled.manualCount,
+              failedCount: uninstalled.failedCount,
+              outcomes: uninstalled.outcomes.map((o) => ({
+                ...o,
+                targetPath: sanitizeCliErrorMessage(o.targetPath),
+                detail: sanitizeCliErrorMessage(o.detail),
+                ...(o.manualCommand
+                  ? { manualCommand: sanitizeCliErrorMessage(o.manualCommand) }
+                  : {}),
+              })),
+              ...(uninstalled.backupDir
+                ? { backupDir: sanitizeCliErrorMessage(uninstalled.backupDir) }
+                : {}),
+            },
+            null,
+            2,
+          )}\n`,
+        );
+      } else {
+        io.stdout(formatUninstallText(uninstalled));
+      }
+      return uninstalled.failedCount > 0 ? 1 : 0;
+    }
+
     if (!parsed.values.apply) {
+      const interactiveTty =
+        !parsed.values.json && (io.isInteractiveTty ?? (isatty(0) && isatty(2)));
+
+      if (interactiveTty) {
+        const preview = inspectSetup({
+          ...setupOptions,
+          includeGlobal: true,
+          probeGlobalHosts: true,
+        });
+        const readyActions = preview.actions.filter((a) => a.status === "ready_to_apply");
+        const blockedCount = preview.actions.filter((a) => a.status === "blocked").length;
+        const manualCount = preview.actions.filter(
+          (a) => a.status === "manual_merge_required" || a.status === "manual_only",
+        ).length;
+        io.stdout(formatInspectText(preview, readyActions.length > 0));
+        if (readyActions.length === 0) {
+          if (blockedCount > 0 || manualCount > 0) {
+            io.stdout(
+              `No automatic actions are ready (${blockedCount} blocked, ${manualCount} manual). Review the items above.\n`,
+            );
+          } else {
+            io.stdout('Everything detected is already configured. Run "ac prime --changed" to verify.\n');
+          }
+          return blockedCount > 0 ? 1 : 0;
+        }
+        const answer = readInteractiveTtyLine(
+          `\nApply ${readyActions.length} ready action(s) above? Existing files will be backed up first [y/N]: `,
+          io,
+        );
+        if (answer === null || !/^(y|yes)$/i.test(answer)) {
+          io.stdout("Setup cancelled (no files or host configs were modified).\n");
+          return 0;
+        }
+        const applied = applySetup({
+          ...setupOptions,
+          includeGlobal: true,
+          probeGlobalHosts: true,
+          globalWriteApproved: true,
+          approvedPlan: preview,
+        });
+        io.stdout(`\n${formatApplyText(applied)}`);
+        return applied.failedCount > 0 ? 1 : 0;
+      }
+
       const inspect = inspectSetup(setupOptions);
       if (parsed.values.json) {
         io.stdout(`${JSON.stringify(sanitizeSetupInspectForJson(inspect), null, 2)}\n`);
@@ -182,7 +381,45 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
       return 0;
     }
 
-    const applied = applySetup(setupOptions);
+    let approvedPlan: SetupInspectResult | undefined;
+    let globalWriteApproved = false;
+    if (parsed.values.global) {
+      const preview = inspectSetup({
+        ...setupOptions,
+        includeGlobal: true,
+        probeGlobalHosts: true,
+      });
+      const globalReady = preview.actions.filter(
+        (a) => a.scope === "global_host" && a.status === "ready_to_apply",
+      );
+      // Unconditionally enforce human TTY confirmation on --apply --global and lock
+      // execution to the exact approved plan so plan drift cannot bypass the gate (B-01/H1).
+      const confirmFn = io.confirmHumanApproval ?? ((req) => defaultConfirmHumanApproval(req, io));
+      const approved = confirmFn({
+        action: "setup.apply.global",
+        summary:
+          globalReady.length > 0
+            ? `Register AgentCarry MCP on ${globalReady.length} detected global host(s)`
+            : "Confirm global setup scope (0 new global host MCP changes planned)",
+        details:
+          globalReady.length > 0
+            ? globalReady.map(
+                (a) => `${a.hostId ?? a.id}: ${a.manualCommand ?? a.summary} (backup before write)`,
+              )
+            : ["No new global host MCP registrations are ready_to_apply in this plan."],
+      });
+      if (!approved) {
+        return 1;
+      }
+      approvedPlan = preview;
+      globalWriteApproved = true;
+    }
+
+    const applied = applySetup({
+      ...setupOptions,
+      ...(approvedPlan ? { approvedPlan } : {}),
+      ...(globalWriteApproved ? { globalWriteApproved: true } : {}),
+    });
     if (parsed.values.json) {
       io.stdout(
         `${JSON.stringify(
@@ -192,7 +429,23 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
             skippedCount: applied.skippedCount,
             manualCount: applied.manualCount,
             failedCount: applied.failedCount,
-            outcomes: applied.outcomes,
+            outcomes: applied.outcomes.map((o) => ({
+              ...o,
+              targetPath: sanitizeCliErrorMessage(o.targetPath),
+              detail: sanitizeCliErrorMessage(o.detail),
+              ...(o.manualCommand
+                ? { manualCommand: sanitizeCliErrorMessage(o.manualCommand) }
+                : {}),
+            })),
+            ...(applied.backupDir ? { backupDir: sanitizeCliErrorMessage(applied.backupDir) } : {}),
+            ...(applied.selfCheck
+              ? {
+                  selfCheck: {
+                    ...applied.selfCheck,
+                    primeDetail: sanitizeCliErrorMessage(applied.selfCheck.primeDetail),
+                  },
+                }
+              : {}),
           },
           null,
           2,
@@ -203,7 +456,9 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
     }
     return applied.failedCount > 0 ? 1 : 0;
   } catch (error) {
-    io.stderr(`Setup failed: ${error instanceof Error ? error.message : String(error)}\n`);
+    io.stderr(
+      `Setup failed: ${sanitizeCliErrorMessage(error instanceof Error ? error.message : String(error))}\n`,
+    );
     return 1;
   }
 }

@@ -39,7 +39,9 @@ export interface HumanApprovalRequest {
     | "memory.add.l1_active"
     | "memory.promote.l1_active"
     | "memory.promote.l2_scoped_active"
-    | "memory.quarantine.l1_active";
+    | "memory.quarantine.l1_active"
+    | "setup.apply.global"
+    | "setup.uninstall.global";
   readonly summary: string;
   readonly details: readonly string[];
 }
@@ -54,6 +56,10 @@ export interface CliIo {
    * In real CLI execution, omitting this enforces live TTY confirmation (`APPROVE`).
    */
   readonly confirmHumanApproval?: (request: HumanApprovalRequest) => boolean;
+  /** Optional interactive TTY flag override for deterministic setup wizard tests. */
+  readonly isInteractiveTty?: boolean;
+  /** Optional interactive line-reader callback for deterministic setup [y/N] tests. */
+  readonly promptInteractiveLine?: (prompt: string) => string;
 }
 
 export const DEFAULT_IO: CliIo = {
@@ -134,6 +140,69 @@ export function defaultConfirmHumanApproval(request: HumanApprovalRequest, io: C
     io.stderr(`Human policy approval declined for ${request.action}.\n`);
   }
   return approved;
+}
+
+/**
+ * Reads a single confirmation line from an interactive TTY (returns null if non-TTY).
+ * Uses `/dev/tty` on POSIX so fd 0 is never switched to non-blocking mode.
+ */
+export function readInteractiveTtyLine(prompt: string, io: CliIo): string | null {
+  const interactive = io.isInteractiveTty ?? (isatty(0) && isatty(2));
+  if (!interactive) {
+    return null;
+  }
+  if (io.promptInteractiveLine) {
+    return io.promptInteractiveLine(prompt);
+  }
+
+  io.stderr(prompt);
+  let readFd = 0;
+  let openedControllingTty = false;
+  if (process.platform !== "win32") {
+    try {
+      readFd = openSync("/dev/tty", "r");
+      openedControllingTty = true;
+    } catch {
+      readFd = 0;
+    }
+  }
+
+  const buf = Buffer.alloc(64);
+  let text = "";
+  try {
+    while (text.length < 64) {
+      let bytesRead = 0;
+      try {
+        bytesRead = readSync(readFd, buf, 0, 1, null);
+      } catch (err) {
+        const code = (err as NodeJS.ErrnoException | undefined)?.code;
+        if (code === "EAGAIN" || code === "EWOULDBLOCK" || code === "EINTR") {
+          sleepSyncMs(15);
+          continue;
+        }
+        return "";
+      }
+      if (bytesRead === 0) {
+        break;
+      }
+      const ch = buf.toString("utf8", 0, 1);
+      if (ch === "\n") {
+        break;
+      }
+      if (ch !== "\r") {
+        text += ch;
+      }
+    }
+  } finally {
+    if (openedControllingTty) {
+      try {
+        closeSync(readFd);
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+  return text.trim();
 }
 
 export function parseBudgetFlag(raw: string, io: CliIo): number | null {

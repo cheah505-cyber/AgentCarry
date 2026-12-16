@@ -176,18 +176,25 @@ describe("AC-015: ac setup read-only detection and safe onboarding apply", () =>
       assert.equal(cursorMcp?.outcome, "failed");
       assert.equal(readFileSync(outsideTarget, "utf8"), '{"outside":true}\n');
 
-      // Existing user files must be preserved byte-for-byte
-      assert.equal(readFileSync(join(repo, "AGENTS.md"), "utf8"), customAgents);
-      assert.equal(readFileSync(join(repo, ".claude", "settings.local.json"), "utf8"), customClaude);
+      // Existing user AGENTS.md and strict JSON .claude/settings.local.json are losslessly merged
+      // (preserving 100% of user text/hooks and creating out-of-repo backups), while custom SKILL.md stays untouched.
+      const mergedAgents = readFileSync(join(repo, "AGENTS.md"), "utf8");
+      assert.ok(mergedAgents.startsWith(customAgents.trimEnd()));
+      assert.match(mergedAgents, /<!-- agentcarry:bridge:start -->/);
+      const mergedClaude = JSON.parse(
+        readFileSync(join(repo, ".claude", "settings.local.json"), "utf8"),
+      ) as { hooks: { Stop: unknown[]; SessionStart: unknown[] } };
+      assert.deepEqual(mergedClaude.hooks.Stop, []);
+      assert.equal(mergedClaude.hooks.SessionStart.length, 1);
       assert.equal(
         readFileSync(join(fakeHome, ".agents", "skills", "agentcarry", "SKILL.md"), "utf8"),
         customSkill,
       );
 
       const agentsOutcome = res.outcomes.find((o) => o.id === "repo-agents-bridge");
-      assert.equal(agentsOutcome?.outcome, "manual_required");
+      assert.equal(agentsOutcome?.outcome, "applied");
       const claudeOutcome = res.outcomes.find((o) => o.id === "host-claude-hook");
-      assert.equal(claudeOutcome?.outcome, "manual_required");
+      assert.equal(claudeOutcome?.outcome, "applied");
       const skillOutcome = res.outcomes.find((o) => o.id === "shared-skill");
       assert.equal(skillOutcome?.outcome, "manual_required");
 
@@ -280,7 +287,7 @@ describe("AC-015: ac setup read-only detection and safe onboarding apply", () =>
       assert.equal(applyCode, 0, err);
       const applied = JSON.parse(out) as { appliedCount: number; failedCount: number };
       assert.equal(applied.failedCount, 0);
-      assert.equal(applied.appliedCount, 3); // init + .cursor/mcp.json + .cursor/rules/agentcarry.mdc
+      assert.equal(applied.appliedCount, 4); // init + AGENTS.md + .cursor/mcp.json + .cursor/rules/agentcarry.mdc
     } finally {
       if (prevAcHome === undefined) {
         delete process.env.AGENTCARRY_HOME;

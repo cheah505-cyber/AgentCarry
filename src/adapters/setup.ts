@@ -6,21 +6,52 @@ import { fileURLToPath } from "node:url";
 import {
   NotAGitRepositoryError,
   ScopeNotInitializedError,
-  hasActiveMemoryBoundaryRule,
   initProject,
+  primeScope,
   publishFileExclusiveUnderRoot,
   readSmallRegularFileUnderRoot,
+  removeExistingFileUnderRoot,
   resolveBoundScope,
   resolveCanonicalPath,
   resolveGitContext,
+  runDoctor,
 } from "../core/index.js";
+import { sanitizeSafeErrorMessage, scanTextForSecrets } from "../security/index.js";
 import { renderClaudeCodeHookConfig } from "./claude-code.js";
-import { renderAgentsRulesBridge } from "./codex-cli.js";
 import {
   renderCursorMcpConfig,
   renderCursorRulesMdc,
   renderGeminiCliConfig,
 } from "./ecosystem-hosts.js";
+import {
+  applyNativeHostMcpAdd,
+  applyNativeHostMcpRemove,
+  captureBinaryIdentity,
+  getNativeMcpAddArgs,
+  isNativeGlobalMcpHost,
+  matchesBinaryIdentity,
+  probeNativeHostMcp,
+  resolveHostConfigPathHint,
+  type NativeBinaryIdentity,
+  type NativeGlobalMcpHostId,
+} from "./host-native-mcp.js";
+import {
+  createSetupBackupRun,
+  finalizeSetupBackupManifest,
+  inspectAgentsMdMerge,
+  inspectAgentsMdUninstall,
+  inspectClaudeHookJsonMerge,
+  inspectClaudeHookJsonUninstall,
+  inspectMcpServersJsonMerge,
+  inspectMcpServersJsonUninstall,
+  readRegularFileSnapshotUnderRoot,
+  recordSetupBackupFile,
+  renderManagedAgentsBridgeBlock,
+  replaceFileSafelyWithBackup,
+  validateSetupCommand,
+  type ExistingFileSnapshot,
+  type SetupBackupRun,
+} from "./setup-merge.js";
 
 export type SetupHostId =
   | "claude-code"
@@ -58,10 +89,15 @@ export type SetupActionKind =
   | "init_repo"
   | "install_shared_skill"
   | "write_claude_hook"
+  | "merge_claude_hook"
   | "write_cursor_mcp"
+  | "merge_cursor_mcp"
   | "write_cursor_rules"
   | "write_gemini_mcp"
+  | "merge_gemini_mcp"
   | "write_agents_bridge"
+  | "merge_agents_bridge"
+  | "register_native_global_mcp"
   | "manual_host_config";
 
 export interface DetectedHostStatus {
@@ -70,6 +106,7 @@ export interface DetectedHostStatus {
   readonly verified: boolean;
   readonly detected: boolean;
   readonly signals: readonly string[];
+  readonly binaryPath?: string;
 }
 
 export interface SetupRepositoryStatus {
@@ -98,15 +135,22 @@ export interface SetupPlanAction {
   readonly id: string;
   readonly kind: SetupActionKind;
   readonly hostId?: SetupHostId;
-  readonly scope: "repo" | "user_skill" | "manual";
+  readonly scope: "repo" | "user_skill" | "global_host" | "manual";
   readonly targetPath: string;
   readonly status: SetupActionStatus;
   readonly summary: string;
   readonly manualCommand?: string;
-  /** Internal payload for safe exclusive writes; omitted from JSON serialization. */
+  /** Internal write payload; stripped from JSON serialization. */
   readonly contentToWrite?: string;
   readonly authorizedRoot?: string;
   readonly relativeTarget?: string;
+  readonly expectedSnapshot?: ExistingFileSnapshot;
+  readonly nativeBinaryPath?: string;
+  readonly nativeBinaryIdentity?: {
+    readonly canonicalPath: string;
+    readonly dev: number;
+    readonly ino: number;
+  };
 }
 
 export interface SetupInspectResult {
@@ -115,6 +159,13 @@ export interface SetupInspectResult {
   readonly selectedHosts: readonly SetupHostId[];
   readonly sharedSkill: SetupSharedSkillStatus;
   readonly actions: readonly SetupPlanAction[];
+  /** Internal binding metadata so `applySetup({ approvedPlan })` rejects mismatched parameters (R2-H1/R3-L4). */
+  readonly planBinding?: {
+    readonly cwd: string;
+    readonly command: string;
+    readonly homeDir: string;
+    readonly agentCarryHomeDir?: string;
+  };
 }
 
 export interface SetupApplyActionOutcome {
@@ -126,6 +177,13 @@ export interface SetupApplyActionOutcome {
   readonly manualCommand?: string;
 }
 
+export interface SetupSelfCheckSummary {
+  readonly primeOk: boolean;
+  readonly primeDetail: string;
+  readonly doctorErrors: number;
+  readonly doctorWarnings: number;
+}
+
 export interface SetupApplyResult {
   readonly inspect: SetupInspectResult;
   readonly appliedCount: number;
@@ -133,6 +191,25 @@ export interface SetupApplyResult {
   readonly manualCount: number;
   readonly failedCount: number;
   readonly outcomes: readonly SetupApplyActionOutcome[];
+  readonly backupDir?: string;
+  readonly selfCheck?: SetupSelfCheckSummary;
+}
+
+export interface SetupUninstallOutcome {
+  readonly id: string;
+  readonly targetPath: string;
+  readonly outcome: "removed" | "skipped_not_present" | "manual_required" | "failed";
+  readonly detail: string;
+  readonly manualCommand?: string;
+}
+
+export interface SetupUninstallResult {
+  readonly removedCount: number;
+  readonly skippedCount: number;
+  readonly manualCount: number;
+  readonly failedCount: number;
+  readonly outcomes: readonly SetupUninstallOutcome[];
+  readonly backupDir?: string;
 }
 
 export interface SetupOptions {
@@ -142,10 +219,25 @@ export interface SetupOptions {
   readonly pathEnv?: string;
   readonly pathextEnv?: string;
   readonly platform?: NodeJS.Platform;
+  readonly env?: NodeJS.ProcessEnv;
   readonly command?: string;
   readonly hosts?: readonly SetupHostId[];
   readonly includeInit?: boolean;
   readonly includeSkill?: boolean;
+  /** When true, plans/applies global native host CLI MCP registration (codex/opencode/agy/pi). */
+  readonly includeGlobal?: boolean;
+  /** When true, probes native host MCP CLIs during read-only inspection even if includeGlobal is false. */
+  readonly probeGlobalHosts?: boolean;
+  /**
+   * Explicit human-approval gate required before `applySetup` or `uninstallSetup`
+   * will execute any `global_host` mutations (DEC-04 SDK fail-closed guard).
+   */
+  readonly globalWriteApproved?: boolean;
+  /**
+   * Optional pre-inspected plan executed verbatim by `applySetup` so interactive
+   * confirmation cannot suffer TOCTOU / plan drift between preview and apply.
+   */
+  readonly approvedPlan?: SetupInspectResult;
   readonly bundledSkillPath?: string;
 }
 
@@ -188,7 +280,11 @@ const HOST_PROBES: readonly HostProbeSpec[] = [
     displayName: "Google Antigravity",
     verified: true,
     binaries: ["agy", "antigravity"],
-    homeMarkers: [join(".gemini", "antigravity")],
+    homeMarkers: [
+      join(".gemini", "config"),
+      join(".gemini", "antigravity-cli"),
+      join(".gemini", "antigravity"),
+    ],
     repoMarkers: [],
   },
   {
@@ -251,7 +347,7 @@ function normalizeLineEndings(text: string): string {
   return text.replace(/\r\n/g, "\n").trim();
 }
 
-function findExecutableOnPath(
+export function findExecutableOnPath(
   binaryName: string,
   pathEnv: string,
   platform: NodeJS.Platform,
@@ -303,8 +399,13 @@ function detectHosts(args: {
 }): DetectedHostStatus[] {
   return HOST_PROBES.map((spec) => {
     const signals: string[] = [];
+    let firstBinaryPath: string | undefined;
     for (const bin of spec.binaries) {
-      if (findExecutableOnPath(bin, args.pathEnv, args.platform, args.pathextEnv)) {
+      const found = findExecutableOnPath(bin, args.pathEnv, args.platform, args.pathextEnv);
+      if (found) {
+        if (!firstBinaryPath) {
+          firstBinaryPath = found;
+        }
         signals.push(`bin:${bin}`);
       }
     }
@@ -326,35 +427,29 @@ function detectHosts(args: {
       verified: spec.verified,
       detected: signals.length > 0,
       signals,
+      ...(firstBinaryPath ? { binaryPath: firstBinaryPath } : {}),
     };
   });
 }
 
-function inspectRepoFileState(
+function probeRepoFilePresence(
   repoRoot: string,
   relativeTarget: string,
-  configuredMatcher: (content: string) => boolean,
-): "missing" | "already_configured" | "manual_merge_required" | "unsafe_symlink" {
+): "missing" | "regular" | "unsafe_symlink" {
   const fullPath = join(repoRoot, relativeTarget);
   try {
     const lst = lstatSync(fullPath);
     if (lst.isSymbolicLink() || !lst.isFile()) {
       return "unsafe_symlink";
     }
+    // Also verify parent segments have no symlink escapes by doing a bounded read check.
+    readRegularFileSnapshotUnderRoot(repoRoot, relativeTarget);
+    return "regular";
   } catch (error) {
     const code = (error as NodeJS.ErrnoException | undefined)?.code;
     if (code === "ENOENT") {
       return "missing";
     }
-    return "unsafe_symlink";
-  }
-
-  try {
-    const content = readSmallRegularFileUnderRoot(repoRoot, relativeTarget, MAX_CONFIG_PROBE_BYTES, {
-      allowEmpty: true,
-    });
-    return configuredMatcher(content) ? "already_configured" : "manual_merge_required";
-  } catch {
     return "unsafe_symlink";
   }
 }
@@ -413,7 +508,6 @@ function inspectSharedSkill(
     };
   }
 
-  // Symlinked user skills (e.g. dotfiles / skill managers) are recognized read-only and never overwritten.
   if (isExternallyLinked) {
     try {
       const resolved = resolveCanonicalPath(targetPath);
@@ -516,15 +610,35 @@ function inspectRepository(cwd: string, agentCarryHomeDir?: string): SetupReposi
   }
 }
 
+function assertValidSetupCommand(rawCommand?: string): string {
+  const command = rawCommand ?? "ac";
+  const reason = validateSetupCommand(command);
+  if (reason !== null) {
+    throw new Error(`INVALID_SETUP_COMMAND: ${reason}`);
+  }
+  return command;
+}
+
+function assertNoSecretInSetupPath(rawPath: string | undefined, label: string): void {
+  if (rawPath !== undefined && scanTextForSecrets(rawPath).length > 0) {
+    throw new Error(`INVALID_SETUP_PATH: ${label} contains a high-confidence secret pattern.`);
+  }
+}
+
 export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
+  assertNoSecretInSetupPath(options.cwd, "--cwd");
+  assertNoSecretInSetupPath(options.homeDir, "homeDir");
+  assertNoSecretInSetupPath(options.agentCarryHomeDir, "--home");
   const cwd = resolve(options.cwd ?? process.cwd());
   const homeDir = resolve(options.homeDir ?? homedir());
   const platform = options.platform ?? process.platform;
   const pathEnv = options.pathEnv ?? process.env.PATH ?? "";
   const pathextEnv = options.pathextEnv ?? process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM";
-  const command = options.command ?? "ac";
+  const command = assertValidSetupCommand(options.command);
   const includeInit = options.includeInit ?? true;
   const includeSkill = options.includeSkill ?? true;
+  const includeGlobal = options.includeGlobal ?? false;
+  const probeGlobalHosts = options.probeGlobalHosts ?? includeGlobal;
   const bundledSkillPath = options.bundledSkillPath ?? DEFAULT_BUNDLED_SKILL_PATH;
 
   const repository = inspectRepository(cwd, options.agentCarryHomeDir);
@@ -535,6 +649,10 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
     pathextEnv,
     platform,
   });
+
+  const detectedById = new Map<SetupHostId, DetectedHostStatus>(
+    detectedHosts.map((h) => [h.hostId, h]),
+  );
 
   const selectedHosts: SetupHostId[] =
     options.hosts !== undefined
@@ -630,281 +748,456 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
   }
 
   const repoRoot = repository.repoRoot;
-  let agentsBridgeAdded = false;
 
-  const maybeAddAgentsBridge = (hostId: SetupHostId): void => {
-    if (!repoRoot || agentsBridgeAdded) {
-      return;
-    }
-    agentsBridgeAdded = true;
+  // Always plan AGENTS.md continuity bridge for any Git repo when at least one host is selected
+  // (covers Claude Code / Cursor-only machines too, fixing earlier branch omission).
+  if (repoRoot && selectedHosts.length > 0) {
     const rel = "AGENTS.md";
-    const state = inspectRepoFileState(
-      repoRoot,
-      rel,
-      (content) => /AgentCarry|ac prime/i.test(content) && hasActiveMemoryBoundaryRule(content),
-    );
     const targetPath = join(repoRoot, rel);
-    if (state === "missing") {
+    const presence = probeRepoFilePresence(repoRoot, rel);
+    if (presence === "missing") {
       actions.push({
         id: "repo-agents-bridge",
         kind: "write_agents_bridge",
-        hostId,
         scope: "repo",
         targetPath,
         status: "ready_to_apply",
-        summary: "Create AGENTS.md continuity bridge for CLI/IDE agents.",
+        summary: "Create AGENTS.md with managed AgentCarry continuity bridge.",
         manualCommand: "ac adapter agents-bridge",
-        contentToWrite: renderAgentsRulesBridge(),
+        contentToWrite: renderManagedAgentsBridgeBlock(),
         authorizedRoot: repoRoot,
         relativeTarget: rel,
       });
-    } else if (state === "already_configured") {
+    } else if (presence === "unsafe_symlink") {
       actions.push({
         id: "repo-agents-bridge",
         kind: "write_agents_bridge",
-        hostId,
-        scope: "repo",
-        targetPath,
-        status: "already_configured",
-        summary: "AGENTS.md already references AgentCarry.",
-      });
-    } else if (state === "manual_merge_required") {
-      actions.push({
-        id: "repo-agents-bridge",
-        kind: "write_agents_bridge",
-        hostId,
-        scope: "repo",
-        targetPath,
-        status: "manual_merge_required",
-        summary:
-          "AGENTS.md already exists without full AgentCarry bridge (including Memory Boundary); merge snippet manually.",
-        manualCommand: "ac adapter agents-bridge",
-      });
-    } else {
-      actions.push({
-        id: "repo-agents-bridge",
-        kind: "write_agents_bridge",
-        hostId,
         scope: "repo",
         targetPath,
         status: "blocked",
         summary: "AGENTS.md is a symlink or unreadable; refusing to write.",
       });
+    } else {
+      const snap = readRegularFileSnapshotUnderRoot(repoRoot, rel);
+      const merge = inspectAgentsMdMerge(snap.content);
+      if (merge.status === "already_configured") {
+        actions.push({
+          id: "repo-agents-bridge",
+          kind: "write_agents_bridge",
+          scope: "repo",
+          targetPath,
+          status: "already_configured",
+          summary: "AGENTS.md already references AgentCarry.",
+        });
+      } else if (merge.status === "ready_to_merge") {
+        actions.push({
+          id: "repo-agents-bridge",
+          kind: "merge_agents_bridge",
+          scope: "repo",
+          targetPath,
+          status: "ready_to_apply",
+          summary: merge.summary,
+          manualCommand: "ac adapter agents-bridge",
+          contentToWrite: merge.mergedContent,
+          authorizedRoot: repoRoot,
+          relativeTarget: rel,
+          expectedSnapshot: snap,
+        });
+      } else {
+        actions.push({
+          id: "repo-agents-bridge",
+          kind: "write_agents_bridge",
+          scope: "repo",
+          targetPath,
+          status: "manual_merge_required",
+          summary: merge.reason,
+          manualCommand: "ac adapter agents-bridge",
+        });
+      }
     }
-  };
+  }
 
   for (const hostId of selectedHosts) {
     if (hostId === "claude-code" && repoRoot) {
       const rel = ".claude/settings.local.json";
       const targetPath = join(repoRoot, ".claude", "settings.local.json");
-      const state = inspectRepoFileState(
-        repoRoot,
-        rel,
-        (content) => /claude-session-start|agentcarry/i.test(content),
-      );
-      actions.push({
-        id: "host-claude-hook",
-        kind: "write_claude_hook",
-        hostId,
-        scope: "repo",
-        targetPath,
-        status:
-          state === "missing"
-            ? "ready_to_apply"
-            : state === "already_configured"
-              ? "already_configured"
-              : state === "manual_merge_required"
-                ? "manual_merge_required"
-                : "blocked",
-        summary:
-          state === "missing"
-            ? "Create project-local Claude Code SessionStart hook (.claude/settings.local.json)."
-            : state === "already_configured"
-              ? "Claude Code SessionStart hook is already configured."
-              : state === "manual_merge_required"
-                ? "Existing .claude/settings.local.json found; merge hook snippet manually."
-                : "Refusing to write symlinked .claude/settings.local.json.",
-        manualCommand: "ac adapter claude-config",
-        ...(state === "missing"
-          ? {
-              contentToWrite: renderClaudeCodeHookConfig({
-                command: `${command} hook claude-session-start`,
-              }),
-              authorizedRoot: repoRoot,
-              relativeTarget: rel,
-            }
-          : {}),
-      });
+      const presence = probeRepoFilePresence(repoRoot, rel);
+      if (presence === "missing") {
+        actions.push({
+          id: "host-claude-hook",
+          kind: "write_claude_hook",
+          hostId,
+          scope: "repo",
+          targetPath,
+          status: "ready_to_apply",
+          summary: "Create project-local Claude Code SessionStart hook (.claude/settings.local.json).",
+          manualCommand: "ac adapter claude-config",
+          contentToWrite: renderClaudeCodeHookConfig({
+            command: `${command} hook claude-session-start`,
+          }),
+          authorizedRoot: repoRoot,
+          relativeTarget: rel,
+        });
+      } else if (presence === "unsafe_symlink") {
+        actions.push({
+          id: "host-claude-hook",
+          kind: "write_claude_hook",
+          hostId,
+          scope: "repo",
+          targetPath,
+          status: "blocked",
+          summary: "Refusing to write symlinked .claude/settings.local.json.",
+        });
+      } else {
+        const snap = readRegularFileSnapshotUnderRoot(repoRoot, rel);
+        const merge = inspectClaudeHookJsonMerge(snap.content, command);
+        if (merge.status === "already_configured") {
+          actions.push({
+            id: "host-claude-hook",
+            kind: "write_claude_hook",
+            hostId,
+            scope: "repo",
+            targetPath,
+            status: "already_configured",
+            summary: "Claude Code SessionStart hook is already configured.",
+          });
+        } else if (merge.status === "ready_to_merge") {
+          actions.push({
+            id: "host-claude-hook",
+            kind: "merge_claude_hook",
+            hostId,
+            scope: "repo",
+            targetPath,
+            status: "ready_to_apply",
+            summary: merge.summary,
+            manualCommand: "ac adapter claude-config",
+            contentToWrite: merge.mergedContent,
+            authorizedRoot: repoRoot,
+            relativeTarget: rel,
+            expectedSnapshot: snap,
+          });
+        } else {
+          actions.push({
+            id: "host-claude-hook",
+            kind: "write_claude_hook",
+            hostId,
+            scope: "repo",
+            targetPath,
+            status: "manual_merge_required",
+            summary: merge.reason,
+            manualCommand: "ac adapter claude-config",
+          });
+        }
+      }
     }
 
     if (hostId === "cursor" && repoRoot) {
       const mcpRel = ".cursor/mcp.json";
       const mcpPath = join(repoRoot, ".cursor", "mcp.json");
-      const mcpState = inspectRepoFileState(repoRoot, mcpRel, (content) =>
-        /agentcarry/i.test(content),
-      );
-      actions.push({
-        id: "host-cursor-mcp",
-        kind: "write_cursor_mcp",
-        hostId,
-        scope: "repo",
-        targetPath: mcpPath,
-        status:
-          mcpState === "missing"
-            ? "ready_to_apply"
-            : mcpState === "already_configured"
-              ? "already_configured"
-              : mcpState === "manual_merge_required"
-                ? "manual_merge_required"
-                : "blocked",
-        summary:
-          mcpState === "missing"
-            ? "Create project-local Cursor MCP config (.cursor/mcp.json)."
-            : mcpState === "already_configured"
-              ? "Cursor MCP config already references AgentCarry."
-              : mcpState === "manual_merge_required"
-                ? "Existing .cursor/mcp.json found; merge snippet manually."
-                : "Refusing to write symlinked .cursor/mcp.json.",
-        manualCommand: "ac adapter cursor-config",
-        ...(mcpState === "missing"
-          ? {
-              contentToWrite: renderCursorMcpConfig({ command }),
-              authorizedRoot: repoRoot,
-              relativeTarget: mcpRel,
-            }
-          : {}),
-      });
+      const mcpPresence = probeRepoFilePresence(repoRoot, mcpRel);
+      if (mcpPresence === "missing") {
+        actions.push({
+          id: "host-cursor-mcp",
+          kind: "write_cursor_mcp",
+          hostId,
+          scope: "repo",
+          targetPath: mcpPath,
+          status: "ready_to_apply",
+          summary: "Create project-local Cursor MCP config (.cursor/mcp.json).",
+          manualCommand: "ac adapter cursor-config",
+          contentToWrite: renderCursorMcpConfig({ command }),
+          authorizedRoot: repoRoot,
+          relativeTarget: mcpRel,
+        });
+      } else if (mcpPresence === "unsafe_symlink") {
+        actions.push({
+          id: "host-cursor-mcp",
+          kind: "write_cursor_mcp",
+          hostId,
+          scope: "repo",
+          targetPath: mcpPath,
+          status: "blocked",
+          summary: "Refusing to write symlinked .cursor/mcp.json.",
+        });
+      } else {
+        const snap = readRegularFileSnapshotUnderRoot(repoRoot, mcpRel);
+        const merge = inspectMcpServersJsonMerge({
+          existingContent: snap.content,
+          command,
+          fileLabel: ".cursor/mcp.json",
+        });
+        if (merge.status === "already_configured") {
+          actions.push({
+            id: "host-cursor-mcp",
+            kind: "write_cursor_mcp",
+            hostId,
+            scope: "repo",
+            targetPath: mcpPath,
+            status: "already_configured",
+            summary: "Cursor MCP config already references AgentCarry.",
+          });
+        } else if (merge.status === "ready_to_merge") {
+          actions.push({
+            id: "host-cursor-mcp",
+            kind: "merge_cursor_mcp",
+            hostId,
+            scope: "repo",
+            targetPath: mcpPath,
+            status: "ready_to_apply",
+            summary: merge.summary,
+            manualCommand: "ac adapter cursor-config",
+            contentToWrite: merge.mergedContent,
+            authorizedRoot: repoRoot,
+            relativeTarget: mcpRel,
+            expectedSnapshot: snap,
+          });
+        } else {
+          actions.push({
+            id: "host-cursor-mcp",
+            kind: "write_cursor_mcp",
+            hostId,
+            scope: "repo",
+            targetPath: mcpPath,
+            status: "manual_merge_required",
+            summary: merge.reason,
+            manualCommand: "ac adapter cursor-config",
+          });
+        }
+      }
 
       const rulesRel = ".cursor/rules/agentcarry.mdc";
       const rulesPath = join(repoRoot, ".cursor", "rules", "agentcarry.mdc");
-      const rulesState = inspectRepoFileState(
-        repoRoot,
-        rulesRel,
-        (content) =>
-          /AgentCarry|carry_prime/i.test(content) && hasActiveMemoryBoundaryRule(content),
-      );
-      actions.push({
-        id: "host-cursor-rules",
-        kind: "write_cursor_rules",
-        hostId,
-        scope: "repo",
-        targetPath: rulesPath,
-        status:
-          rulesState === "missing"
-            ? "ready_to_apply"
-            : rulesState === "already_configured"
-              ? "already_configured"
-              : rulesState === "manual_merge_required"
-                ? "manual_merge_required"
-                : "blocked",
-        summary:
-          rulesState === "missing"
-            ? "Create Cursor continuity rule (.cursor/rules/agentcarry.mdc)."
-            : rulesState === "already_configured"
-              ? "Cursor continuity rule is already present."
-              : rulesState === "manual_merge_required"
-                ? "Existing .cursor/rules/agentcarry.mdc differs; review manually."
-                : "Refusing to write symlinked .cursor/rules/agentcarry.mdc.",
-        manualCommand: "ac adapter cursor-rules",
-        ...(rulesState === "missing"
-          ? {
-              contentToWrite: renderCursorRulesMdc(),
-              authorizedRoot: repoRoot,
-              relativeTarget: rulesRel,
-            }
-          : {}),
-      });
+      const rulesPresence = probeRepoFilePresence(repoRoot, rulesRel);
+      if (rulesPresence === "missing") {
+        actions.push({
+          id: "host-cursor-rules",
+          kind: "write_cursor_rules",
+          hostId,
+          scope: "repo",
+          targetPath: rulesPath,
+          status: "ready_to_apply",
+          summary: "Create Cursor continuity rule (.cursor/rules/agentcarry.mdc).",
+          manualCommand: "ac adapter cursor-rules",
+          contentToWrite: renderCursorRulesMdc(),
+          authorizedRoot: repoRoot,
+          relativeTarget: rulesRel,
+        });
+      } else if (rulesPresence === "unsafe_symlink") {
+        actions.push({
+          id: "host-cursor-rules",
+          kind: "write_cursor_rules",
+          hostId,
+          scope: "repo",
+          targetPath: rulesPath,
+          status: "blocked",
+          summary: "Refusing to write symlinked .cursor/rules/agentcarry.mdc.",
+        });
+      } else {
+        const snap = readRegularFileSnapshotUnderRoot(repoRoot, rulesRel);
+        const alreadyOk =
+          /AgentCarry|carry_prime/i.test(snap.content) &&
+          inspectAgentsMdMerge(snap.content).status === "already_configured";
+        const expectedNorm = normalizeLineEndings(renderCursorRulesMdc());
+        const configured = alreadyOk || normalizeLineEndings(snap.content) === expectedNorm;
+        actions.push({
+          id: "host-cursor-rules",
+          kind: "write_cursor_rules",
+          hostId,
+          scope: "repo",
+          targetPath: rulesPath,
+          status: configured ? "already_configured" : "manual_merge_required",
+          summary: configured
+            ? "Cursor continuity rule is already present."
+            : "Existing .cursor/rules/agentcarry.mdc differs; review manually.",
+          manualCommand: "ac adapter cursor-rules",
+        });
+      }
     }
 
     if (hostId === "gemini-cli" && repoRoot) {
       const rel = ".gemini/settings.json";
       const targetPath = join(repoRoot, ".gemini", "settings.json");
-      const state = inspectRepoFileState(repoRoot, rel, (content) => /agentcarry/i.test(content));
-      actions.push({
-        id: "host-gemini-mcp",
-        kind: "write_gemini_mcp",
-        hostId,
-        scope: "repo",
-        targetPath,
-        status:
-          state === "missing"
-            ? "ready_to_apply"
-            : state === "already_configured"
-              ? "already_configured"
-              : state === "manual_merge_required"
-                ? "manual_merge_required"
-                : "blocked",
-        summary:
-          state === "missing"
-            ? "Create project-local Gemini CLI MCP config (.gemini/settings.json, trust: false)."
-            : state === "already_configured"
-              ? "Gemini CLI config already references AgentCarry."
-              : state === "manual_merge_required"
-                ? "Existing .gemini/settings.json found; merge snippet manually."
-                : "Refusing to write symlinked .gemini/settings.json.",
-        manualCommand: "ac adapter gemini-config",
-        ...(state === "missing"
-          ? {
-              contentToWrite: renderGeminiCliConfig({ command }),
-              authorizedRoot: repoRoot,
-              relativeTarget: rel,
-            }
-          : {}),
-      });
-      maybeAddAgentsBridge(hostId);
+      const presence = probeRepoFilePresence(repoRoot, rel);
+      if (presence === "missing") {
+        actions.push({
+          id: "host-gemini-mcp",
+          kind: "write_gemini_mcp",
+          hostId,
+          scope: "repo",
+          targetPath,
+          status: "ready_to_apply",
+          summary: "Create project-local Gemini CLI MCP config (.gemini/settings.json, trust: false).",
+          manualCommand: "ac adapter gemini-config",
+          contentToWrite: renderGeminiCliConfig({ command }),
+          authorizedRoot: repoRoot,
+          relativeTarget: rel,
+        });
+      } else if (presence === "unsafe_symlink") {
+        actions.push({
+          id: "host-gemini-mcp",
+          kind: "write_gemini_mcp",
+          hostId,
+          scope: "repo",
+          targetPath,
+          status: "blocked",
+          summary: "Refusing to write symlinked .gemini/settings.json.",
+        });
+      } else {
+        const snap = readRegularFileSnapshotUnderRoot(repoRoot, rel);
+        const merge = inspectMcpServersJsonMerge({
+          existingContent: snap.content,
+          command,
+          fileLabel: ".gemini/settings.json",
+          includeGeminiTrustFalse: true,
+        });
+        if (merge.status === "already_configured") {
+          actions.push({
+            id: "host-gemini-mcp",
+            kind: "write_gemini_mcp",
+            hostId,
+            scope: "repo",
+            targetPath,
+            status: "already_configured",
+            summary: "Gemini CLI config already references AgentCarry.",
+          });
+        } else if (merge.status === "ready_to_merge") {
+          actions.push({
+            id: "host-gemini-mcp",
+            kind: "merge_gemini_mcp",
+            hostId,
+            scope: "repo",
+            targetPath,
+            status: "ready_to_apply",
+            summary: merge.summary,
+            manualCommand: "ac adapter gemini-config",
+            contentToWrite: merge.mergedContent,
+            authorizedRoot: repoRoot,
+            relativeTarget: rel,
+            expectedSnapshot: snap,
+          });
+        } else {
+          actions.push({
+            id: "host-gemini-mcp",
+            kind: "write_gemini_mcp",
+            hostId,
+            scope: "repo",
+            targetPath,
+            status: "manual_merge_required",
+            summary: merge.reason,
+            manualCommand: "ac adapter gemini-config",
+          });
+        }
+      }
     }
 
-    if (hostId === "codex-cli") {
-      maybeAddAgentsBridge(hostId);
+    if (isNativeGlobalMcpHost(hostId)) {
+      const hostInfo = detectedById.get(hostId);
+      const addSpec = getNativeMcpAddArgs(hostId, command);
+      const configPathHint = resolveHostConfigPathHint(hostId, homeDir);
+      const actionId = `host-${hostId}-global-mcp`;
+
+      if (probeGlobalHosts && hostInfo?.binaryPath) {
+        const preProbeIdentity = captureBinaryIdentity(hostInfo.binaryPath);
+        const probe = probeNativeHostMcp({
+          hostId,
+          binaryPath: hostInfo.binaryPath,
+          homeDir,
+          command,
+          ...(options.env ? { env: options.env } : {}),
+        });
+        const stableIdentity: NativeBinaryIdentity | null =
+          preProbeIdentity && matchesBinaryIdentity(hostInfo.binaryPath, preProbeIdentity)
+            ? preProbeIdentity
+            : null;
+
+        if (probe.state === "already_configured") {
+          actions.push({
+            id: actionId,
+            kind: "register_native_global_mcp",
+            hostId,
+            scope: "global_host",
+            targetPath: probe.configPathHint,
+            status: "already_configured",
+            summary: probe.detail,
+          });
+        } else if (probe.state === "missing" && includeGlobal && stableIdentity) {
+          actions.push({
+            id: actionId,
+            kind: "register_native_global_mcp",
+            hostId,
+            scope: "global_host",
+            targetPath: probe.configPathHint,
+            status: "ready_to_apply",
+            summary: probe.detail,
+            manualCommand: probe.addCommandDisplay,
+            nativeBinaryPath: hostInfo.binaryPath,
+            nativeBinaryIdentity: stableIdentity,
+          });
+        } else if (probe.state === "missing" && includeGlobal && !stableIdentity) {
+          actions.push({
+            id: actionId,
+            kind: "manual_host_config",
+            hostId,
+            scope: "manual",
+            targetPath: probe.configPathHint,
+            status: "manual_only",
+            summary: `Unable to establish stable executable identity for ${hostId} during preview; run \`${probe.addCommandDisplay}\` manually.`,
+            manualCommand: probe.addCommandDisplay,
+          });
+        } else if (probe.state === "conflict") {
+          actions.push({
+            id: actionId,
+            kind: "register_native_global_mcp",
+            hostId,
+            scope: "global_host",
+            targetPath: probe.configPathHint,
+            status: "manual_merge_required",
+            summary: probe.detail,
+          });
+        } else {
+          actions.push({
+            id: actionId,
+            kind: "manual_host_config",
+            hostId,
+            scope: "manual",
+            targetPath: probe.configPathHint,
+            status: "manual_only",
+            summary:
+              probe.state === "missing"
+                ? `Global ${hostId} MCP not registered yet; pass --apply --global (interactive TTY) or run \`${probe.addCommandDisplay}\`.`
+                : probe.detail,
+            manualCommand: probe.addCommandDisplay,
+          });
+        }
+      } else {
+        actions.push({
+          id: actionId,
+          kind: "manual_host_config",
+          hostId,
+          scope: "manual",
+          targetPath: configPathHint,
+          status: "manual_only",
+          summary: `Global ${hostId} MCP is not edited without --global; run interactive \`ac setup\` / \`ac setup --apply --global\` or \`${addSpec.display}\`.`,
+          manualCommand: addSpec.display,
+        });
+      }
+    }
+
+    if (hostId === "omp") {
       actions.push({
-        id: "host-codex-global-mcp",
+        id: "host-omp-global-mcp",
         kind: "manual_host_config",
         hostId,
         scope: "manual",
-        targetPath: join(homeDir, ".codex", "config.toml"),
+        targetPath: join(homeDir, ".omp", "agent", "mcp.json"),
         status: "manual_only",
         summary:
-          "Global Codex config is never auto-edited; paste snippet from `ac adapter codex-config`.",
-        manualCommand: "ac adapter codex-config",
-      });
-    }
-
-    if (hostId === "antigravity") {
-      maybeAddAgentsBridge(hostId);
-      actions.push({
-        id: "host-antigravity-global-mcp",
-        kind: "manual_host_config",
-        hostId,
-        scope: "manual",
-        targetPath: join(homeDir, ".gemini", "antigravity", "mcp_config.json"),
-        status: "manual_only",
-        summary:
-          "Global Antigravity MCP config is never auto-edited; paste snippet from `ac adapter antigravity-config`.",
-        manualCommand: "ac adapter antigravity-config",
-      });
-    }
-
-    if (hostId === "opencode" || hostId === "omp") {
-      maybeAddAgentsBridge(hostId);
-    }
-
-    if (hostId === "pi") {
-      maybeAddAgentsBridge(hostId);
-      actions.push({
-        id: "host-pi-global-mcp",
-        kind: "manual_host_config",
-        hostId,
-        scope: "manual",
-        targetPath: join(homeDir, ".pi", "agent", "settings.json"),
-        status: "manual_only",
-        summary:
-          "Global Pi config is never auto-edited; register stdio `ac mcp` via `pi mcp` and keep AGENTS.md + universal SKILL.md active.",
+          "OMP works via AGENTS.md + universal SKILL.md (no native `omp mcp` subcommand); optionally add `agentcarry` stdio entry in ~/.omp/agent/mcp.json.",
         manualCommand: "ac adapter agents-bridge",
       });
     }
 
     if (hostId === "hermes") {
-      maybeAddAgentsBridge(hostId);
       actions.push({
         id: "host-hermes-global-mcp",
         kind: "manual_host_config",
@@ -913,13 +1206,12 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
         targetPath: join(homeDir, ".hermes", "config.yaml"),
         status: "manual_only",
         summary:
-          "Global Hermes config is never auto-edited; register stdio `ac mcp` in ~/.hermes/config.yaml and link SKILL.md into ~/.hermes/skills/agentcarry/.",
+          "Global Hermes YAML config is never auto-edited; register stdio `ac mcp` in ~/.hermes/config.yaml and keep AGENTS.md + universal SKILL.md active.",
         manualCommand: "ac adapter agents-bridge",
       });
     }
 
     if (hostId === "openclaw") {
-      maybeAddAgentsBridge(hostId);
       actions.push({
         id: "host-openclaw-global-mcp",
         kind: "manual_host_config",
@@ -940,16 +1232,101 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
     selectedHosts,
     sharedSkill: skillProbe.status,
     actions,
+    planBinding: {
+      cwd,
+      command,
+      homeDir,
+      ...(options.agentCarryHomeDir !== undefined
+        ? { agentCarryHomeDir: resolve(options.agentCarryHomeDir) }
+        : {}),
+    },
   };
 }
 
+function runReadOnlySelfCheck(cwd: string, agentCarryHomeDir?: string): SetupSelfCheckSummary | undefined {
+  let primeOk = false;
+  let primeDetail = "not initialized";
+  try {
+    const compiled = primeScope({
+      cwd,
+      ...(agentCarryHomeDir ? { homeDir: agentCarryHomeDir } : {}),
+    });
+    primeOk = true;
+    primeDetail = `ok (scope=${compiled.scopeId}, tokens=${compiled.totalTokens}/${compiled.tokenBudget})`;
+  } catch (error) {
+    primeOk = false;
+    primeDetail = sanitizeSafeErrorMessage(error instanceof Error ? error.message : String(error));
+  }
+
+  try {
+    const doc = runDoctor({
+      cwd,
+      ...(agentCarryHomeDir ? { homeDir: agentCarryHomeDir } : {}),
+      skipDefaultGlobalConfigs: true,
+    });
+    return {
+      primeOk,
+      primeDetail,
+      doctorErrors: doc.errorCount,
+      doctorWarnings: doc.warnCount,
+    };
+  } catch {
+    return {
+      primeOk,
+      primeDetail,
+      doctorErrors: 1,
+      doctorWarnings: 0,
+    };
+  }
+}
+
 export function applySetup(options: SetupOptions = {}): SetupApplyResult {
-  const inspect = inspectSetup(options);
+  assertNoSecretInSetupPath(options.cwd, "--cwd");
+  assertNoSecretInSetupPath(options.homeDir, "homeDir");
+  assertNoSecretInSetupPath(options.agentCarryHomeDir, "--home");
+  const cwd = resolve(options.cwd ?? process.cwd());
+  const command = assertValidSetupCommand(options.command);
+  const homeDir = resolve(options.homeDir ?? homedir());
+  if (options.approvedPlan !== undefined) {
+    const binding = options.approvedPlan.planBinding;
+    const expectedAcHome =
+      options.agentCarryHomeDir !== undefined ? resolve(options.agentCarryHomeDir) : undefined;
+    if (
+      !binding ||
+      binding.cwd !== cwd ||
+      binding.command !== command ||
+      binding.homeDir !== homeDir ||
+      binding.agentCarryHomeDir !== expectedAcHome
+    ) {
+      throw new Error(
+        "APPROVED_PLAN_MISMATCH: Setup execution parameters differ from or lack binding on the approved preview plan.",
+      );
+    }
+  }
+  const inspect = options.approvedPlan ?? inspectSetup(options);
+  const hasGlobalScope =
+    Boolean(options.includeGlobal) ||
+    inspect.actions.some((a) => a.scope === "global_host" && a.status === "ready_to_apply");
+  if (hasGlobalScope && options.globalWriteApproved !== true) {
+    throw new Error(
+      "GLOBAL_WRITE_NOT_APPROVED: Refusing to modify global host configs without explicit human approval (globalWriteApproved: true).",
+    );
+  }
+
   const outcomes: SetupApplyActionOutcome[] = [];
   let appliedCount = 0;
   let skippedCount = 0;
   let manualCount = 0;
   let failedCount = 0;
+  let repoInitFailed = false;
+
+  let backupRun: SetupBackupRun | null = null;
+  const ensureBackupRun = (): SetupBackupRun => {
+    if (!backupRun) {
+      backupRun = createSetupBackupRun(options.agentCarryHomeDir);
+    }
+    return backupRun;
+  };
 
   for (const action of inspect.actions) {
     if (action.status === "already_configured") {
@@ -978,6 +1355,9 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
     }
 
     if (action.status === "blocked") {
+      if (action.kind === "init_repo") {
+        repoInitFailed = true;
+      }
       failedCount += 1;
       outcomes.push({
         id: action.id,
@@ -989,7 +1369,6 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
       continue;
     }
 
-    // status === "ready_to_apply"
     if (action.kind === "init_repo") {
       try {
         const initRes = initProject({
@@ -1003,6 +1382,136 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
           targetPath: initRes.manifestPath,
           outcome: "applied",
           detail: `Initialized project ${initRes.projectId} (scope=${initRes.scopeId}).`,
+        });
+      } catch (error) {
+        repoInitFailed = true;
+        failedCount += 1;
+        outcomes.push({
+          id: action.id,
+          kind: action.kind,
+          targetPath: action.targetPath,
+          outcome: "failed",
+          detail: error instanceof Error ? error.message : String(error),
+        });
+      }
+      continue;
+    }
+
+    if (
+      action.kind === "register_native_global_mcp" &&
+      action.hostId &&
+      isNativeGlobalMcpHost(action.hostId) &&
+      action.nativeBinaryPath
+    ) {
+      if (repoInitFailed) {
+        failedCount += 1;
+        outcomes.push({
+          id: action.id,
+          kind: action.kind,
+          targetPath: action.targetPath,
+          outcome: "failed",
+          detail:
+            "Skipped global host MCP registration because repository initialization failed or was blocked.",
+          ...(action.manualCommand ? { manualCommand: action.manualCommand } : {}),
+        });
+        continue;
+      }
+      if (options.globalWriteApproved !== true) {
+        failedCount += 1;
+        outcomes.push({
+          id: action.id,
+          kind: action.kind,
+          targetPath: action.targetPath,
+          outcome: "failed",
+          detail: "GLOBAL_WRITE_NOT_APPROVED: global host MCP registration requires explicit approval.",
+        });
+        continue;
+      }
+      if (
+        !action.nativeBinaryIdentity ||
+        !matchesBinaryIdentity(action.nativeBinaryPath, action.nativeBinaryIdentity)
+      ) {
+        failedCount += 1;
+        outcomes.push({
+          id: action.id,
+          kind: action.kind,
+          targetPath: action.targetPath,
+          outcome: "failed",
+          detail: `Aborted ${action.hostId} global MCP registration: host binary lacks stable identity or changed since preview approval.`,
+        });
+        continue;
+      }
+      let execRes;
+      try {
+        execRes = applyNativeHostMcpAdd({
+          hostId: action.hostId,
+          binaryPath: action.nativeBinaryPath,
+          expectedBinaryIdentity: action.nativeBinaryIdentity,
+          homeDir,
+          command,
+          backupRun: ensureBackupRun(),
+          actionId: action.id,
+          globalWriteApproved: true,
+          ...(options.env ? { env: options.env } : {}),
+        });
+      } catch (error) {
+        failedCount += 1;
+        outcomes.push({
+          id: action.id,
+          kind: action.kind,
+          targetPath: action.targetPath,
+          outcome: "failed",
+          detail: error instanceof Error ? error.message : String(error),
+          ...(action.manualCommand ? { manualCommand: action.manualCommand } : {}),
+        });
+        continue;
+      }
+      if (execRes.ok) {
+        appliedCount += 1;
+        outcomes.push({
+          id: action.id,
+          kind: action.kind,
+          targetPath: action.targetPath,
+          outcome: "applied",
+          detail: execRes.detail,
+        });
+      } else {
+        failedCount += 1;
+        outcomes.push({
+          id: action.id,
+          kind: action.kind,
+          targetPath: action.targetPath,
+          outcome: "failed",
+          detail: execRes.detail,
+          ...(execRes.manualCommand ? { manualCommand: execRes.manualCommand } : {}),
+        });
+      }
+      continue;
+    }
+
+    if (
+      action.expectedSnapshot &&
+      action.contentToWrite !== undefined &&
+      action.authorizedRoot &&
+      isAbsolute(action.authorizedRoot) &&
+      action.relativeTarget
+    ) {
+      try {
+        const { writtenPath } = replaceFileSafelyWithBackup({
+          authorizedRootPath: action.authorizedRoot,
+          relativeTarget: action.relativeTarget,
+          nextContent: action.contentToWrite,
+          expectedSnapshot: action.expectedSnapshot,
+          backupRun: ensureBackupRun(),
+          actionId: action.id,
+        });
+        appliedCount += 1;
+        outcomes.push({
+          id: action.id,
+          kind: action.kind,
+          targetPath: writtenPath,
+          outcome: "applied",
+          detail: action.summary,
         });
       } catch (error) {
         failedCount += 1;
@@ -1060,6 +1569,27 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
     });
   }
 
+  let backupDir: string | undefined;
+  if (backupRun && (backupRun as SetupBackupRun).entries.length > 0) {
+    backupDir = (backupRun as SetupBackupRun).backupDir;
+    try {
+      finalizeSetupBackupManifest(backupRun);
+    } catch (error) {
+      failedCount += 1;
+      outcomes.push({
+        id: "setup-backup-manifest",
+        kind: "manual_host_config",
+        targetPath: backupDir,
+        outcome: "failed",
+        detail: `Failed to finalize setup backup manifest: ${error instanceof Error ? error.message : String(error)}`,
+      });
+    }
+  }
+
+  const selfCheck = inspect.repository.isGitRepo
+    ? runReadOnlySelfCheck(inspect.repository.cwd, options.agentCarryHomeDir)
+    : undefined;
+
   return {
     inspect,
     appliedCount,
@@ -1067,25 +1597,384 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
     manualCount,
     failedCount,
     outcomes,
+    ...(backupDir ? { backupDir } : {}),
+    ...(selfCheck ? { selfCheck } : {}),
   };
 }
 
-/** Strips internal write buffers before JSON output so `--json` stays compact and clean. */
+/**
+ * Safely removes AgentCarry-managed repo bridges/nodes (and optionally global native MCP
+ * registrations when `includeGlobal: true` AND `globalWriteApproved: true`) by surgical
+ * marker/node removal — NEVER restoring stale full-file backups over subsequent user edits,
+ * and NEVER deleting `.agentcarry/` or SQLite state.
+ */
+export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult {
+  assertNoSecretInSetupPath(options.cwd, "--cwd");
+  assertNoSecretInSetupPath(options.homeDir, "homeDir");
+  assertNoSecretInSetupPath(options.agentCarryHomeDir, "--home");
+  const cwd = resolve(options.cwd ?? process.cwd());
+  const homeDir = resolve(options.homeDir ?? homedir());
+  const platform = options.platform ?? process.platform;
+  const pathEnv = options.pathEnv ?? process.env.PATH ?? "";
+  const pathextEnv = options.pathextEnv ?? process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM";
+  const command = assertValidSetupCommand(options.command);
+  const includeGlobal = options.includeGlobal ?? false;
+
+  if (includeGlobal && options.globalWriteApproved !== true) {
+    throw new Error(
+      "GLOBAL_WRITE_NOT_APPROVED: Refusing to modify global host configs during uninstall without explicit human approval (globalWriteApproved: true).",
+    );
+  }
+
+  const repository = inspectRepository(cwd, options.agentCarryHomeDir);
+  const outcomes: SetupUninstallOutcome[] = [];
+  let removedCount = 0;
+  let skippedCount = 0;
+  let manualCount = 0;
+  let failedCount = 0;
+
+  let backupRun: SetupBackupRun | null = null;
+  const ensureBackupRun = (): SetupBackupRun => {
+    if (!backupRun) {
+      backupRun = createSetupBackupRun(options.agentCarryHomeDir);
+    }
+    return backupRun;
+  };
+
+  const repoRoot = repository.repoRoot;
+  if (repoRoot) {
+    const selectedHostFilter = options.hosts !== undefined ? new Set<SetupHostId>(options.hosts) : null;
+    const allRepoTargets: readonly {
+      readonly id: string;
+      readonly hostId?: SetupHostId;
+      readonly rel: string;
+      readonly inspectFn: (content: string) => ReturnType<typeof inspectAgentsMdUninstall>;
+    }[] = [
+      { id: "repo-agents-bridge", rel: "AGENTS.md", inspectFn: inspectAgentsMdUninstall },
+      {
+        id: "host-claude-hook",
+        hostId: "claude-code",
+        rel: ".claude/settings.local.json",
+        inspectFn: (content) => inspectClaudeHookJsonUninstall(content, command),
+      },
+      {
+        id: "host-cursor-mcp",
+        hostId: "cursor",
+        rel: ".cursor/mcp.json",
+        inspectFn: (content) =>
+          inspectMcpServersJsonUninstall({
+            existingContent: content,
+            command,
+            fileLabel: ".cursor/mcp.json",
+          }),
+      },
+      {
+        id: "host-gemini-mcp",
+        hostId: "gemini-cli",
+        rel: ".gemini/settings.json",
+        inspectFn: (content) =>
+          inspectMcpServersJsonUninstall({
+            existingContent: content,
+            command,
+            fileLabel: ".gemini/settings.json",
+            allowGeminiTrustFalse: true,
+          }),
+      },
+    ];
+    // Respect `--host <id>` scoping on repo uninstall: only touch selected hosts (shared AGENTS.md
+    // is removed only during full repo uninstall without --host filter; closes R2-H8).
+    const repoTargets = selectedHostFilter
+      ? allRepoTargets.filter((t) => t.hostId !== undefined && selectedHostFilter.has(t.hostId))
+      : allRepoTargets;
+
+    for (const target of repoTargets) {
+      const fullPath = join(repoRoot, target.rel);
+      const presence = probeRepoFilePresence(repoRoot, target.rel);
+      if (presence === "missing") {
+        skippedCount += 1;
+        outcomes.push({
+          id: target.id,
+          targetPath: fullPath,
+          outcome: "skipped_not_present",
+          detail: `${target.rel} does not exist.`,
+        });
+        continue;
+      }
+      if (presence === "unsafe_symlink") {
+        failedCount += 1;
+        outcomes.push({
+          id: target.id,
+          targetPath: fullPath,
+          outcome: "failed",
+          detail: `Refusing to touch symlinked or unreadable ${target.rel}.`,
+        });
+        continue;
+      }
+
+      let snap: ExistingFileSnapshot;
+      let plan: ReturnType<typeof inspectAgentsMdUninstall>;
+      try {
+        snap = readRegularFileSnapshotUnderRoot(repoRoot, target.rel);
+        plan = target.inspectFn(snap.content);
+      } catch (error) {
+        failedCount += 1;
+        outcomes.push({
+          id: target.id,
+          targetPath: fullPath,
+          outcome: "failed",
+          detail: sanitizeSafeErrorMessage(error instanceof Error ? error.message : String(error)),
+        });
+        continue;
+      }
+      if (plan.status === "not_present") {
+        skippedCount += 1;
+        outcomes.push({
+          id: target.id,
+          targetPath: fullPath,
+          outcome: "skipped_not_present",
+          detail: `No managed AgentCarry block found in ${target.rel}.`,
+        });
+        continue;
+      }
+      if (plan.status === "manual_required") {
+        manualCount += 1;
+        outcomes.push({
+          id: target.id,
+          targetPath: fullPath,
+          outcome: "manual_required",
+          detail: plan.reason,
+        });
+        continue;
+      }
+
+      try {
+        if (plan.removeFile) {
+          recordSetupBackupFile({
+            run: ensureBackupRun(),
+            actionId: target.id,
+            targetPath: fullPath,
+            bytes: snap.bytes,
+            fileMode: snap.fileMode,
+          });
+          removeExistingFileUnderRoot({
+            authorizedRootPath: repoRoot,
+            relativeTarget: target.rel,
+            expectedDev: snap.dev,
+            expectedIno: snap.ino,
+            expectedContentSha256: snap.contentSha256,
+          });
+        } else {
+          replaceFileSafelyWithBackup({
+            authorizedRootPath: repoRoot,
+            relativeTarget: target.rel,
+            nextContent: plan.nextContent,
+            expectedSnapshot: snap,
+            backupRun: ensureBackupRun(),
+            actionId: target.id,
+          });
+        }
+        removedCount += 1;
+        outcomes.push({
+          id: target.id,
+          targetPath: fullPath,
+          outcome: "removed",
+          detail: plan.summary,
+        });
+      } catch (error) {
+        failedCount += 1;
+        outcomes.push({
+          id: target.id,
+          targetPath: fullPath,
+          outcome: "failed",
+          detail: sanitizeSafeErrorMessage(error instanceof Error ? error.message : String(error)),
+        });
+      }
+    }
+  }
+
+  if (includeGlobal) {
+    const detectedHosts = detectHosts({
+      homeDir,
+      ...(repoRoot ? { repoRoot } : {}),
+      pathEnv,
+      pathextEnv,
+      platform,
+    });
+    const selectedSet =
+      options.hosts !== undefined
+        ? new Set<SetupHostId>(options.hosts)
+        : new Set<SetupHostId>(detectedHosts.filter((h) => h.detected).map((h) => h.hostId));
+
+    for (const host of detectedHosts) {
+      if (!selectedSet.has(host.hostId) || !isNativeGlobalMcpHost(host.hostId)) {
+        continue;
+      }
+      const hostId: NativeGlobalMcpHostId = host.hostId;
+      const configPathHint = resolveHostConfigPathHint(hostId, homeDir);
+      const actionId = `host-${hostId}-global-mcp`;
+      if (!host.binaryPath) {
+        skippedCount += 1;
+        outcomes.push({
+          id: actionId,
+          targetPath: configPathHint,
+          outcome: "skipped_not_present",
+          detail: `${hostId} binary not found on PATH.`,
+        });
+        continue;
+      }
+
+      const probe = probeNativeHostMcp({
+        hostId,
+        binaryPath: host.binaryPath,
+        homeDir,
+        command,
+        ...(options.env ? { env: options.env } : {}),
+      });
+      if (probe.state === "missing") {
+        skippedCount += 1;
+        outcomes.push({
+          id: actionId,
+          targetPath: probe.configPathHint,
+          outcome: "skipped_not_present",
+          detail: `${hostId} does not register "agentcarry" MCP.`,
+        });
+        continue;
+      }
+      if (probe.state === "conflict") {
+        manualCount += 1;
+        outcomes.push({
+          id: actionId,
+          targetPath: probe.configPathHint,
+          outcome: "manual_required",
+          detail: `${hostId} has a customized "agentcarry" MCP entry; inspect manually before removing.`,
+        });
+        continue;
+      }
+      // Fail closed on unavailable or any non-already_configured probe state (B-04).
+      if (probe.state !== "already_configured") {
+        manualCount += 1;
+        outcomes.push({
+          id: actionId,
+          targetPath: probe.configPathHint,
+          outcome: "manual_required",
+          detail: `${hostId} MCP probe did not confirm an exact AgentCarry entry (${probe.detail}); inspect manually.`,
+        });
+        continue;
+      }
+
+      let execRes;
+      try {
+        execRes = applyNativeHostMcpRemove({
+          hostId,
+          binaryPath: host.binaryPath,
+          homeDir,
+          command,
+          backupRun: ensureBackupRun(),
+          actionId,
+          globalWriteApproved: true,
+          ...(options.env ? { env: options.env } : {}),
+        });
+      } catch (error) {
+        failedCount += 1;
+        outcomes.push({
+          id: actionId,
+          targetPath: probe.configPathHint,
+          outcome: "failed",
+          detail: sanitizeSafeErrorMessage(error instanceof Error ? error.message : String(error)),
+        });
+        continue;
+      }
+      if (execRes.ok) {
+        removedCount += 1;
+        outcomes.push({
+          id: actionId,
+          targetPath: probe.configPathHint,
+          outcome: "removed",
+          detail: execRes.detail,
+        });
+      } else if (execRes.failureKind === "execution_failed") {
+        failedCount += 1;
+        outcomes.push({
+          id: actionId,
+          targetPath: probe.configPathHint,
+          outcome: "failed",
+          detail: sanitizeSafeErrorMessage(execRes.detail),
+          ...(execRes.manualCommand ? { manualCommand: execRes.manualCommand } : {}),
+        });
+      } else {
+        manualCount += 1;
+        outcomes.push({
+          id: actionId,
+          targetPath: probe.configPathHint,
+          outcome: "manual_required",
+          detail: sanitizeSafeErrorMessage(execRes.detail),
+          ...(execRes.manualCommand ? { manualCommand: execRes.manualCommand } : {}),
+        });
+      }
+    }
+  }
+
+  let backupDir: string | undefined;
+  if (backupRun && (backupRun as SetupBackupRun).entries.length > 0) {
+    backupDir = (backupRun as SetupBackupRun).backupDir;
+    try {
+      finalizeSetupBackupManifest(backupRun);
+    } catch (error) {
+      failedCount += 1;
+      outcomes.push({
+        id: "setup-backup-manifest",
+        targetPath: backupDir,
+        outcome: "failed",
+        detail: sanitizeSafeErrorMessage(
+          `Failed to finalize setup backup manifest: ${error instanceof Error ? error.message : String(error)}`,
+        ),
+      });
+    }
+  }
+
+  return {
+    removedCount,
+    skippedCount,
+    manualCount,
+    failedCount,
+    outcomes,
+    ...(backupDir ? { backupDir } : {}),
+  };
+}
+
+/** Strips internal write buffers/snapshots and redacts secret patterns before JSON output (R2-H7). */
 export function sanitizeSetupInspectForJson(inspect: SetupInspectResult): Record<string, unknown> {
   return {
-    repository: inspect.repository,
-    detectedHosts: inspect.detectedHosts,
+    repository: {
+      ...inspect.repository,
+      cwd: sanitizeSafeErrorMessage(inspect.repository.cwd),
+      ...(inspect.repository.repoRoot
+        ? { repoRoot: sanitizeSafeErrorMessage(inspect.repository.repoRoot) }
+        : {}),
+    },
+    detectedHosts: inspect.detectedHosts.map((h) => ({
+      hostId: h.hostId,
+      displayName: h.displayName,
+      verified: h.verified,
+      detected: h.detected,
+      signals: h.signals,
+    })),
     selectedHosts: inspect.selectedHosts,
-    sharedSkill: inspect.sharedSkill,
+    sharedSkill: {
+      ...inspect.sharedSkill,
+      targetPath: sanitizeSafeErrorMessage(inspect.sharedSkill.targetPath),
+    },
     actions: inspect.actions.map((action) => ({
       id: action.id,
       kind: action.kind,
       ...(action.hostId ? { hostId: action.hostId } : {}),
       scope: action.scope,
-      targetPath: action.targetPath,
+      targetPath: sanitizeSafeErrorMessage(action.targetPath),
       status: action.status,
-      summary: action.summary,
-      ...(action.manualCommand ? { manualCommand: action.manualCommand } : {}),
+      summary: sanitizeSafeErrorMessage(action.summary),
+      ...(action.manualCommand
+        ? { manualCommand: sanitizeSafeErrorMessage(action.manualCommand) }
+        : {}),
     })),
   };
 }

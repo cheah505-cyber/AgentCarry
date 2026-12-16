@@ -234,7 +234,10 @@ function probeWorkspaceRepos(
 
 function getDefaultGlobalConfigPaths(): string[] {
   const home = homedir();
+  // Return plain candidates without pre-read realpath dedup so a leading symlink
+  // (skipped by readSmallExternalFileSafe) cannot shadow a subsequent regular file (M-06).
   return [
+    join(home, ".agents", "AGENTS.md"),
     join(home, ".claude", "CLAUDE.md"),
     join(home, ".codex", "AGENTS.md"),
     join(home, ".gemini", "GEMINI.md"),
@@ -398,11 +401,22 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
     }
   }
 
+  const seenGlobalCanonical = new Set<string>();
   for (const cfgPath of globalConfigs) {
     const content = readSmallExternalFileSafe(cfgPath);
     if (!content) {
       continue;
     }
+    let canonicalKey = cfgPath;
+    try {
+      canonicalKey = realpathSync.native(cfgPath);
+    } catch {
+      // Keep literal path if realpath fails after read.
+    }
+    if (seenGlobalCanonical.has(canonicalKey)) {
+      continue;
+    }
+    seenGlobalCanonical.add(canonicalKey);
     const matchedTerms: string[] = [];
     for (const term of bleedTerms) {
       const re = new RegExp(`(?<![A-Za-z0-9_-])${escapeRegExp(term)}(?![A-Za-z0-9_-])`, "i");
@@ -556,7 +570,7 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
         title: `Both ${presentSummaryDocs.join(" and ")} exist`,
         detail: "Keeping both summary files can cause drift; both files are still scanned for secrets, dead links, and bloat.",
         path: join(repoRoot, "项目摘要.md"),
-        remediation: "Consolidate low-frequency overview content into PROJECT_SUMMARY.md and remove legacy 项目摘要.md.",
+        remediation: "Keep a single overview document if needed and remove legacy duplicate 项目摘要.md.",
       });
     }
     const coreDocs = ["AGENTS.md", "CLAUDE.md", "HANDOFF.md", ...summaryTexts.keys(), "TASKS.md"];
@@ -588,7 +602,7 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
           ruleId: "DOC-06",
           severity: "warn",
           title: `${relDoc} exceeds the 120-line or 2500-token L1 ceiling (${lineCount} lines, ~${tokens} tokens)`,
-          detail: `${relDoc}: ${lineCount} lines, estimated ${tokens} tokens. Keep current progress and tasks in SQLite, HANDOFF.md or TASKS.md; roll older milestones into docs/reviews/.`,
+          detail: `${relDoc}: ${lineCount} lines, estimated ${tokens} tokens. Keep dynamic progress and tasks in AgentCarry SQLite and archive older milestones in docs/reviews/.`,
           path: absDoc,
         });
       } else if ((relDoc === "AGENTS.md" || relDoc === "CLAUDE.md") && (lineCount > 300 || tokens > 3000)) {
