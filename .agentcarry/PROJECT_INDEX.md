@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=0a22bb8d20551d6b1d7d9d0de4ec00918a679c78bb0b85131d985647a5384646 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=d3b19376febc989a91f45f79db78edb761624c44b5c117239744bd6be6bc8972 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -16,8 +16,8 @@
 
 ## 2. Active Focus
 - [in_progress][P0] `DOGFOOD-14D` 14-day personal Dogfooding baseline (5d clean baseline + 9d review)
+- [in_progress][P2] `ONBOARD-BROWNFIELD-01` AC 大型项目中途接入与 brownfield onboarding 规范化
 - [ready][P2] `DOC-ONBOARD-01` AC 新项目启动与文档同步规范化（PROC-02）
-- [ready][P2] `ONBOARD-BROWNFIELD-01` AC 大型项目中途接入与 brownfield onboarding 规范化
 - [ready][P2] `UPGRADE-REGRESSION-01` AC 产品升级后的 brownfield/greenfield 回归验收规范
 - [ready][P2] `ADOPTION-RISK-01` AC 采用安全/状态/多作用域/协作/验证/UX 风险登记与优先级收口
 
@@ -25,8 +25,9 @@
 - (none)
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_8aeef90a-c122-42cd-9d96-039522a4d6e8` (from: `cli:local`)
-- next_first_action: 按三方裁决顺序实施 Step 1（ac backup + ac backup verify）与 Step 2（ac setup A1 仓库无损合入/--uninstall + A2 全局原生 CLI/TTY 一步确认/自检），通过全量单测与静态前缀校验后，再经授权备份本机 4 库并升级全局 ac 进入真实 Dogfooding。
+- handoff_id: `hoff_d609bfe2-e026-4527-a984-350b00bb4352` (from: `cli:local`)
+- next_first_action: 先 ac prime --changed，再核对下一条本会话新消息后 journal 是否新增本会话（5c1c7f53…）start；随后逐宿主真实实测与 four-cell --strict。报告见 ~/Documents/AgentCarry/2026-12-17-agentcarry-dogfood-opencode-plugin-v2-fix.md 第 14 节。提交前先获授权。
+- blockers: 工作树未提交，未授权提交/推送/发布。DOGFOOD-14D、ONBOARD-BROWNFIELD-01 缺受信验收命令。旧 launch 3 条无 end 不判活；session 关联仅覆盖跑过 shell 或 ac 回执的根会话。
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
