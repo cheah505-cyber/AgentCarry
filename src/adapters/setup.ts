@@ -1207,7 +1207,7 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
               probe.state === "missing"
                 ? `Global ${hostId} MCP not registered yet; pass --apply --global (interactive TTY) or run \`${probe.addCommandDisplay}\`.`
                 : probe.detail,
-            manualCommand: probe.addCommandDisplay,
+            ...(probe.state === "missing" ? { manualCommand: probe.addCommandDisplay } : {}),
           });
         }
       } else {
@@ -1484,6 +1484,9 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
       }
       let execRes;
       try {
+        if (action.targetPath !== resolveHostConfigPathHint(action.hostId, homeDir, options.env)) {
+          throw new Error(`Aborted ${action.hostId} registration: configuration path changed since preview approval.`);
+        }
         execRes = applyNativeHostMcpAdd({
           hostId: action.hostId,
           binaryPath: action.nativeBinaryPath,

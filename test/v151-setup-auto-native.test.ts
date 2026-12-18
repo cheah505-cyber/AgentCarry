@@ -6,13 +6,14 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import { describe, it } from "node:test";
 
 import * as adaptersBarrel from "../dist/adapters/index.js";
@@ -54,6 +55,18 @@ const stateFile = ${JSON.stringify(stateFile)};
 const args = process.argv.slice(2);
 const state = fs.existsSync(stateFile) ? JSON.parse(fs.readFileSync(stateFile, "utf8")) : { servers: {}, calls: [] };
 state.calls.push(args);
+function persist() {
+  const host = ${JSON.stringify(hostBin)};
+  if (host === "opencode" || host === "agy" || host === "pi") {
+    const path = require("node:path");
+    const openCode = host === "opencode";
+    const config = path.join(process.env.HOME, openCode ? ".config/opencode/opencode.json"
+      : host === "pi" ? ".pi/agent/mcp.json" : ".gemini/config/mcp_config.json");
+    fs.mkdirSync(path.dirname(config), { recursive: true });
+    fs.writeFileSync(config, JSON.stringify(openCode ? { mcp: state.servers } : { mcpServers: state.servers }));
+  }
+  fs.writeFileSync(stateFile, JSON.stringify(state, null, 2));
+}
 if (args[0] === "mcp" && args[1] === "list") {
   fs.writeFileSync(stateFile, JSON.stringify(state, null, 2));
   if (${JSON.stringify(mode)} === "json") {
@@ -85,13 +98,13 @@ if (args[0] === "mcp" && args[1] === "add") {
     cmdArgs = args.slice(base + 2);
   }
   state.servers[name] = { command: cmd, args: cmdArgs };
-  fs.writeFileSync(stateFile, JSON.stringify(state, null, 2));
+  persist();
   process.exit(0);
 }
 if (args[0] === "mcp" && args[1] === "remove") {
   const name = args[2];
   delete state.servers[name];
-  fs.writeFileSync(stateFile, JSON.stringify(state, null, 2));
+  persist();
   process.exit(0);
 }
 process.exit(1);
@@ -1616,6 +1629,270 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
       rmSync(fakeHome, { recursive: true, force: true });
       rmSync(fakeAcHome, { recursive: true, force: true });
       rmSync(fakeBin, { recursive: true, force: true });
+    }
+  });
+
+  it("distinguishes Copilot tool policies from Pi runtime inventories and rejects relative home overrides", () => {
+    const home = mkdtempSync(join(tmpdir(), "ac-native-home-"));
+    try {
+      for (const tools of [[], ["carry_prime"], ["*", "carry_prime"]]) {
+        const listing = JSON.stringify({ mcpServers: { agentcarry: { command: "ac", args: ["mcp"], tools } } });
+        assert.equal(inspectJsonMcpList(listing, "ac", "github-copilot"), "conflict");
+        assert.equal(inspectJsonMcpList(listing, "ac", "pi"), "already_configured");
+      }
+      const claudeDir = join(home, ".claude");
+      assert.equal(adaptersBarrel.resolveHostConfigPathHint("claude-code", home, {}), join(home, ".claude.json"));
+      assert.equal(
+        adaptersBarrel.resolveHostConfigPathHint("claude-code", home, { CLAUDE_CONFIG_DIR: claudeDir }),
+        join(claudeDir, ".claude.json"),
+      );
+      const customDir = join(home, "private-profile");
+      const hint = adaptersBarrel.resolveHostConfigPathHint("claude-code", home, { CLAUDE_CONFIG_DIR: customDir });
+      assert.match(hint, /CLAUDE_CONFIG_DIR.*disabled/);
+      assert.equal(hint.includes(customDir), false);
+      for (const [hostId, variable, expected] of [
+        ["claude-code", "CLAUDE_CONFIG_DIR", claudeDir],
+        ["gemini-cli", "GEMINI_CLI_HOME", home],
+        ["github-copilot", "COPILOT_HOME", join(home, ".copilot")],
+        ["grok-build", "GROK_HOME", join(home, ".grok")],
+      ] as const) {
+        const override = relative(process.cwd(), expected);
+        const probe = probeNativeHostMcp({
+          hostId, binaryPath: join(home, "not-a-host"), homeDir: home, command: "ac",
+          env: { [variable]: isAbsolute(override) ? "." : override },
+        });
+        assert.equal(probe.state, "unavailable");
+        assert.ok(probe.detail.includes(variable), probe.detail);
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("preserves limited Copilot registrations even when list omits tools, disagrees or fails", { skip: process.platform === "win32" }, () => {
+    const home = mkdtempSync(join(tmpdir(), "ac-copilot-policy-"));
+    try {
+      const config = join(home, ".copilot", "mcp-config.json");
+      mkdirSync(join(home, ".copilot"));
+      const calls = join(home, "mutations");
+      writeFileSync(join(home, "copilot"), `#!/bin/sh
+if [ "$2" = list ]; then
+  printf '%s\\n' "$LIST"
+  exit "$STATUS"
+fi
+printf '%s\\n' "$2" >> "$HOME/mutations"
+`, { mode: 0o755 });
+      const server = { type: "local", command: "ac", args: ["mcp"] };
+      const list = JSON.stringify({ mcpServers: { agentcarry: server } });
+      const options = {
+        cwd: home, homeDir: home, pathEnv: home, agentCarryHomeDir: join(home, "ac-home"),
+        includeInit: false, includeSkill: false, includeGlobal: true, globalWriteApproved: true,
+        hosts: ["github-copilot"] as const,
+      };
+      for (const [tools, output, status] of [
+        [["carry_prime"], list, 0],
+        [[], list, 0],
+        [undefined, list, 0],
+        [["carry_prime"], "[]", 1],
+        [["*"], "[]", 0],
+        [["*"], JSON.stringify({ mcpServers: { agentcarry: { ...server, tools: ["carry_prime"] } } }), 0],
+      ] as const) {
+        const original = JSON.stringify({ mcpServers: { agentcarry: { ...server, tools } } });
+        writeFileSync(config, original);
+        const env = { LIST: output, STATUS: String(status) };
+        const probe = probeNativeHostMcp({
+          hostId: "github-copilot", binaryPath: join(home, "copilot"), homeDir: home, command: "ac", env,
+        });
+        assert.equal(probe.state, tools?.[0] === "*" && output === "[]" ? "unavailable" : "conflict");
+        const apply = applySetup({ ...options, env });
+        const remove = uninstallSetup({ ...options, env });
+        const id = "host-github-copilot-global-mcp";
+        assert.equal(apply.outcomes.find(o => o.id === id)?.outcome, "manual_required");
+        assert.equal(remove.outcomes.find(o => o.id === id)?.outcome, "manual_required");
+        assert.equal(readFileSync(config, "utf8"), original);
+        assert.equal(existsSync(calls), false);
+      }
+      const allowed = inspectSetup({ ...options, env: { LIST: list, STATUS: "0" } });
+      assert.equal(allowed.actions.find(a => a.id === "host-github-copilot-global-mcp")?.status, "already_configured");
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("does not count a zero-exit no-op add or remove as success and never retries the mutation", { skip: process.platform === "win32" }, () => {
+    const home = realpathSync(mkdtempSync(join(tmpdir(), "ac-native-postcheck-")));
+    try {
+      const config = join(home, ".copilot", "mcp-config.json");
+      mkdirSync(join(home, ".copilot"));
+      const calls = join(home, "calls");
+      const present = JSON.stringify({ mcpServers: { agentcarry: { command: "ac", args: ["mcp"], tools: ["*"] } } });
+      writeFileSync(join(home, "copilot"), `#!/bin/sh
+[ "$PWD" = "$HOME" ] && [ "$COPILOT_HOME" = "$HOME/.copilot" ] || exit 3
+if [ "$2" = list ]; then
+  if [ -f "$HOME/calls" ]; then
+    printf '%s\\n' "$AFTER"
+  else
+    printf '%s\\n' "$BEFORE"
+  fi
+else
+  printf '%s\\n' "$2" >> "$HOME/calls"
+fi
+`, { mode: 0o755 });
+      const options = {
+        cwd: home, homeDir: home, pathEnv: home, agentCarryHomeDir: join(home, "ac-home"),
+        includeInit: false, includeSkill: false, includeGlobal: true, globalWriteApproved: true,
+        hosts: ["github-copilot"] as const,
+      };
+      for (const after of ["[]", present, "invalid"]) {
+        const env = { COPILOT_HOME: join(home, ".copilot"), BEFORE: "[]", AFTER: after };
+        const add = applySetup({ ...options, env });
+        assert.equal(readFileSync(calls, "utf8"), "add\n");
+        assert.equal(existsSync(config), false);
+        assert.equal(add.appliedCount, 0);
+        assert.equal(add.failedCount, 1);
+        assert.match(add.outcomes.find(o => o.outcome === "failed")!.detail, /read-back/);
+        rmSync(calls);
+        writeFileSync(config, present);
+        const remove = uninstallSetup({ ...options, env: { ...env, BEFORE: present } });
+        assert.equal(readFileSync(calls, "utf8"), "remove\n");
+        assert.equal(readFileSync(config, "utf8"), present);
+        assert.equal(remove.removedCount, 0);
+        assert.equal(remove.failedCount, 1);
+        assert.match(remove.outcomes.find(o => o.outcome === "failed")!.detail, /read-back/);
+        rmSync(config);
+        rmSync(calls);
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("does not authorize Grok mutations from diagnostics or mixed list output", { skip: process.platform === "win32" }, () => {
+    const home = mkdtempSync(join(tmpdir(), "ac-grok-list-"));
+    try {
+      const binaryPath = join(home, "grok");
+      writeFileSync(binaryPath, `#!/bin/sh
+if [ "$2" = list ]; then printf '%s\\n' "$LIST"; else echo "$2" >> "$HOME/mutations"; fi
+`, { mode: 0o755 });
+      const options = {
+        cwd: home, homeDir: home, pathEnv: home, agentCarryHomeDir: join(home, "ac-home"),
+        includeInit: false, includeSkill: false, includeGlobal: true, globalWriteApproved: true,
+        hosts: ["grok-build"] as const,
+      };
+      for (const LIST of ["", "Key: value", "Warning: failed to read MCP config", "No servers available due to failure",
+        "Warning: unreadable\nNo MCP servers configured."]) {
+        const env = { LIST };
+        assert.equal(probeNativeHostMcp({ hostId: "grok-build", binaryPath, homeDir: home, command: "ac", env }).state, "unavailable");
+        for (const result of [applySetup({ ...options, env }), uninstallSetup({ ...options, env })]) {
+          assert.equal(result.outcomes.find(o => o.id === "host-grok-build-global-mcp")?.outcome, "manual_required");
+        }
+        assert.equal(existsSync(join(home, "mutations")), false);
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a Claude target change after preview without invoking add", { skip: process.platform === "win32" }, () => {
+    const home = mkdtempSync(join(tmpdir(), "ac-claude-drift-"));
+    try {
+      writeFileSync(join(home, "claude"), `#!/bin/sh
+if [ "$2" = list ]; then echo 'No MCP servers configured.'; else echo "$2" >> "$HOME/mutations"; fi
+`, { mode: 0o755 });
+      const options = {
+        cwd: home, homeDir: home, pathEnv: home, agentCarryHomeDir: join(home, "ac-home"),
+        includeInit: false, includeSkill: false, includeGlobal: true, probeGlobalHosts: true,
+        hosts: ["claude-code"] as const, env: {},
+      };
+      const approvedPlan = inspectSetup(options);
+      const result = applySetup({ ...options, approvedPlan, globalWriteApproved: true,
+        env: { CLAUDE_CONFIG_DIR: join(home, ".claude") } });
+      assert.match(result.outcomes.find(o => o.outcome === "failed")!.detail, /configuration path changed/);
+      assert.equal(existsSync(join(home, "mutations")), false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("confirms Pi add and remove against the persisted server map", { skip: process.platform === "win32" }, () => {
+    const home = mkdtempSync(join(tmpdir(), "ac-pi-roundtrip-"));
+    try {
+      writeFakeHostCli(home, "pi", join(home, "state.json"), "json");
+      const config = join(home, ".pi", "agent", "mcp.json");
+      const options = {
+        cwd: home, homeDir: home, pathEnv: home, agentCarryHomeDir: join(home, "ac-home"),
+        includeInit: false, includeSkill: false, includeGlobal: true, globalWriteApproved: true,
+        hosts: ["pi"] as const, env: {},
+      };
+      assert.equal(applySetup(options).appliedCount, 1);
+      assert.deepEqual(JSON.parse(readFileSync(config, "utf8")).mcpServers.agentcarry, { command: "ac", args: ["mcp"] });
+      assert.equal(uninstallSetup(options).removedCount, 1);
+      assert.deepEqual(JSON.parse(readFileSync(config, "utf8")).mcpServers, {});
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("requires a recognizable post-removal list for a text-only host", { skip: process.platform === "win32" }, () => {
+    const home = mkdtempSync(join(tmpdir(), "ac-grok-readback-"));
+    try {
+      writeFileSync(join(home, "grok"), `#!/bin/sh
+if [ "$2" = remove ]; then
+  printf 'called' > "$HOME/remove"
+elif [ -f "$HOME/remove" ]; then
+  printf 'unexpected output\\n'
+else
+  printf 'agentcarry: ac mcp\\n'
+fi
+`, { mode: 0o755 });
+      const result = uninstallSetup({
+        cwd: home, homeDir: home, pathEnv: home, agentCarryHomeDir: join(home, "ac-home"),
+        includeGlobal: true, globalWriteApproved: true, hosts: ["grok-build"], env: {},
+      });
+      assert.equal(readFileSync(join(home, "remove"), "utf8"), "called");
+      assert.equal(result.removedCount, 0);
+      assert.equal(result.failedCount, 1);
+      assert.match(result.outcomes[0]!.detail, /read-back/);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+
+  it("does not remove a registration hidden from a text list, including Gemini in an untrusted directory", { skip: process.platform === "win32" }, () => {
+    const home = mkdtempSync(join(tmpdir(), "ac-hidden-mcp-"));
+    try {
+      for (const [hostId, bin, dir, file] of [
+        ["gemini-cli", "gemini", ".gemini", "settings.json"],
+        ["antigravity", "agy", ".gemini/config", "mcp_config.json"],
+        ["opencode", "opencode", ".config/opencode", "opencode.json"],
+      ] as const) {
+        const config = join(home, dir, file);
+        mkdirSync(join(home, dir), { recursive: true });
+        const key = hostId === "opencode" ? "mcp" : "mcpServers";
+        const original = JSON.stringify({ [key]: { agentcarry: { command: "ac", args: ["mcp"] } } });
+        writeFileSync(config, original);
+        writeFileSync(join(home, bin), `#!/bin/sh
+if [ "$2" = list ]; then
+  printf 'No MCP servers configured.\\n'
+else
+  printf '%s\\n' "$2" >> "$HOME/mutations"
+fi
+`, { mode: 0o755 });
+        const options = {
+          cwd: home, homeDir: home, pathEnv: home, agentCarryHomeDir: join(home, "ac-home"),
+          includeGlobal: true, includeSkill: false, includeInit: false, globalWriteApproved: true,
+          hosts: [hostId], env: {},
+        };
+        const id = `host-${hostId}-global-mcp`;
+        const add = applySetup(options);
+        assert.equal(add.outcomes.find(o => o.id === id)?.outcome,
+          hostId === "gemini-cli" ? "skipped_already_configured" : "manual_required");
+        assert.equal(uninstallSetup(options).outcomes.find(o => o.id === id)?.outcome, "manual_required");
+        assert.equal(readFileSync(config, "utf8"), original);
+        assert.equal(existsSync(join(home, "mutations")), false);
+      }
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 

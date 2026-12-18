@@ -324,6 +324,12 @@ node evals/agent-bench/self-test.mjs
 npm run demo
 ```
 
+**可选的本地 Dogfood 观察（源码检出，Bash/Zsh）**：在仓根执行 `source <(node evals/dogfood.mjs shell)`，然后在该终端切换到任意目录正常启动 Agent。关闭终端即撤销，不改全局配置。`omp`、`pi` 用扩展按主会话 ID 去重；`claude`、`codex`、`opencode`、`gemini`、`copilot`、`agy`、`grok`、`cursor-agent` 按进程启动统计。其他前台 CLI 可用 `node /path/to/AgentCarry/evals/dogfood.mjs run <命令> [参数...]`。仅对受信任的本地检出启用。
+
+在仓根运行 `node evals/dogfood.mjs report` 查看两组独立样本。事件追加到 AC 数据目录的 `dogfood-14d.jsonl`，仅含时间、宿主类别、会话与目录摘要、事件和结果，不存命令参数、正文或工具输出。已有 `dogfood-14d.md` 时本仓 OMP 自动采样，可设 `AC_DOGFOOD=0` 禁用原生自动采样。启动器临时前置 PATH，按 `ac` / `agentcarry` 退出码计回执；绝对路径、重置 PATH、MCP、IDE 或未经过入口的调用可能漏记。`primed: false` 只表示未观察到成功，退出不等于治理闭环，纠偏和漂移需人工判断。不要把进程数当会话数。
+
+可选的宿主接入：`evals/dogfood-hook.mjs <宿主> start|end` 从标准输入接收 JSON 会话事件，按宿主和会话 ID 去重。仅有生命周期证据时，治理字段为 `null`。`node evals/herdr-dogfood.mjs` 可独立订阅本机 Herdr 协议 22 的窗格检测与退出事件（默认 socket 或 `HERDR_SOCKET_PATH`），不订阅终端输出。`herdrPanes` 表示同一服务实例中每个窗格与宿主组合的最后观测，不等于活动列表；不能与 `sessions`、`launches` 相加。禁用宿主采样不会停止独立的 Herdr 订阅，须另行停止观察进程。
+
 三平台 CI 与本地记录基线（`v1.4.1`，Node 24）：
 - 在合成基准样例中，`ac prime` 估算消耗 **835 tokens**，较原样文本渲染基线（**1,033 tokens**）**减少 19.2%**（路径长度会影响估算值）。
 - **11/11** 次编译（含路径作用域 L2 规则注入前后）产生完全相同的静态前缀 SHA-256 哈希（指前缀字节稳定，不代表各厂商的实际缓存命中率）。

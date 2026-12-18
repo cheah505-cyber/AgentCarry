@@ -60,6 +60,11 @@ export interface NativeMcpExecResult {
 
 const NATIVE_CLI_TIMEOUT_MS = 10_000;
 
+// Newer hosts run from HOME, not the caller's cwd. Never forward a relative override.
+function matchesConfigDir(value: string, expected: string): boolean {
+  return isAbsolute(value) && resolveCanonicalPath(value) === resolveCanonicalPath(expected);
+}
+
 /**
  * Checks for host-specific config redirection env vars that would cause the host CLI to
  * read/write a different file than `resolveHostConfigPathHint(hostId, homeDir)` (closes R2-H2).
@@ -81,12 +86,8 @@ function buildVerifiedHostChildEnv(
     if (val.trim().length === 0) {
       return `Environment variable ${varName} is whitespace-only and ambiguous for ${hostId}; refusing unbacked automatic modification.`;
     }
-    if (expectedDir) {
-      const resolvedVal = existsSync(val) ? resolveCanonicalPath(val) : resolve(val);
-      const resolvedExp = existsSync(expectedDir) ? resolveCanonicalPath(expectedDir) : resolve(expectedDir);
-      if (resolvedVal === resolvedExp) {
-        return null;
-      }
+    if (expectedDir && matchesConfigDir(val, expectedDir)) {
+      return null;
     }
     return `Environment variable ${varName} redirects ${hostId} config outside expected home directory; refusing unbacked automatic modification.`;
   };
@@ -199,8 +200,11 @@ export function resolveHostConfigPathHint(
       return join(homeDir, ".pi", "agent", "mcp.json");
     case "claude-code": {
       const rawClaudeDir = (env ?? process.env).CLAUDE_CONFIG_DIR;
-      if (rawClaudeDir && rawClaudeDir.trim().length > 0) {
-        return join(homeDir, ".claude", ".claude.json");
+      if (rawClaudeDir) {
+        const expectedDir = join(homeDir, ".claude");
+        return matchesConfigDir(rawClaudeDir, expectedDir)
+          ? join(expectedDir, ".claude.json")
+          : "CLAUDE_CONFIG_DIR (custom location; automatic setup disabled)";
       }
       return join(homeDir, ".claude.json");
     }
@@ -422,6 +426,11 @@ const ALLOWED_SAFE_MCP_RUNTIME_STATES = new Set([
   "disabled",
 ]);
 
+// Copilot persists an authorization policy; Pi reports a runtime tool inventory.
+function isDefaultCopilotTools(tools: unknown): boolean {
+  return Array.isArray(tools) && tools.length === 1 && tools[0] === "*";
+}
+
 function hasOnlySafeManagedMcpKeys(obj: Record<string, unknown>, allowNestedTransport: boolean): boolean {
   for (const key of Object.keys(obj)) {
     if (!ALLOWED_SAFE_MCP_ENTRY_KEYS.has(key)) {
@@ -506,6 +515,7 @@ function hasOnlySafeManagedMcpKeys(obj: Record<string, unknown>, allowNestedTran
 export function inspectJsonMcpList(
   stdout: string,
   expectedCommand: string,
+  hostId?: NativeGlobalMcpHostId,
 ): NativeMcpProbeState | null {
   const parsed = parseStrictJsonValueNoDuplicates(stdout);
   if (parsed === undefined) {
@@ -531,6 +541,9 @@ export function inspectJsonMcpList(
       return "conflict";
     }
     if (!hasOnlySafeManagedMcpKeys(entry, true)) {
+      return "conflict";
+    }
+    if (hostId === "github-copilot" && entry.tools !== undefined && !isDefaultCopilotTools(entry.tools)) {
       return "conflict";
     }
 
@@ -562,7 +575,10 @@ export function inspectJsonMcpList(
       }
       const transport = entry.transport as Record<string, unknown>;
       // Disallow nested `transport` inside `transport` (closes R2-B1 Round-4 probe).
-      if (!hasOnlySafeManagedMcpKeys(transport, false)) {
+      if (
+        !hasOnlySafeManagedMcpKeys(transport, false) ||
+        (hostId === "github-copilot" && transport.tools !== undefined && !isDefaultCopilotTools(transport.tools))
+      ) {
         return "conflict";
       }
       cmdTarget = transport;
@@ -757,7 +773,7 @@ export function inspectTextMcpList(
   return cls === "ambiguous" ? "conflict" : cls;
 }
 
-function probeConfigFileFallback(
+function inspectHostConfig(
   hostId: NativeGlobalMcpHostId,
   homeDir: string,
   configPath: string,
@@ -768,20 +784,16 @@ function probeConfigFileFallback(
   }
   try {
     const canonicalHome = resolveCanonicalPath(homeDir);
-    const resolvedConfig = resolve(configPath);
-    const relFromHome = relative(canonicalHome, resolvedConfig);
+    const relFromHome = relative(homeDir, configPath);
     if (!relFromHome || relFromHome.startsWith("..") || isAbsolute(relFromHome)) {
-      return null;
+      return "unavailable";
     }
     assertNoSymlinkSegments(canonicalHome, relFromHome);
     let lst;
     try {
       lst = lstatSync(join(canonicalHome, relFromHome));
     } catch (error) {
-      if ((error as NodeJS.ErrnoException | undefined)?.code === "ENOENT") {
-        return null;
-      }
-      return "unavailable";
+      return (error as NodeJS.ErrnoException | undefined)?.code === "ENOENT" ? "missing" : "unavailable";
     }
     if (!lst.isFile() || lst.isSymbolicLink()) {
       return "unavailable";
@@ -789,16 +801,22 @@ function probeConfigFileFallback(
     const snap = readRegularFileSnapshotUnderRoot(canonicalHome, relFromHome);
     const parsed = parseStrictJsonObjectNoDuplicates(snap.content);
     if (!parsed) {
-      return null;
+      return "unavailable";
     }
     if (hostId === "opencode") {
       const mcp = parsed.mcp;
-      if (mcp && typeof mcp === "object" && !Array.isArray(mcp)) {
+      if (mcp !== undefined) {
+        if (!mcp || typeof mcp !== "object" || Array.isArray(mcp)) {
+          return "unavailable";
+        }
         const mcpObj = mcp as Record<string, unknown>;
         const serversObj =
           mcpObj.servers && typeof mcpObj.servers === "object" && !Array.isArray(mcpObj.servers)
             ? (mcpObj.servers as Record<string, unknown>)
             : null;
+        if (mcpObj.servers !== undefined && !serversObj) {
+          return "unavailable";
+        }
         const hasInServers =
           serversObj !== null && Object.prototype.hasOwnProperty.call(serversObj, "agentcarry");
         const hasDirect = Object.prototype.hasOwnProperty.call(mcpObj, "agentcarry");
@@ -819,7 +837,10 @@ function probeConfigFileFallback(
       return "missing";
     }
     const servers = parsed.mcpServers;
-    if (servers && typeof servers === "object" && !Array.isArray(servers)) {
+    if (servers !== undefined) {
+      if (!servers || typeof servers !== "object" || Array.isArray(servers)) {
+        return "unavailable";
+      }
       const map = servers as Record<string, unknown>;
       if (Object.prototype.hasOwnProperty.call(map, "agentcarry")) {
         const entry = map.agentcarry as Record<string, unknown> | undefined;
@@ -829,6 +850,9 @@ function probeConfigFileFallback(
         if (!hasOnlySafeManagedMcpKeys(entry, false)) {
           return "conflict";
         }
+        if (hostId === "github-copilot" && !isDefaultCopilotTools(entry.tools)) {
+          return "conflict";
+        }
         return matchesExpectedAcCommand(entry.command, entry.args, expectedCommand)
           ? "already_configured"
           : "conflict";
@@ -836,18 +860,27 @@ function probeConfigFileFallback(
     }
     return "missing";
   } catch {
-    return null;
+    return "unavailable";
   }
 }
 
-export function probeNativeHostMcp(args: {
+interface NativeProbeArgs {
   readonly hostId: NativeGlobalMcpHostId;
   readonly binaryPath: string;
   readonly homeDir: string;
   readonly command: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly timeoutMs?: number;
-}): NativeMcpProbeResult {
+}
+
+export function probeNativeHostMcp(args: NativeProbeArgs): NativeMcpProbeResult {
+  return readNativeHostMcp(args, "inspect");
+}
+
+function readNativeHostMcp(
+  args: NativeProbeArgs,
+  purpose: "inspect" | "remove" | "confirm",
+): NativeMcpProbeResult {
   const addSpec = getNativeMcpAddArgs(args.hostId, args.command);
   const removeSpec = getNativeMcpRemoveArgs(args.hostId);
   const configPathHint = resolveHostConfigPathHint(args.hostId, args.homeDir, args.env);
@@ -878,72 +911,42 @@ export function probeNativeHostMcp(args: {
     shell: false,
   });
 
-  const fileFallback = probeConfigFileFallback(
-    args.hostId,
-    args.homeDir,
-    configPathHint,
-    args.command,
-  );
+  // Only TOML hosts lack a structured disk check. A failed list is never proof of absence.
+  const disk = inspectHostConfig(args.hostId, args.homeDir, configPathHint, args.command);
+  const stdout = res.stdout?.trim() ?? "";
+  const json = args.hostId === "codex-cli" || args.hostId === "pi" || args.hostId === "github-copilot";
+  const listed = res.error || res.status !== 0
+    ? "unavailable"
+    : json
+      ? inspectJsonMcpList(stdout, args.command, args.hostId) ?? "unavailable"
+      : classifyTextMcpListInternal(stdout, args.command);
 
-  if (res.error || res.status !== 0) {
-    // On non-zero CLI exit, NEVER trust stdout (e.g. `[]` on error) to report `missing` (closes R2-B1).
-    // Only a verified strict JSON config file on disk may resolve state.
-    if (fileFallback !== null && fileFallback !== "unavailable") {
-      return {
-        hostId: args.hostId,
-        state: fileFallback,
-        binaryPath: args.binaryPath,
-        configPathHint,
-        detail:
-          fileFallback === "already_configured"
-            ? `${args.hostId} already registers the "agentcarry" MCP server.`
-            : fileFallback === "conflict"
-              ? `${args.hostId} already has a customized "agentcarry" MCP entry; refusing to overwrite.`
-              : `Register "agentcarry" MCP via native CLI (${addSpec.display}).`,
-        addCommandDisplay: addSpec.display,
-        ...(removeSpec ? { removeCommandDisplay: removeSpec.display } : {}),
-      };
-    }
-
-    return {
-      hostId: args.hostId,
-      state: "unavailable",
-      binaryPath: args.binaryPath,
-      configPathHint,
-      detail: `Unable to probe ${args.hostId} MCP list automatically; inspect manually.`,
-      addCommandDisplay: addSpec.display,
-      ...(removeSpec ? { removeCommandDisplay: removeSpec.display } : {}),
-    };
-  }
-
-  const stdout = typeof res.stdout === "string" ? res.stdout.trim() : "";
-  const isJsonHost =
-    args.hostId === "codex-cli" || args.hostId === "pi" || args.hostId === "github-copilot";
   let parsedState: NativeMcpProbeState;
-  if (isJsonHost) {
-    const jsonRes = inspectJsonMcpList(stdout, args.command);
-    if (jsonRes === "conflict" || fileFallback === "conflict") {
-      parsedState = "conflict";
+  let reason: string | undefined;
+  if (disk === "conflict" || listed === "conflict") {
+    parsedState = "conflict";
+  } else if (disk === "unavailable" || listed === "unavailable") {
+    parsedState = "unavailable";
+  } else if (listed === "ambiguous") {
+    parsedState = disk === "already_configured" ? "already_configured" : "conflict";
+  } else if (
+    args.hostId === "grok-build" && listed === "missing" &&
+    !/^no (?:mcp )?servers configured\.?$/i.test(stdout)
+  ) {
+    // With no JSON corroboration, blank or unrecognized text cannot prove deletion.
+    parsedState = "unavailable";
+  } else if (disk !== null && listed !== disk) {
+    // Gemini can hide user servers in untrusted directories. The exact file proves registration,
+    // but a hidden server must not authorize removal.
+    if (args.hostId === "gemini-cli" && disk === "already_configured" && purpose !== "remove") {
+      parsedState = "already_configured";
+      reason = "Gemini user configuration contains AgentCarry; the CLI did not list it.";
     } else {
-      parsedState = jsonRes ?? fileFallback ?? "unavailable";
+      parsedState = "unavailable";
+      reason = `${args.hostId} MCP list and user configuration disagree; inspect manually.`;
     }
   } else {
-    const textCls = classifyTextMcpListInternal(stdout, args.command);
-    if (textCls === "conflict" || fileFallback === "conflict") {
-      // Explicit conflict from EITHER CLI text OR config file always wins (closes R2-B1).
-      parsedState = "conflict";
-    } else if (textCls === "ambiguous") {
-      // Status-only text line (no command details) may be corroborated ONLY by exact config file match.
-      parsedState = fileFallback === "already_configured" ? "already_configured" : "conflict";
-    } else if (textCls === "unavailable") {
-      parsedState = "unavailable";
-    } else if (textCls === "missing" && fileFallback === "already_configured") {
-      // Hosts like Gemini CLI suppress user-level servers in `mcp list` when run in untrusted dirs
-      // even though `~/.gemini/settings.json` already registers the exact managed `agentcarry` entry.
-      parsedState = "already_configured";
-    } else {
-      parsedState = textCls;
-    }
+    parsedState = listed;
   }
 
   return {
@@ -951,14 +954,14 @@ export function probeNativeHostMcp(args: {
     state: parsedState,
     binaryPath: args.binaryPath,
     configPathHint,
-    detail:
+    detail: reason ?? (
       parsedState === "already_configured"
         ? `${args.hostId} already registers the "agentcarry" MCP server.`
         : parsedState === "conflict"
           ? `${args.hostId} already has a customized "agentcarry" MCP entry; refusing to overwrite.`
           : parsedState === "missing"
             ? `Register "agentcarry" MCP via native CLI (${addSpec.display}).`
-            : `Unable to interpret ${args.hostId} MCP list output; inspect manually.`,
+            : `Unable to confirm ${args.hostId} MCP state; inspect manually.`),
     addCommandDisplay: addSpec.display,
     ...(removeSpec ? { removeCommandDisplay: removeSpec.display } : {}),
   };
@@ -996,6 +999,30 @@ export function matchesBinaryIdentity(
   );
 }
 
+function confirmNativeChange(
+  args: NativeProbeArgs,
+  identity: NativeBinaryIdentity,
+  configPath: string,
+  action: "add" | "remove",
+  display: string,
+): NativeMcpExecResult {
+  const expected = action === "add" ? "already_configured" : "missing";
+  if (matchesBinaryIdentity(args.binaryPath, identity)) {
+    const probe = readNativeHostMcp(args, "confirm");
+    if (probe.configPathHint === configPath && probe.state === expected) {
+      return {
+        ok: true,
+        detail: `${action === "add" ? "Registered" : "Removed"} "agentcarry" MCP via native CLI (${display}).`,
+      };
+    }
+  }
+  return {
+    ok: false,
+    failureKind: "execution_failed",
+    detail: `${args.hostId} MCP ${action} exited successfully but read-back did not confirm the change; inspect manually before retrying.`,
+  };
+}
+
 export function applyNativeHostMcpAdd(args: {
   readonly hostId: NativeGlobalMcpHostId;
   readonly binaryPath: string;
@@ -1024,7 +1051,8 @@ export function applyNativeHostMcpAdd(args: {
   }
 
   // Verify binary identity BEFORE live probe so a swapped binary is never even probed (R2-H1).
-  if (args.expectedBinaryIdentity && !matchesBinaryIdentity(args.binaryPath, args.expectedBinaryIdentity)) {
+  const identity = args.expectedBinaryIdentity ?? captureBinaryIdentity(args.binaryPath);
+  if (!identity || !matchesBinaryIdentity(args.binaryPath, identity)) {
     return {
       ok: false,
       failureKind: "execution_failed",
@@ -1033,14 +1061,7 @@ export function applyNativeHostMcpAdd(args: {
   }
 
   // Re-verify live host state right before mutating so preview->apply drift cannot overwrite a custom entry (closes R2-H1).
-  const liveProbe = probeNativeHostMcp({
-    hostId: args.hostId,
-    binaryPath: args.binaryPath,
-    homeDir: args.homeDir,
-    command: args.command,
-    env: envRes.env,
-    ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
-  });
+  const liveProbe = probeNativeHostMcp({ ...args, env: envRes.env });
   if (liveProbe.state !== "missing") {
     return {
       ok: false,
@@ -1068,7 +1089,7 @@ export function applyNativeHostMcpAdd(args: {
   }
 
   // Re-verify binary identity IMMEDIATELY before invoking `mcp add` (closes mid-reprobe swap R2-H1).
-  if (args.expectedBinaryIdentity && !matchesBinaryIdentity(args.binaryPath, args.expectedBinaryIdentity)) {
+  if (!matchesBinaryIdentity(args.binaryPath, identity)) {
     return {
       ok: false,
       failureKind: "execution_failed",
@@ -1097,10 +1118,7 @@ export function applyNativeHostMcpAdd(args: {
     };
   }
 
-  return {
-    ok: true,
-    detail: `Registered "agentcarry" MCP via native CLI (${addSpec.display}).`,
-  };
+  return confirmNativeChange({ ...args, homeDir: canonicalHome, env: envRes.env }, identity, configPath, "add", addSpec.display);
 }
 
 function isExactManagedOpenCodeEntry(entry: unknown, expectedCommand: string): boolean {
@@ -1147,14 +1165,11 @@ export function applyNativeHostMcpRemove(args: {
   }
 
   // Re-verify live state right before removing (closes R2-B1 / R2-H1).
-  const liveProbe = probeNativeHostMcp({
-    hostId: args.hostId,
-    binaryPath: args.binaryPath,
-    homeDir: args.homeDir,
-    command: args.command,
-    env: envRes.env,
-    ...(args.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
-  });
+  const identity = captureBinaryIdentity(args.binaryPath);
+  if (!identity) {
+    return { ok: false, failureKind: "manual", detail: `Cannot identify ${args.hostId} binary.` };
+  }
+  const liveProbe = readNativeHostMcp({ ...args, env: envRes.env }, "remove");
   if (liveProbe.state !== "already_configured") {
     return {
       ok: false,
@@ -1288,6 +1303,9 @@ export function applyNativeHostMcpRemove(args: {
     };
   }
 
+  if (!matchesBinaryIdentity(args.binaryPath, identity)) {
+    return { ok: false, failureKind: "execution_failed", detail: `Aborted ${args.hostId} removal: host binary changed.` };
+  }
   const childCwd =
     shouldRunGlobalCliInHomeCwd(args.hostId) && existsSync(canonicalHome) ? canonicalHome : undefined;
   const res = spawnSync(args.binaryPath, removeSpec.args, {
@@ -1309,8 +1327,5 @@ export function applyNativeHostMcpRemove(args: {
     };
   }
 
-  return {
-    ok: true,
-    detail: `Removed "agentcarry" MCP via native CLI (${removeSpec.display}).`,
-  };
+  return confirmNativeChange({ ...args, homeDir: canonicalHome, env: envRes.env }, identity, configPath, "remove", removeSpec.display);
 }
