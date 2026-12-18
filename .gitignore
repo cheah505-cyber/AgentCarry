@@ -21,6 +21,7 @@ build/
 
 # AgentCarry local runtime state (Dogfooding)
 .agentcarry/local/
+.omp/
 
 # Raw session transcripts (keep local only, exclude from public Git history)
 docs/sessions/*.transcript.jsonl
