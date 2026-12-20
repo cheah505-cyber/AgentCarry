@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=fc1edec2b42b0610a1848ffc8c06413bd23a4695a3fac087913719d84e43d03a -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=b964d62652aa2da54b0854b15b349ce3300d1307ca599ac335c63e4d56fc1a3b -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -27,8 +27,9 @@
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_9a9137b6-ae03-4e27-9f7f-3d28711ee10c` (from: `cli:local`)
-- next_first_action: Complete /mcp OAuth Authenticate for tavily & context7 in Antigravity; optionally commit/gitignore new .claude/ and .cursor/ dirs across AgentCarry/oc-new/网安; optionally run ac setup --apply --global for remaining hosts (claude/codex/opencode/copilot).
+- handoff_id: `hoff_6d61d5ab-ec1e-416a-98c7-96d47ceffa1a` (from: `cli:local`)
+- next_first_action: 1) 确认 OpenCode 新会话写入 ~/.agentcarry/dogfood-14d.jsonl；2) 人工 TTY 审批 3 条 L1 提案与各任务验收命令；3) 安排 v1.5 真模型 four-cell --strict 发布门禁；4) 需要时更新过期 HANDOFF.md。
+- blockers: 旧 AC 数据库于 2026-12-20 05:15 被重置（旧 index 含 5 任务/3 L1），已从账本与 git 历史恢复；旧 dogfood journal 不存在。
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
