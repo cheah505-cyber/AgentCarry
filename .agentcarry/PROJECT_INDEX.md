@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=b964d62652aa2da54b0854b15b349ce3300d1307ca599ac335c63e4d56fc1a3b -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=cb1421f0becd9dd5b3a172011ba52d7aebf48f9d54433c01f58f108ce173f1de -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -27,9 +27,9 @@
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_6d61d5ab-ec1e-416a-98c7-96d47ceffa1a` (from: `cli:local`)
-- next_first_action: 1) 确认 OpenCode 新会话写入 ~/.agentcarry/dogfood-14d.jsonl；2) 人工 TTY 审批 3 条 L1 提案与各任务验收命令；3) 安排 v1.5 真模型 four-cell --strict 发布门禁；4) 需要时更新过期 HANDOFF.md。
-- blockers: 旧 AC 数据库于 2026-12-20 05:15 被重置（旧 index 含 5 任务/3 L1），已从账本与 git 历史恢复；旧 dogfood journal 不存在。
+- handoff_id: `hoff_558562f2-8b13-4519-a74f-e08ec3a41fab` (from: `cli:local`)
+- next_first_action: 1) OpenCode 新会话确认 ~/.agentcarry/dogfood-14d.jsonl 落盘；2) 人工 TTY promote 3 条 L1 与配置任务验收命令；3) 安排 v1.5 真模型 four-cell --strict 门禁。
+- blockers: 旧 AC DB 于 2026-12-20 05:15 被重置，已从账本与 git 历史恢复；旧 dogfood journal 不存在。
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
