@@ -1,7 +1,7 @@
 # HANDOFF — AgentCarry（智续）
 
 - **Updated**: 2026-12-20 (+08:00)
-- **Stage**: 接管与平台恢复完成；`DOGFOOD-14D` 已认领并改用 OMP/Pi/shell 包装器采集（OpenCode 暂停、服务已停；待新 OMP/Pi 会话落盘），3 条 L1 已由人工 TTY promote 为 active（`L4_HUMAN_VERIFIED`）；任务验收命令待人工 TTY 配置
+- **Stage**: 接管与平台恢复完成；`DOGFOOD-14D` 进行中（OMP 会话重启中，新 OMP 会话将自动开始采集；OpenCode 暂停、服务已停），3 条 L1 已由人工 TTY promote 为 active（`L4_HUMAN_VERIFIED`）；任务验收命令待人工 TTY 配置
 - **Branch / Commit**: `main`（本地领先 `origin/main`，尚未 `git push`）；工作树干净
 - **Runtime**: `ac` v1.4.1；Schema v8；Node v26.13.1
 
@@ -29,6 +29,7 @@
 - 未授权 push；`AC-014` 保持 `suspended`。
 
 ## 下一步第一动作
-1. 为任务设置待批验收命令（`ac task set-policy <taskId> --acceptance "<cmd>" --human-approved-policy`，交互 TTY）；当前所有任务 `Acceptance: none`。
-2. 在 AgentCarry 新开 OMP 会话（或 `source ~/.agentcarry/dogfood/interactive.sh` 后启动 OMP/Pi）确认 `~/.agentcarry/dogfood-14d.jsonl` 出现 `start`；OpenCode 路径暂停。
-3. 安排 v1.5 真模型 `four-cell --strict` 发布门禁。
+1. **确认新 OMP 会话已采集**：在 AgentCarry 新会话运行正常任务后检查 `~/.agentcarry/dogfood-14d.jsonl` 是否出现 `start`（`tail -n 3 ~/.agentcarry/dogfood-14d.jsonl`；`node ~/.agentcarry/dogfood/evals/dogfood.mjs report`）。若为空，检查 `.omp/extensions/dogfood.js`、`~/.agentcarry/dogfood-14d.md` 与 `AC_DOGFOOD` 环境；当前旧会话不补记。
+2. **设置任务验收命令（交互 TTY）**：当前所有任务 `Acceptance: none`；`DOGFOOD-14D` 用本地日期计数 14 天 journal 的验收命令，其余任务可用 `npm run typecheck && npm test`（按需加精确 `--allow-protected-path`）。
+3. **继续 `DOGFOOD-14D`**：每日在受监测 OMP/Pi/包装器会话中正常工作至 2027-01-02；12-24 后做 5 天基线复盘；满 14 天后 `ac verify DOGFOOD-14D` → `ac task done DOGFOOD-14D`。
+4. **其他待办**：6 个 `ready` 任务待开工；v1.5 真模型 `four-cell --strict` 发布门禁待安排与授权；未授权 push。

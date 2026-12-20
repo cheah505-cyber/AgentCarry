@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=931fff96fb4f595b6c1236655991bfa5c4459724825fb4064906b9b6823cfd26 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=9a0644a23c06b1e2038538d35190f999f27e4a0eab5c639e3f355aae9b9492d0 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -27,9 +27,9 @@
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_bb3b6ecd-954f-4bae-8669-5c5e49d00099` (from: `cli:local`)
-- next_first_action: 1) 在交互 TTY 为任务设置验收命令（ac task set-policy <taskId> --acceptance "<cmd>" --human-approved-policy，当前全部 Acceptance: none）；2) 新开 OMP/Pi 会话确认 ~/.agentcarry/dogfood-14d.jsonl 出现 start；3) 安排 v1.5 真模型 four-cell --strict 门禁。
-- blockers: 真实 dogfood journal 尚未生成（待新会话）。
+- handoff_id: `hoff_1745dacf-51d2-4c2f-930c-68b7a8401960` (from: `cli:local`)
+- next_first_action: 1) 确认本新 OMP 会话写入 ~/.agentcarry/dogfood-14d.jsonl 的 start（tail -n 3 或 dogfood.mjs report；为空则查 .omp/extensions/dogfood.js、~/.agentcarry/dogfood-14d.md、AC_DOGFOOD）；2) 交互 TTY 设置任务验收命令（当前全部 Acceptance: none；DOGFOOD-14D 用本地日期≥14 天 journal 命令）；3) 每日保持受监测 OMP/Pi/包装器会话至 2027-01-02，12-24 后做 5 天基线复盘；4) 满 14 天 ac verify DOGFOOD-14D → ac task done DOGFOOD-14D。
+- blockers: 未授权 git push；v1.5 真模型 four-cell --strict 门禁待安排与授权。
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
