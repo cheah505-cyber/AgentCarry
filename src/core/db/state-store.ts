@@ -13,6 +13,7 @@ import type {
   ClaimTaskInput,
   CancelTaskInput,
   CompleteTaskInput,
+  ConfirmMemoryEntryInput,
   CreateMemoryEntryInput,
   CreateTaskInput,
   HandoffRecord,
@@ -27,6 +28,9 @@ import type {
   QuarantineMemoryEntryInput,
   RecordTaskVerificationInput,
   RegisterProjectInput,
+  RetireMemoryEntryInput,
+  ReviseMemoryEntryInput,
+  ReviseMemoryEntryResult,
   RegisterScopeInput,
   SaveHandoffInput,
   ScopeRecord,
@@ -74,6 +78,7 @@ export {
   type ClaimTaskInput,
   type CancelTaskInput,
   type CompleteTaskInput,
+  type ConfirmMemoryEntryInput,
   type CreateMemoryEntryInput,
   type CreateTaskInput,
   type HandoffRecord,
@@ -94,6 +99,9 @@ export {
   type RecordTaskVerificationInput,
   type RegisterProjectInput,
   type RegisterScopeInput,
+  type RetireMemoryEntryInput,
+  type ReviseMemoryEntryInput,
+  type ReviseMemoryEntryResult,
   type SaveHandoffInput,
   type ScopeRecord,
   type SetTaskAcceptancePolicyInput,
@@ -212,6 +220,18 @@ export class AgentCarryStore {
 
   quarantineMemoryEntry(input: QuarantineMemoryEntryInput): MutationResult<MemoryEntryRecord> {
     return this.#memories.quarantineMemoryEntry(input);
+  }
+
+  confirmMemoryEntry(input: ConfirmMemoryEntryInput): MutationResult<MemoryEntryRecord> {
+    return this.#memories.confirmMemoryEntry(input);
+  }
+
+  retireMemoryEntry(input: RetireMemoryEntryInput): MutationResult<MemoryEntryRecord> {
+    return this.#memories.retireMemoryEntry(input);
+  }
+
+  reviseMemoryEntry(input: ReviseMemoryEntryInput): ReviseMemoryEntryResult {
+    return this.#memories.reviseMemoryEntry(input);
   }
 
   getMemoryEntry(projectId: string, entryId: string): MemoryEntryRecord | undefined {

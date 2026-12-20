@@ -331,6 +331,8 @@ export interface CreateMemoryEntryInput {
   readonly workspaceId?: string;
   readonly projectId: string;
   readonly scopeId?: string | null;
+  /** Bound worktree path used to capture an approval-time anchor snapshot (audit payload only). */
+  readonly worktreePath?: string;
   readonly tier: MemoryTier;
   readonly category: MemoryCategory;
   readonly title: string;
@@ -355,6 +357,8 @@ export interface CreateMemoryEntryInput {
 export interface PromoteMemoryEntryInput {
   readonly projectId: string;
   readonly scopeId?: string | null;
+  /** Bound worktree path used to capture an approval-time anchor snapshot (audit payload only). */
+  readonly worktreePath?: string;
   readonly entryId: string;
   readonly expectedRevision: number;
   /** Optional snapshot lock binding human approval to exact content hash (Codex H5). */
@@ -385,6 +389,60 @@ export interface QuarantineMemoryEntryInput {
   readonly reason: string;
   readonly actor: ActorContext;
   readonly idempotencyKey?: string;
+}
+
+export interface ConfirmMemoryEntryInput {
+  readonly projectId: string;
+  readonly scopeId?: string | null;
+  readonly entryId: string;
+  readonly expectedRevision: number;
+  readonly expectedContentHash?: string;
+  readonly note?: string;
+  readonly worktreePath?: string;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface RetireMemoryEntryInput {
+  readonly projectId: string;
+  readonly scopeId?: string | null;
+  readonly entryId: string;
+  readonly expectedRevision?: number;
+  readonly expectedContentHash?: string;
+  readonly reason: string;
+  readonly worktreePath?: string;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface ReviseMemoryEntryInput {
+  readonly projectId: string;
+  readonly scopeId?: string | null;
+  readonly entryId: string;
+  readonly expectedRevision: number;
+  readonly expectedContentHash?: string;
+  readonly title?: string;
+  readonly body?: string;
+  readonly originWhy?: string;
+  readonly extraAnchors?: readonly string[];
+  readonly triggerCond?: string;
+  readonly category?: MemoryCategory;
+  readonly pathGlobs?: readonly string[];
+  readonly activateReplacement: boolean;
+  readonly maxL1Slots?: number;
+  readonly maxL1Tokens?: number;
+  readonly maxSingleL1Tokens?: number;
+  readonly maxScopedL2Slots?: number;
+  readonly maxSingleScopedL2Tokens?: number;
+  readonly reservedPrimeBaseTokens?: number;
+  readonly worktreePath?: string;
+  readonly actor: ActorContext;
+  readonly idempotencyKey?: string;
+}
+
+export interface ReviseMemoryEntryResult extends MemoryMutationResult {
+  readonly revisedFromEntryId: string;
+  readonly supersededOldEntry: boolean;
 }
 
 export interface ListMemoryEntriesFilter {

@@ -40,6 +40,10 @@ export interface HumanApprovalRequest {
     | "memory.promote.l1_active"
     | "memory.promote.l2_scoped_active"
     | "memory.quarantine.l1_active"
+    | "memory.revise.l1_active"
+    | "memory.revise.l2_scoped_active"
+    | "memory.confirm.review"
+    | "memory.retire.active"
     | "setup.apply.global"
     | "setup.uninstall.global";
   readonly summary: string;

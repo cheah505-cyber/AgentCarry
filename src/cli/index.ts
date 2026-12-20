@@ -70,8 +70,8 @@ Commands:
   distill          Distill verified task/capsule history into proposed L1 candidates (never auto-promotes)
   import           Safely import rules from CLAUDE.md / AGENTS.md / .claude/rules/*.md into proposed candidates
   ui               Start local-only Web governance console on 127.0.0.1 (overview, approvals, audit)
-  handoff          Save or inspect scoped <=500-token handoff (save | show)
-  memory           Manage L1/L2 memory entries with write-gate, zero-sum replacement, and quarantine (add | list | show | search | promote | quarantine)
+  handoff          Save or inspect scoped <=500-token handoff (save --lesson | show)
+  memory           Manage L1/L2 memory entries with write-gate, revisions, review, retirement, and anti-rot lint (add | list | show | search | promote | quarantine | revise | confirm | retire | lint)
   task             Manage scoped tasks and version-bound verification (add | list | show | update | set-policy | cancel | claim | suspend | resume | verify | done)
   verify           Run trusted acceptance verification for a task (alias for "ac task verify")
   stats            Show strictly read-only governance, verification, and continuity statistics

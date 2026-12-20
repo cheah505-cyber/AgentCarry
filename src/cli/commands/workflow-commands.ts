@@ -1,7 +1,9 @@
 import { parseArgs } from "node:util";
 
 import {
+  MAX_SINGLE_L1_MEMORY_TOKENS,
   MAX_VERIFY_ATTEMPTS_LIMIT,
+  addScopedMemory,
   addScopedTask,
   buildVerifyFailureDisplaySnippet,
   claimScopedTask,
@@ -18,6 +20,7 @@ import {
   suspendScopedTask,
   updateScopedTask,
   VerificationGateError,
+  estimateBilingualTokens,
   readLiveGitHeadSha,
   validateAcceptanceCommand,
   validateAllowedProtectedPaths,
@@ -26,7 +29,11 @@ import {
   type TaskPriority,
   type TaskStatus,
 } from "../../core/index.js";
-import { projectSafeVerificationOutput, scanFieldsForSecrets } from "../../security/index.js";
+import {
+  projectSafeVerificationOutput,
+  scanFieldsForMemoryPoisoning,
+  scanFieldsForSecrets,
+} from "../../security/index.js";
 import {
   buildCliActor,
   emitInvalidArgsError,
@@ -133,6 +140,7 @@ Save Options:
   --task <taskId>          Optional task ID in the current scope
   --questions <text>       Optional open questions
   --blockers <text>        Optional active blockers
+  --lesson <text>          Capture a lesson as a proposed L1 memory candidate (repeatable)
   --actor-id <id>          Actor identifier (default: cli:local)
   --idempotency-key <key>  Optional idempotency key for safe retries
   --cwd <path>             Target directory inside an initialized Git repository
@@ -241,6 +249,7 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
           task: { type: "string" },
           questions: { type: "string" },
           blockers: { type: "string" },
+          lesson: { type: "string", multiple: true },
           "actor-id": { type: "string" },
           "idempotency-key": { type: "string" },
           cwd: { type: "string" },
@@ -275,6 +284,55 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
     ) {
       return 2;
     }
+    const rawLessons = Array.isArray(parsed.values.lesson)
+      ? parsed.values.lesson.filter((value): value is string => typeof value === "string")
+      : [];
+    if (rawLessons.some((lesson) => lesson.trim().length === 0)) {
+      io.stderr(`"ac handoff save" --lesson must not be empty\n`);
+      return 2;
+    }
+    const lessons = rawLessons.map((lesson) => lesson.trim());
+    const taskId = typeof parsed.values.task === "string" ? parsed.values.task : undefined;
+    if (lessons.length > 0) {
+      const joinedLessons = lessons.join("\n");
+      const lessonSecrets = scanFieldsForSecrets({ lessons: joinedLessons });
+      if (lessonSecrets.length > 0) {
+        io.stderr(
+          `ac handoff save blocked: high-confidence secret pattern detected in --lesson (${lessonSecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never stored.\n`,
+        );
+        return 1;
+      }
+      const lessonPoison = scanFieldsForMemoryPoisoning({ lessons: joinedLessons });
+      if (lessonPoison.length > 0) {
+        io.stderr(
+          `ac handoff save blocked: suspected prompt-injection/MemoryTrap pattern detected in --lesson (${lessonPoison.map((f) => `${f.ruleId}@${f.field}`).join(", ")}).\n`,
+        );
+        return 1;
+      }
+      const previewHandoffId = "hoff_00000000-0000-0000-0000-000000000000";
+      const previewEventId = "evt_00000000-0000-0000-0000-000000000000";
+      for (const lesson of lessons) {
+        const singleLine = lesson.replace(/\s+/g, " ").trim();
+        const summarized =
+          singleLine.length > 60 ? `${singleLine.slice(0, 57)}...` : singleLine;
+        const previewTitle = `Handoff lesson: ${summarized}`;
+        const previewOriginWhyBase = `Captured as a handoff lesson from ${previewHandoffId} (event:${previewEventId})`;
+        const previewOriginWhy =
+          taskId !== undefined
+            ? `${previewOriginWhyBase} [task:${taskId}]`
+            : previewOriginWhyBase;
+        const previewTrigger = `When continuing work from handoff ${previewHandoffId}`;
+        const previewTokens = estimateBilingualTokens(
+          `${previewTitle}\n${lesson}\n${previewOriginWhy}\n${previewTrigger}`,
+        );
+        if (previewTokens > MAX_SINGLE_L1_MEMORY_TOKENS) {
+          io.stderr(
+            `ac handoff save failed: --lesson candidate exceeds ${MAX_SINGLE_L1_MEMORY_TOKENS} tokens (estimated=${previewTokens}); shorten the lesson.\n`,
+          );
+          return 2;
+        }
+      }
+    }
 
     const actor = buildCliActor({
       io,
@@ -304,12 +362,70 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
           : {}),
       });
 
+      const lessonResults: {
+        readonly entryId: string;
+        readonly state: string;
+        readonly title: string;
+        readonly eventId: string;
+        readonly replayed: boolean;
+      }[] = [];
+      if (lessons.length > 0) {
+        try {
+          for (let i = 0; i < lessons.length; i += 1) {
+            const lesson = lessons[i]!;
+            const singleLine = lesson.replace(/\s+/g, " ").trim();
+            const summarized =
+              singleLine.length > 60 ? `${singleLine.slice(0, 57)}...` : singleLine;
+            const eventAnchor = `event:${result.eventId}`;
+            const extraAnchors = [
+              eventAnchor,
+              ...(taskId !== undefined ? [`task:${taskId}`] : []),
+            ];
+            const lessonResult = addScopedMemory({
+              ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+              ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+              tier: "L1_HOT",
+              category: "friction",
+              title: `Handoff lesson: ${summarized}`,
+              body: lesson,
+              originWhy: `Captured as a handoff lesson from ${result.record.handoffId} (${eventAnchor})`,
+              extraAnchors,
+              triggerCond: `When continuing work from handoff ${result.record.handoffId}`,
+              proposeOnly: true,
+              actor,
+              ...(typeof parsed.values["idempotency-key"] === "string"
+                ? { idempotencyKey: `${parsed.values["idempotency-key"]}:lesson:${i}` }
+                : {}),
+            });
+            lessonResults.push({
+              entryId: lessonResult.record.entryId,
+              state: lessonResult.record.state,
+              title: lessonResult.record.title,
+              eventId: lessonResult.eventId,
+              replayed: lessonResult.replayed,
+            });
+          }
+        } catch (lessonError) {
+          io.stderr(
+            `Handoff ${result.record.handoffId} saved, but lesson capture failed: ${sanitizeCliErrorMessage((lessonError as Error).message)}\n`,
+          );
+          return 1;
+        }
+      }
+
       if (parsed.values.json) {
-        io.stdout(`${JSON.stringify(result, null, 2)}\n`);
+        io.stdout(
+          `${JSON.stringify(lessons.length > 0 ? { ...result, lessons: lessonResults } : result, null, 2)}\n`,
+        );
       } else {
         io.stdout(
           `Saved handoff ${result.record.handoffId} (scope=${result.record.scopeId}, tokens=${result.record.tokenCount}/500, replayed=${result.replayed})\n`,
         );
+        if (lessonResults.length > 0) {
+          io.stdout(
+            `Captured ${lessonResults.length} proposed memory lesson(s): ${lessonResults.map((item) => item.entryId).join(", ")} (state=proposed; inspect via "ac memory list --state proposed")\n`,
+          );
+        }
       }
       return 0;
     } catch (error) {

@@ -505,7 +505,23 @@ export function distillScopedMemory(options: DistillMemoryOptions): DistillMemor
         `Hibernation lesson (${cap.capsuleId.slice(0, 12)}): ${cap.reason || cap.resumeCondition}`,
         40,
       );
-      const originWhy = `Distilled from hibernation capsule ${cap.capsuleId} (file:.agentcarry/project.toml:1)`;
+      const capsuleAnchors: string[] = [];
+      if (cap.gitHeadSha && /^[0-9a-f]{7,40}$/i.test(cap.gitHeadSha)) {
+        capsuleAnchors.push(`commit:${cap.gitHeadSha.slice(0, 12)}`);
+      } else {
+        const relatedTaskId = [
+          ...cap.inProgressTaskIds,
+          ...cap.readyTaskIds,
+          ...cap.suspendedTaskIds,
+        ][0];
+        if (relatedTaskId && /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(relatedTaskId)) {
+          capsuleAnchors.push(`task:${relatedTaskId}`);
+        }
+      }
+      if (capsuleAnchors.length === 0) {
+        continue;
+      }
+      const originWhy = `Distilled from hibernation capsule ${cap.capsuleId} (${capsuleAnchors.join(", ")})`;
       const triggerCond = "When resuming work after a hibernation or context switch";
       const body = fitCandidateBodyToSingleL1Budget(
         title,
@@ -513,12 +529,7 @@ export function distillScopedMemory(options: DistillMemoryOptions): DistillMemor
         originWhy,
         triggerCond,
       );
-      const anchors = [
-        `file:.agentcarry/project.toml:1`,
-        ...(cap.gitHeadSha && /^[0-9a-f]{7,40}$/i.test(cap.gitHeadSha)
-          ? [`commit:${cap.gitHeadSha.slice(0, 12)}`]
-          : []),
-      ];
+      const anchors = capsuleAnchors;
       rawCandidates.push({
         category: "overview",
         title,

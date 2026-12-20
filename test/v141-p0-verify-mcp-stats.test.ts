@@ -768,7 +768,7 @@ describe("v1.4.1 P0 quality and token-efficiency closure", () => {
     assert.equal(help.code, 0, help.stderr);
     assert.match(
       help.stdout,
-      /memory\s+Manage L1\/L2 memory entries .*\(add \| list \| show \| search \| promote \| quarantine\)/,
+      /memory\s+Manage L1\/L2 memory entries .*\(add \| list \| show \| search \| promote \| quarantine \| revise \| confirm \| retire \| lint\)/,
     );
   });
 

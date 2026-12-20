@@ -10,6 +10,10 @@ import {
   validateL1Provenance,
   type ParsedEvidenceAnchor,
 } from "../../security/index.js";
+import {
+  captureMemoryAnchorSnapshot,
+  type MemoryAnchorSnapshot,
+} from "../memory/anchor-snapshot.js";
 import { normalizePathGlobs } from "../memory/path-glob.js";
 import { validateEntityId } from "../verify/policy.js";
 import type { StoreCore } from "./audit-repo.js";
@@ -38,6 +42,7 @@ import {
   MAX_SINGLE_L1_MEMORY_TOKENS,
   MAX_SINGLE_SCOPED_L2_MEMORY_TOKENS,
   type ActorContext,
+  type ConfirmMemoryEntryInput,
   type CreateMemoryEntryInput,
   type ListMemoryEntriesFilter,
   type SearchMemoryEntriesFilter,
@@ -50,6 +55,9 @@ import {
   type ProjectRecord,
   type PromoteMemoryEntryInput,
   type QuarantineMemoryEntryInput,
+  type RetireMemoryEntryInput,
+  type ReviseMemoryEntryInput,
+  type ReviseMemoryEntryResult,
 } from "./types.js";
 
 function normalizeReplayedMemoryRecord(record: MemoryEntryRecord): MemoryEntryRecord {
@@ -57,6 +65,33 @@ function normalizeReplayedMemoryRecord(record: MemoryEntryRecord): MemoryEntryRe
     return record;
   }
   return { ...record, pathGlobs: [] };
+}
+
+function buildAnchorSnapshotForEvent(
+  worktreePath: string | undefined,
+  anchors: readonly ParsedEvidenceAnchor[],
+): MemoryAnchorSnapshot | undefined {
+  if (!worktreePath) {
+    return undefined;
+  }
+  try {
+    return captureMemoryAnchorSnapshot({ worktreePath, anchors });
+  } catch {
+    return undefined;
+  }
+}
+
+function parsePayloadStringArray(payloadJson: string, key: string): string[] {
+  try {
+    const parsed = JSON.parse(payloadJson) as Record<string, unknown>;
+    const value = parsed[key];
+    if (Array.isArray(value) && value.every((item) => typeof item === "string")) {
+      return [...value];
+    }
+  } catch {
+    // Ignore malformed payloads.
+  }
+  return [];
 }
 
 export class MemoryRepository {
@@ -568,6 +603,7 @@ export class MemoryRepository {
       }
 
       const anchorsJson = stableJson(anchors);
+      const anchorSnapshot = buildAnchorSnapshotForEvent(input.worktreePath, anchors);
       const finalTokenCount =
         pathGlobsJoined.length > 0
           ? estimateBilingualTokens(
@@ -652,6 +688,7 @@ export class MemoryRepository {
           trustLevel: record.trustLevel,
           supersededEntryIds: toSupersede.map((m) => m.entryId),
           tokenCount: record.tokenCount,
+          ...(anchorSnapshot !== undefined ? { anchorSnapshot } : {}),
         },
         now,
       });
@@ -1010,6 +1047,7 @@ export class MemoryRepository {
         };
       }
 
+      const anchorSnapshot = buildAnchorSnapshotForEvent(input.worktreePath, validated.anchors);
       const tokenCount = estimateBilingualTokens(
         `${existing.title}\n${existing.body}\n${validated.originWhy}\n${validated.triggerCond}${existingPathGlobsJoined ? `\n${existingPathGlobsJoined}` : ""}`,
       );
@@ -1162,6 +1200,7 @@ export class MemoryRepository {
           fromState: existing.state,
           fromTier: existing.tier,
           supersededEntryIds: toSupersede.map((m) => m.entryId),
+          ...(anchorSnapshot !== undefined ? { anchorSnapshot } : {}),
         },
         now,
       });
@@ -1326,6 +1365,12 @@ export class MemoryRepository {
           `Memory entry "${existing.entryId}" content changed since human review (expected=${input.expectedContentHash.slice(0, 12)}, actual=${existing.contentHash.slice(0, 12)})`,
         );
       }
+      if (existing.state === "archived" || existing.state === "superseded") {
+        throw new StoreError(
+          "INVALID_MEMORY_STATE",
+          `Cannot quarantine memory entry "${existing.entryId}" from terminal state "${existing.state}"`,
+        );
+      }
       if (existing.state === "quarantined") {
         throw new StoreError(
           "ALREADY_QUARANTINED",
@@ -1419,6 +1464,726 @@ export class MemoryRepository {
       throw outcome.error;
     }
     return outcome.value;
+  }
+
+  confirmMemoryEntry(input: ConfirmMemoryEntryInput): MutationResult<MemoryEntryRecord> {
+    validateEntityId(input.entryId, "entryId");
+    const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    const scopeId = input.scopeId ?? null;
+    const note = (input.note ?? "").replace(/\r?\n+/g, " ").trim();
+    const fingerprint = sha256Hex({
+      op: "confirmMemoryEntry",
+      projectId: input.projectId,
+      scopeId,
+      entryId: input.entryId,
+      expectedRevision: input.expectedRevision,
+      expectedContentHash: input.expectedContentHash ?? null,
+      note,
+      actor: actorFingerprint(input.actor),
+    });
+
+    type TxOutcome =
+      | { readonly kind: "result"; readonly value: MutationResult<MemoryEntryRecord> }
+      | { readonly kind: "throw"; readonly error: Error };
+
+    const outcome: TxOutcome = this.#core.db.transaction(() => {
+      const replay = this.#core.findIdempotentEvent<MemoryEntryRecord>(idempotencyKey, fingerprint);
+      if (replay) {
+        return {
+          kind: "result",
+          value: { ...replay, record: normalizeReplayedMemoryRecord(replay.record) },
+        };
+      }
+
+      const project = this.#core.requireProject(input.projectId);
+      if (scopeId !== null) {
+        this.#core.requireScope(input.projectId, scopeId);
+      }
+      const existing = this.#core.requireMemoryInProject(input.projectId, input.entryId);
+      const now = new Date().toISOString();
+
+      const earlySecrets = scanFieldsForSecrets({
+        entryId: existing.entryId,
+        title: existing.title,
+        body: existing.body,
+        originWhy: existing.originWhy,
+        triggerCond: existing.triggerCond,
+        ...(note ? { note } : {}),
+        actorId: input.actor.actorId,
+        sourceOrigin: input.actor.sourceOrigin,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+      if (earlySecrets.length > 0) {
+        this.#core.appendEvent({
+          workspaceId: project.workspaceId,
+          projectId: input.projectId,
+          scopeId: scopeId ?? existing.scopeId,
+          entityType: "memory",
+          entityId: sanitizeBlockedEntityId(existing.entryId, "blocked_mem"),
+          entityRevision: existing.revision,
+          eventType: "memory.write_blocked_secret",
+          actor: sanitizeActorForBlockedAudit(input.actor),
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before: null,
+          after: null,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "SECRET_DETECTED",
+            findings: earlySecrets,
+          },
+          now,
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "SECRET_DETECTED",
+            `Cannot confirm "${existing.entryId}": high-confidence secret detected`,
+            { findings: earlySecrets },
+          ),
+        };
+      }
+
+      const effectiveTrust = resolveEffectiveTrustLevel({
+        actorType: input.actor.actorType,
+        sourceOrigin: input.actor.sourceOrigin,
+      });
+      if (effectiveTrust !== "L4_HUMAN_VERIFIED") {
+        this.#core.appendEvent({
+          workspaceId: project.workspaceId,
+          projectId: input.projectId,
+          scopeId: scopeId ?? existing.scopeId,
+          entityType: "memory",
+          entityId: sanitizeBlockedEntityId(existing.entryId, "blocked_mem"),
+          entityRevision: existing.revision,
+          eventType: "memory.review_denied",
+          actor: sanitizeActorForBlockedAudit(input.actor),
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before: existing,
+          after: existing,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "LOW_TRUST_REVIEW_BLOCKED",
+            effectiveTrustLevel: effectiveTrust,
+          },
+          now,
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "LOW_TRUST_REVIEW_BLOCKED",
+            `Only L4_HUMAN_VERIFIED actors may confirm memory entry "${existing.entryId}" (got ${effectiveTrust})`,
+            { entryId: existing.entryId, effectiveTrustLevel: effectiveTrust },
+          ),
+        };
+      }
+      if (existing.revision !== input.expectedRevision) {
+        throw new RevisionConflictError(existing.entryId, input.expectedRevision, existing.revision);
+      }
+      if (input.expectedContentHash !== undefined && existing.contentHash !== input.expectedContentHash) {
+        throw new StoreError(
+          "CONTENT_HASH_MISMATCH",
+          `Memory entry "${existing.entryId}" content changed since human review (expected=${input.expectedContentHash.slice(0, 12)}, actual=${existing.contentHash.slice(0, 12)})`,
+        );
+      }
+      if (existing.state !== "active") {
+        throw new StoreError(
+          "INVALID_MEMORY_STATE",
+          `Cannot confirm memory entry "${existing.entryId}" in state "${existing.state}"; only active entries can be confirmed`,
+        );
+      }
+
+      const nextRevision = existing.revision + 1;
+      const anchorsJson = stableJson(existing.evidenceAnchors);
+      const normalizedGlobs =
+        existing.pathGlobs.length > 0 ? normalizePathGlobs(existing.pathGlobs) : [];
+      const globsJson = normalizedGlobs.length > 0 ? stableJson(normalizedGlobs) : undefined;
+      const contentHash = computeMemoryEntryContentHash({
+        entryId: existing.entryId,
+        workspaceId: existing.workspaceId,
+        projectId: existing.projectId,
+        scopeId: existing.scopeId,
+        tier: existing.tier,
+        category: existing.category,
+        title: existing.title,
+        body: existing.body,
+        originWhy: existing.originWhy,
+        evidenceAnchorsJson: anchorsJson,
+        ...(globsJson !== undefined ? { pathGlobsJson: globsJson } : {}),
+        triggerCond: existing.triggerCond,
+        trustLevel: existing.trustLevel,
+        sourceOrigin: existing.sourceOrigin,
+        state: existing.state,
+        quarantineReason: existing.quarantineReason,
+        supersededByEntryId: existing.supersededByEntryId,
+        tokenCount: existing.tokenCount,
+        revision: nextRevision,
+      });
+      const nextSeal =
+        normalizedGlobs.length > 0 ? `v6-seal-rev-${nextRevision}-${existing.state}` : null;
+      const reviewUpdate = this.#core.db.run(
+        `UPDATE memory_entries
+         SET revision = ?,
+             schema_version = ?,
+             human_seal = ?,
+             content_hash = ?,
+             updated_at = ?
+         WHERE entry_id = ? AND project_id = ? AND revision = ?`,
+        [
+          nextRevision,
+          SCHEMA_VERSION,
+          nextSeal,
+          contentHash,
+          now,
+          existing.entryId,
+          existing.projectId,
+          existing.revision,
+        ],
+      );
+      if (reviewUpdate.changes !== 1) {
+        const latest = this.#core.requireMemoryInProject(input.projectId, existing.entryId);
+        throw new RevisionConflictError(latest.entryId, existing.revision, latest.revision);
+      }
+
+      const record = this.#core.requireMemoryInProject(input.projectId, existing.entryId);
+      const anchorSnapshot = buildAnchorSnapshotForEvent(input.worktreePath, existing.evidenceAnchors);
+      const eventId = this.#core.appendEvent({
+        workspaceId: record.workspaceId,
+        projectId: record.projectId,
+        scopeId: scopeId ?? record.scopeId,
+        entityType: "memory",
+        entityId: record.entryId,
+        entityRevision: record.revision,
+        eventType: "memory.reviewed",
+        actor: input.actor,
+        idempotencyKey,
+        requestFingerprint: idempotencyKey ? fingerprint : null,
+        before: existing,
+        after: record,
+        payload: {
+          verdict: "allow",
+          previousRevision: existing.revision,
+          reviewedAnchors: existing.evidenceAnchors.map((anchor) => anchor.raw),
+          ...(note ? { note } : {}),
+          ...(anchorSnapshot !== undefined ? { anchorSnapshot } : {}),
+        },
+        now,
+      });
+
+      return { kind: "result", value: { record, eventId, replayed: false } };
+    });
+
+    if (outcome.kind === "throw") {
+      throw outcome.error;
+    }
+    return outcome.value;
+  }
+
+  retireMemoryEntry(input: RetireMemoryEntryInput): MutationResult<MemoryEntryRecord> {
+    validateEntityId(input.entryId, "entryId");
+    const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    const scopeId = input.scopeId ?? null;
+    const reason = input.reason.replace(/\r?\n+/g, " ").trim();
+    if (!reason) {
+      throw new StoreError("INVALID_RETIRE_REASON", "Retire reason must not be empty");
+    }
+    const fingerprint = sha256Hex({
+      op: "retireMemoryEntry",
+      projectId: input.projectId,
+      scopeId,
+      entryId: input.entryId,
+      expectedRevision: input.expectedRevision ?? null,
+      expectedContentHash: input.expectedContentHash ?? null,
+      reason,
+      actor: actorFingerprint(input.actor),
+    });
+
+    type TxOutcome =
+      | { readonly kind: "result"; readonly value: MutationResult<MemoryEntryRecord> }
+      | { readonly kind: "throw"; readonly error: Error };
+
+    const outcome: TxOutcome = this.#core.db.transaction(() => {
+      const replay = this.#core.findIdempotentEvent<MemoryEntryRecord>(idempotencyKey, fingerprint);
+      if (replay) {
+        return {
+          kind: "result",
+          value: { ...replay, record: normalizeReplayedMemoryRecord(replay.record) },
+        };
+      }
+
+      const project = this.#core.requireProject(input.projectId);
+      if (scopeId !== null) {
+        this.#core.requireScope(input.projectId, scopeId);
+      }
+      const existing = this.#core.requireMemoryInProject(input.projectId, input.entryId);
+      const now = new Date().toISOString();
+
+      const retireSecrets = scanFieldsForSecrets({
+        entryId: existing.entryId,
+        reason,
+        actorId: input.actor.actorId,
+        sourceOrigin: input.actor.sourceOrigin,
+        ...(idempotencyKey ? { idempotencyKey } : {}),
+      });
+      if (retireSecrets.length > 0) {
+        this.#core.appendEvent({
+          workspaceId: project.workspaceId,
+          projectId: input.projectId,
+          scopeId: scopeId ?? existing.scopeId,
+          entityType: "memory",
+          entityId: sanitizeBlockedEntityId(existing.entryId, "blocked_mem"),
+          entityRevision: existing.revision,
+          eventType: "memory.write_blocked_secret",
+          actor: sanitizeActorForBlockedAudit(input.actor),
+          idempotencyKey: null,
+          requestFingerprint: null,
+          before: null,
+          after: null,
+          payload: {
+            blocked: true,
+            verdict: "deny",
+            reasonCode: "SECRET_DETECTED",
+            findings: retireSecrets,
+          },
+          now,
+        });
+        return {
+          kind: "throw",
+          error: new SecurityGateError(
+            "SECRET_DETECTED",
+            `Retire blocked: high-confidence secret detected (${retireSecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never stored.`,
+            { findings: retireSecrets },
+          ),
+        };
+      }
+
+      if (existing.trustLevel === "L4_HUMAN_VERIFIED") {
+        const effectiveTrust = resolveEffectiveTrustLevel({
+          actorType: input.actor.actorType,
+          sourceOrigin: input.actor.sourceOrigin,
+        });
+        if (effectiveTrust !== "L4_HUMAN_VERIFIED") {
+          this.#core.appendEvent({
+            workspaceId: project.workspaceId,
+            projectId: input.projectId,
+            scopeId: scopeId ?? existing.scopeId,
+            entityType: "memory",
+            entityId: sanitizeBlockedEntityId(existing.entryId, "blocked_mem"),
+            entityRevision: existing.revision,
+            eventType: "memory.retire_denied",
+            actor: sanitizeActorForBlockedAudit(input.actor),
+            idempotencyKey: null,
+            requestFingerprint: null,
+            before: existing,
+            after: existing,
+            payload: {
+              blocked: true,
+              verdict: "deny",
+              reasonCode: "LOW_TRUST_L4_RETIRE_BLOCKED",
+              effectiveTrustLevel: effectiveTrust,
+            },
+            now,
+          });
+          return {
+            kind: "throw",
+            error: new SecurityGateError(
+              "LOW_TRUST_L4_RETIRE_BLOCKED",
+              `Only L4_HUMAN_VERIFIED actors may retire human-verified ${existing.tier} rule "${existing.entryId}" (got ${effectiveTrust})`,
+              { entryId: existing.entryId, effectiveTrustLevel: effectiveTrust },
+            ),
+          };
+        }
+      }
+      if (existing.state === "archived") {
+        throw new StoreError(
+          "ALREADY_ARCHIVED",
+          `Memory entry "${existing.entryId}" is already archived`,
+        );
+      }
+      if (existing.state === "superseded") {
+        throw new StoreError(
+          "INVALID_MEMORY_STATE",
+          `Cannot retire memory entry "${existing.entryId}" from terminal state "superseded"`,
+        );
+      }
+      if (input.expectedRevision !== undefined && existing.revision !== input.expectedRevision) {
+        throw new RevisionConflictError(existing.entryId, input.expectedRevision, existing.revision);
+      }
+      if (input.expectedContentHash !== undefined && existing.contentHash !== input.expectedContentHash) {
+        throw new StoreError(
+          "CONTENT_HASH_MISMATCH",
+          `Memory entry "${existing.entryId}" content changed since human review (expected=${input.expectedContentHash.slice(0, 12)}, actual=${existing.contentHash.slice(0, 12)})`,
+        );
+      }
+
+      const nextRevision = existing.revision + 1;
+      const anchorsJson = stableJson(existing.evidenceAnchors);
+      const normalizedGlobs =
+        existing.pathGlobs.length > 0 ? normalizePathGlobs(existing.pathGlobs) : [];
+      const globsJson = normalizedGlobs.length > 0 ? stableJson(normalizedGlobs) : undefined;
+      const contentHash = computeMemoryEntryContentHash({
+        entryId: existing.entryId,
+        workspaceId: existing.workspaceId,
+        projectId: existing.projectId,
+        scopeId: existing.scopeId,
+        tier: existing.tier,
+        category: existing.category,
+        title: existing.title,
+        body: existing.body,
+        originWhy: existing.originWhy,
+        evidenceAnchorsJson: anchorsJson,
+        ...(globsJson !== undefined ? { pathGlobsJson: globsJson } : {}),
+        triggerCond: existing.triggerCond,
+        trustLevel: existing.trustLevel,
+        sourceOrigin: existing.sourceOrigin,
+        state: "archived",
+        quarantineReason: existing.quarantineReason,
+        supersededByEntryId: existing.supersededByEntryId,
+        tokenCount: existing.tokenCount,
+        revision: nextRevision,
+      });
+      const nextSeal =
+        normalizedGlobs.length > 0 ? `v6-seal-rev-${nextRevision}-archived` : null;
+      const retireUpdate = this.#core.db.run(
+        `UPDATE memory_entries
+         SET state = 'archived',
+             revision = ?,
+             schema_version = ?,
+             human_seal = ?,
+             content_hash = ?,
+             updated_at = ?
+         WHERE entry_id = ? AND project_id = ? AND revision = ?`,
+        [
+          nextRevision,
+          SCHEMA_VERSION,
+          nextSeal,
+          contentHash,
+          now,
+          existing.entryId,
+          existing.projectId,
+          existing.revision,
+        ],
+      );
+      if (retireUpdate.changes !== 1) {
+        const latest = this.#core.requireMemoryInProject(input.projectId, existing.entryId);
+        throw new RevisionConflictError(latest.entryId, existing.revision, latest.revision);
+      }
+
+      const record = this.#core.requireMemoryInProject(input.projectId, existing.entryId);
+      const anchorSnapshot = buildAnchorSnapshotForEvent(input.worktreePath, existing.evidenceAnchors);
+      const eventId = this.#core.appendEvent({
+        workspaceId: record.workspaceId,
+        projectId: record.projectId,
+        scopeId: scopeId ?? record.scopeId,
+        entityType: "memory",
+        entityId: record.entryId,
+        entityRevision: record.revision,
+        eventType: "memory.retired",
+        actor: input.actor,
+        idempotencyKey,
+        requestFingerprint: idempotencyKey ? fingerprint : null,
+        before: existing,
+        after: record,
+        payload: {
+          verdict: "allow",
+          reason,
+          previousState: existing.state,
+          previousTier: existing.tier,
+          previousRevision: existing.revision,
+          ...(anchorSnapshot !== undefined ? { anchorSnapshot } : {}),
+        },
+        now,
+      });
+
+      return { kind: "result", value: { record, eventId, replayed: false } };
+    });
+
+    if (outcome.kind === "throw") {
+      throw outcome.error;
+    }
+    return outcome.value;
+  }
+
+  reviseMemoryEntry(input: ReviseMemoryEntryInput): ReviseMemoryEntryResult {
+    validateEntityId(input.entryId, "entryId");
+    const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    const scopeId = input.scopeId ?? null;
+    const fingerprint = sha256Hex({
+      op: "reviseMemoryEntry",
+      projectId: input.projectId,
+      scopeId,
+      entryId: input.entryId,
+      expectedRevision: input.expectedRevision,
+      expectedContentHash: input.expectedContentHash ?? null,
+      title: input.title ?? null,
+      body: input.body ?? null,
+      originWhy: input.originWhy ?? null,
+      extraAnchors: input.extraAnchors ?? null,
+      triggerCond: input.triggerCond ?? null,
+      category: input.category ?? null,
+      pathGlobs: input.pathGlobs ?? null,
+      activateReplacement: input.activateReplacement,
+      actor: actorFingerprint(input.actor),
+    });
+
+    const outcome = this.#core.db.transaction((): ReviseMemoryEntryResult => {
+      const replay = this.#core.findIdempotentEventWithPayload<MemoryEntryRecord>(
+        idempotencyKey,
+        fingerprint,
+      );
+      if (replay) {
+        const normalizedRecord = normalizeReplayedMemoryRecord(replay.record);
+        let revisedFromEntryId = input.entryId;
+        let supersededOldEntry = false;
+        try {
+          const payload = JSON.parse(replay.payloadJson) as {
+            revisedFromEntryId?: unknown;
+            supersededOldEntry?: unknown;
+          };
+          if (typeof payload.revisedFromEntryId === "string") {
+            revisedFromEntryId = payload.revisedFromEntryId;
+          }
+          supersededOldEntry = payload.supersededOldEntry === true;
+        } catch {
+          // Keep defaults for malformed payload.
+        }
+        return {
+          record: normalizedRecord,
+          eventId: replay.eventId,
+          replayed: true,
+          quarantined: normalizedRecord.state === "quarantined",
+          blockedPromotion: false,
+          supersededEntryIds: parsePayloadStringArray(replay.payloadJson, "supersededEntryIds"),
+          quarantineReason: normalizedRecord.quarantineReason,
+          revisedFromEntryId,
+          supersededOldEntry,
+        };
+      }
+
+      const project = this.#core.requireProject(input.projectId);
+      if (scopeId !== null) {
+        this.#core.requireScope(input.projectId, scopeId);
+      }
+      const existing = this.#core.requireMemoryInProject(input.projectId, input.entryId);
+      const now = new Date().toISOString();
+
+      if (existing.revision !== input.expectedRevision) {
+        throw new RevisionConflictError(existing.entryId, input.expectedRevision, existing.revision);
+      }
+      if (input.expectedContentHash !== undefined && existing.contentHash !== input.expectedContentHash) {
+        throw new StoreError(
+          "CONTENT_HASH_MISMATCH",
+          `Memory entry "${existing.entryId}" content changed since review (expected=${input.expectedContentHash.slice(0, 12)}, actual=${existing.contentHash.slice(0, 12)})`,
+        );
+      }
+      if (existing.state !== "active" && existing.state !== "proposed") {
+        throw new StoreError(
+          "INVALID_MEMORY_STATE",
+          `Cannot revise memory entry "${existing.entryId}" from state "${existing.state}"`,
+        );
+      }
+
+      const newTitle =
+        input.title !== undefined ? input.title.replace(/\r?\n+/g, " ").trim() : existing.title;
+      const newBody = input.body !== undefined ? input.body.replace(/\r\n/g, "\n").trim() : existing.body;
+      const effectiveOriginWhy =
+        input.originWhy !== undefined
+          ? input.originWhy.replace(/\r?\n+/g, " ").trim()
+          : existing.originWhy;
+      const effectiveTriggerCond =
+        input.triggerCond !== undefined
+          ? input.triggerCond.replace(/\r?\n+/g, " ").trim()
+          : existing.triggerCond;
+      if (!newTitle) {
+        throw new StoreError("INVALID_MEMORY_ENTRY", "Memory entry title must not be empty");
+      }
+      if (!newBody) {
+        throw new StoreError("INVALID_MEMORY_ENTRY", "Memory entry body must not be empty");
+      }
+      const newPathGlobs = normalizePathGlobs(
+        input.pathGlobs !== undefined ? input.pathGlobs : existing.pathGlobs,
+      );
+      if (existing.pathGlobs.length > 0 && newPathGlobs.length === 0) {
+        throw new StoreError(
+          "INVALID_REVISION_SCOPE",
+          "Path-scoped L2 revision cannot clear pathGlobs; retire the entry and add a new rule instead",
+        );
+      }
+      if (existing.pathGlobs.length === 0 && newPathGlobs.length > 0) {
+        throw new StoreError(
+          "INVALID_REVISION_SCOPE",
+          "Cannot convert a non-scoped memory entry into a path-scoped L2 rule during revision",
+        );
+      }
+
+      let effectiveExtraAnchors: readonly string[] | undefined;
+      if (input.extraAnchors !== undefined) {
+        effectiveExtraAnchors = input.extraAnchors;
+      } else if (input.originWhy === undefined) {
+        effectiveExtraAnchors = existing.evidenceAnchors.map((anchor) => anchor.raw);
+      }
+
+      const existingAnchorRaws = existing.evidenceAnchors.map((anchor) => anchor.raw).sort();
+      const providedAnchorRaws =
+        input.extraAnchors !== undefined ? [...input.extraAnchors].sort() : existingAnchorRaws;
+      const changed =
+        newTitle !== existing.title ||
+        newBody !== existing.body ||
+        effectiveOriginWhy !== existing.originWhy ||
+        effectiveTriggerCond !== existing.triggerCond ||
+        (input.category !== undefined && input.category !== existing.category) ||
+        stableJson(newPathGlobs) !== stableJson([...existing.pathGlobs]) ||
+        stableJson(providedAnchorRaws) !== stableJson(existingAnchorRaws);
+      if (!changed) {
+        throw new StoreError(
+          "NO_REVISION_CHANGES",
+          `ac memory revise "${existing.entryId}" requires at least one changed field`,
+        );
+      }
+
+      if (input.activateReplacement) {
+        const effectiveTrust = resolveEffectiveTrustLevel({
+          actorType: input.actor.actorType,
+          sourceOrigin: input.actor.sourceOrigin,
+        });
+        if (effectiveTrust !== "L4_HUMAN_VERIFIED") {
+          throw new SecurityGateError(
+            "LOW_TRUST_REVISION_REPLACEMENT_BLOCKED",
+            `Only L4_HUMAN_VERIFIED actors may atomically replace memory entry "${existing.entryId}" during revision (got ${effectiveTrust})`,
+            { entryId: existing.entryId, effectiveTrustLevel: effectiveTrust },
+          );
+        }
+      }
+
+      const createKey = idempotencyKey ? `${idempotencyKey}:create` : undefined;
+      const promoteKey = idempotencyKey ? `${idempotencyKey}:promote` : undefined;
+      const replaceViaCreate =
+        input.activateReplacement &&
+        existing.state === "active" &&
+        existing.tier === "L1_HOT" &&
+        newPathGlobs.length === 0;
+      const replaceViaPromote =
+        input.activateReplacement && existing.state === "active" && existing.pathGlobs.length > 0;
+
+      const createResult = this.createMemoryEntry({
+        ...(existing.scopeId !== null ? { scopeId: existing.scopeId } : scopeId !== null ? { scopeId } : {}),
+        projectId: input.projectId,
+        tier: existing.tier,
+        category: input.category ?? existing.category,
+        title: newTitle,
+        body: newBody,
+        originWhy: effectiveOriginWhy,
+        ...(effectiveExtraAnchors !== undefined ? { extraAnchors: effectiveExtraAnchors } : {}),
+        ...(newPathGlobs.length > 0 ? { pathGlobs: newPathGlobs } : {}),
+        triggerCond: effectiveTriggerCond,
+        proposeOnly: !input.activateReplacement,
+        ...(replaceViaCreate ? { replaceEntryIds: [existing.entryId] } : {}),
+        ...(input.maxL1Slots !== undefined ? { maxL1Slots: input.maxL1Slots } : {}),
+        ...(input.maxL1Tokens !== undefined ? { maxL1Tokens: input.maxL1Tokens } : {}),
+        ...(input.maxSingleL1Tokens !== undefined
+          ? { maxSingleL1Tokens: input.maxSingleL1Tokens }
+          : {}),
+        ...(input.reservedPrimeBaseTokens !== undefined
+          ? { reservedPrimeBaseTokens: input.reservedPrimeBaseTokens }
+          : {}),
+        ...(input.worktreePath !== undefined ? { worktreePath: input.worktreePath } : {}),
+        actor: input.actor,
+        ...(createKey !== undefined ? { idempotencyKey: createKey } : {}),
+      });
+      if (createResult.quarantined) {
+        throw new SecurityGateError(
+          "MEMORY_TRAP_QUARANTINED",
+          `Revision candidate for "${existing.entryId}" was rejected by the memory write gate: ${createResult.quarantineReason ?? "security gate"}`,
+          { entryId: existing.entryId },
+        );
+      }
+
+      let finalRecord = createResult.record;
+      if (input.activateReplacement && finalRecord.state !== "active") {
+        const promoted = this.promoteMemoryEntry({
+          ...(existing.scopeId !== null ? { scopeId: existing.scopeId } : scopeId !== null ? { scopeId } : {}),
+          projectId: input.projectId,
+          entryId: finalRecord.entryId,
+          expectedRevision: finalRecord.revision,
+          expectedContentHash: finalRecord.contentHash,
+          extraAnchors: finalRecord.evidenceAnchors.map((anchor) => anchor.raw),
+          ...(replaceViaPromote ? { replaceEntryIds: [existing.entryId] } : {}),
+          ...(input.maxL1Slots !== undefined ? { maxL1Slots: input.maxL1Slots } : {}),
+          ...(input.maxL1Tokens !== undefined ? { maxL1Tokens: input.maxL1Tokens } : {}),
+          ...(input.maxSingleL1Tokens !== undefined
+            ? { maxSingleL1Tokens: input.maxSingleL1Tokens }
+            : {}),
+          ...(input.maxScopedL2Slots !== undefined
+            ? { maxScopedL2Slots: input.maxScopedL2Slots }
+            : {}),
+          ...(input.maxSingleScopedL2Tokens !== undefined
+            ? { maxSingleScopedL2Tokens: input.maxSingleScopedL2Tokens }
+            : {}),
+          ...(input.reservedPrimeBaseTokens !== undefined
+            ? { reservedPrimeBaseTokens: input.reservedPrimeBaseTokens }
+            : {}),
+          ...(input.worktreePath !== undefined ? { worktreePath: input.worktreePath } : {}),
+          actor: input.actor,
+          ...(promoteKey !== undefined ? { idempotencyKey: promoteKey } : {}),
+        });
+        finalRecord = promoted.record;
+      }
+
+      let supersededOldEntry = false;
+      if (input.activateReplacement) {
+        if (!replaceViaCreate && !replaceViaPromote) {
+          this.#supersedeMemoryInTx(existing, finalRecord.entryId, input.actor, now);
+          supersededOldEntry = true;
+        } else {
+          supersededOldEntry = true;
+        }
+      } else if (existing.state === "proposed") {
+        this.#supersedeMemoryInTx(existing, finalRecord.entryId, input.actor, now);
+        supersededOldEntry = true;
+      }
+
+      const record = this.#core.requireMemoryInProject(input.projectId, finalRecord.entryId);
+      const eventId = this.#core.appendEvent({
+        workspaceId: record.workspaceId,
+        projectId: record.projectId,
+        scopeId: scopeId ?? record.scopeId,
+        entityType: "memory",
+        entityId: record.entryId,
+        entityRevision: record.revision,
+        eventType: "memory.revised",
+        actor: input.actor,
+        idempotencyKey,
+        requestFingerprint: idempotencyKey ? fingerprint : null,
+        before: existing,
+        after: record,
+        payload: {
+          verdict: "allow",
+          revisedFromEntryId: existing.entryId,
+          activateReplacement: input.activateReplacement,
+          supersededOldEntry,
+          supersededEntryIds: supersededOldEntry ? [existing.entryId] : [],
+          proposedOnly: !input.activateReplacement,
+        },
+        now,
+      });
+
+      return {
+        record,
+        eventId,
+        replayed: false,
+        quarantined: false,
+        blockedPromotion: false,
+        supersededEntryIds: supersededOldEntry ? [existing.entryId] : [],
+        quarantineReason: null,
+        revisedFromEntryId: existing.entryId,
+        supersededOldEntry,
+      };
+    });
+
+    return outcome;
   }
 
   getMemoryEntry(projectId: string, entryId: string): MemoryEntryRecord | undefined {

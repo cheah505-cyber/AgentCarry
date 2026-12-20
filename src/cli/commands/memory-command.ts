@@ -2,18 +2,24 @@ import { parseArgs } from "node:util";
 
 import {
   addScopedMemory,
+  confirmScopedMemory,
+  lintScopedMemories,
   listScopedMemories,
+  reviseScopedMemory,
   searchScopedMemories,
   promoteScopedMemory,
   quarantineScopedMemory,
+  retireScopedMemory,
   sha256Hex,
   showScopedMemory,
   type MemoryCategory,
+  type MemoryEntryRecord,
   type MemoryState,
   type MemoryTier,
 } from "../../core/index.js";
 import {
   buildCliActor,
+  emitInvalidArgsError,
   parsePositiveIntFlag,
   rejectEmptyStringFlags,
   sanitizeTerminalInline,
@@ -27,6 +33,10 @@ const MEMORY_HELP_TEXT = `Usage:
   ac memory show <entryId> [common]
   ac memory promote <entryId> --human-approved-policy [--origin-why <text>] [--trigger-cond <text>] [--anchor <kind:ref>] [--replace <entryId>] [--allow-from-quarantine] [common]
   ac memory quarantine <entryId> --reason <text> [--human-approved-policy] [--reexport | --no-reexport] [common]
+  ac memory revise <entryId> [--title <text>] [--body <text>] [--origin-why <text>] [--trigger-cond <text>] [--category <cat>] [--anchor <kind:ref>] [--path-glob <pattern>] [--propose | --human-approved-policy] [common]
+  ac memory confirm <entryId> [--note <text>] --human-approved-policy [common]
+  ac memory retire <entryId> --reason <text> [--human-approved-policy] [--reexport | --no-reexport] [common]
+  ac memory lint [--state active|proposed|quarantined|superseded|archived] [common]
 
 Manage project memory entries with deterministic write-gate security invariants:
 - High-confidence secrets are hard-blocked across all tiers (zero plaintext persistence).
@@ -50,6 +60,16 @@ Add Options:
   --replace <entryId>      Active same-tier entry ID to supersede atomically (repeatable)
   --source-origin <origin> Provenance tag (e.g. external:pr_comment forces untrusted classification)
   --human-approved-policy  Confirm via interactive TTY to authorize L4_HUMAN_VERIFIED L1 write/promotion
+
+Revise / Confirm / Retire / Lint Notes:
+  - revise stages a new proposal by default (old active rule stays active); with
+    --human-approved-policy (interactive TTY) it atomically activates the revised rule and
+    supersedes the old entry. Approval-time anchor snapshots live only in append-only audit_events.
+  - confirm records a human review event and refreshes the anchor baseline snapshot without
+    mutating evidence_anchors_json or the entry content.
+  - retire transitions an entry to terminal state "archived"; archived/superseded entries can
+    never be quarantined or revived.
+  - lint is strictly read-only and reports stale/drifted anchors and orphaned path globs.
 
 Common Options:
   --cwd <path>             Target directory inside an initialized Git repository
@@ -279,6 +299,518 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
       return 0;
     } catch (error) {
       io.stderr(`ac memory show failed: ${(error as Error).message}\n`);
+      return 1;
+    }
+  }
+
+  if (sub === "lint") {
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: [...rest],
+        allowPositionals: false,
+        options: {
+          state: { type: "string" },
+          cwd: { type: "string" },
+          home: { type: "string" },
+          json: { type: "boolean", default: false },
+          help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch {
+      return emitInvalidArgsError("ac memory lint", io);
+    }
+    if (parsed.values.help) {
+      io.stdout(MEMORY_HELP_TEXT);
+      return 0;
+    }
+    if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "state"], io)) {
+      return 2;
+    }
+    const stateRaw = typeof parsed.values.state === "string" ? parsed.values.state : undefined;
+    if (stateRaw !== undefined && !VALID_MEMORY_STATES.has(stateRaw as MemoryState)) {
+      io.stderr(
+        `Invalid --state "${stateRaw}" (expected active, proposed, quarantined, superseded, or archived)\n`,
+      );
+      return 2;
+    }
+    try {
+      const result = lintScopedMemories({
+        ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+        ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+        ...(stateRaw !== undefined ? { state: stateRaw as MemoryState } : {}),
+      });
+      if (parsed.values.json) {
+        io.stdout(`${JSON.stringify(result, null, 2)}\n`);
+      } else {
+        io.stdout(
+          `Memory lint (${sanitizeTerminalInline(result.state)}): checked=${result.checkedEntries}, findings=${result.findings.length} (error=${result.summary.error}, warn=${result.summary.warn}, info=${result.summary.info})\n`,
+        );
+        for (const finding of result.findings) {
+          io.stdout(
+            `[${finding.severity}] ${finding.code} ${sanitizeTerminalInline(finding.entryId)} (${sanitizeTerminalInline(finding.title)}): ${sanitizeTerminalInline(finding.message)}${finding.suggestion ? `\n  -> ${sanitizeTerminalInline(finding.suggestion)}` : ""}\n`,
+          );
+        }
+      }
+      return 0;
+    } catch (error) {
+      io.stderr(`ac memory lint failed: ${sanitizeTerminalInline((error as Error).message)}\n`);
+      return 1;
+    }
+  }
+
+  if (sub === "revise") {
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: [...rest],
+        allowPositionals: true,
+        options: {
+          title: { type: "string" },
+          body: { type: "string" },
+          "origin-why": { type: "string" },
+          anchor: { type: "string", multiple: true },
+          "trigger-cond": { type: "string" },
+          category: { type: "string" },
+          "path-glob": { type: "string", multiple: true },
+          "expected-revision": { type: "string" },
+          propose: { type: "boolean", default: false },
+          "human-approved-policy": { type: "boolean", default: false },
+          "actor-id": { type: "string" },
+          "idempotency-key": { type: "string" },
+          cwd: { type: "string" },
+          home: { type: "string" },
+          json: { type: "boolean", default: false },
+          help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch {
+      return emitInvalidArgsError("ac memory revise", io);
+    }
+    if (parsed.values.help) {
+      io.stdout(MEMORY_HELP_TEXT);
+      return 0;
+    }
+    if (
+      rejectEmptyStringFlags(
+        parsed.values,
+        [
+          "cwd",
+          "home",
+          "actor-id",
+          "idempotency-key",
+          "title",
+          "body",
+          "origin-why",
+          "trigger-cond",
+          "category",
+          "expected-revision",
+        ],
+        io,
+      )
+    ) {
+      return 2;
+    }
+    const entryId = parsed.positionals[0];
+    if (!entryId || parsed.positionals.length !== 1) {
+      io.stderr(`"ac memory revise" requires exactly one <entryId>\n`);
+      return 2;
+    }
+    if (parsed.values.propose === true && parsed.values["human-approved-policy"] === true) {
+      io.stderr(`Cannot pass both --propose and --human-approved-policy\n`);
+      return 2;
+    }
+    const categoryRaw = typeof parsed.values.category === "string" ? parsed.values.category : undefined;
+    if (categoryRaw !== undefined && !VALID_MEMORY_CATEGORIES.has(categoryRaw as MemoryCategory)) {
+      io.stderr(
+        `Invalid --category "${categoryRaw}" (expected overview, convention, friction, module_map, or decision)\n`,
+      );
+      return 2;
+    }
+    const anchors = Array.isArray(parsed.values.anchor)
+      ? parsed.values.anchor.filter((v): v is string => typeof v === "string")
+      : [];
+    const pathGlobs = Array.isArray(parsed.values["path-glob"])
+      ? parsed.values["path-glob"].filter((v): v is string => typeof v === "string")
+      : [];
+    if (
+      parsed.values.title === undefined &&
+      parsed.values.body === undefined &&
+      parsed.values["origin-why"] === undefined &&
+      parsed.values["trigger-cond"] === undefined &&
+      categoryRaw === undefined &&
+      parsed.values.anchor === undefined &&
+      parsed.values["path-glob"] === undefined
+    ) {
+      io.stderr(
+        `"ac memory revise" requires at least one field flag (--title, --body, --origin-why, --trigger-cond, --category, --anchor, or --path-glob)\n`,
+      );
+      return 2;
+    }
+    let expectedRevision: number | undefined;
+    if (typeof parsed.values["expected-revision"] === "string") {
+      const val = parsePositiveIntFlag(parsed.values["expected-revision"], "expected-revision", io);
+      if (val === null) return 2;
+      expectedRevision = val;
+    }
+
+    let preloadedEntry: MemoryEntryRecord;
+    try {
+      preloadedEntry = showScopedMemory({
+        ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+        ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+        entryId,
+      }).entry;
+    } catch (error) {
+      io.stderr(`ac memory revise failed: ${(error as Error).message}\n`);
+      return 1;
+    }
+    if (preloadedEntry.state !== "active" && preloadedEntry.state !== "proposed") {
+      io.stderr(
+        `Cannot revise memory entry "${entryId}" from state "${preloadedEntry.state}"\n`,
+      );
+      return 1;
+    }
+    const lockedRevision = expectedRevision ?? preloadedEntry.revision;
+    const lockedContentHash = preloadedEntry.contentHash;
+    const activateReplacement = parsed.values["human-approved-policy"] === true;
+
+    const actor = buildCliActor({
+      io,
+      humanApprovedPolicy: activateReplacement,
+      approvalRequest: {
+        action:
+          preloadedEntry.pathGlobs.length > 0
+            ? "memory.revise.l2_scoped_active"
+            : "memory.revise.l1_active",
+        summary: `${activateReplacement ? "Atomically replace" : "Stage proposal revision for"} memory entry "${entryId}" (rev=${lockedRevision})`,
+        details: [
+          `entryId=${entryId}`,
+          `revision=${lockedRevision}`,
+          `content_hash=${lockedContentHash}`,
+          `mode=${activateReplacement ? "activate_replacement" : "propose_only"}`,
+          `tier=${preloadedEntry.tier}`,
+          `old_title=${preloadedEntry.title}`,
+          `old_body=${preloadedEntry.body}`,
+          `old_origin_why=${preloadedEntry.originWhy}`,
+          `old_trigger_cond=${preloadedEntry.triggerCond}`,
+          `old_path_globs=${preloadedEntry.pathGlobs.join(", ") || "(none)"}`,
+          ...(typeof parsed.values.title === "string" ? [`new_title=${parsed.values.title}`] : []),
+          ...(typeof parsed.values.body === "string" ? [`new_body=${parsed.values.body}`] : []),
+          ...(typeof parsed.values["origin-why"] === "string"
+            ? [`new_origin_why=${parsed.values["origin-why"]}`]
+            : []),
+          ...(typeof parsed.values["trigger-cond"] === "string"
+            ? [`new_trigger_cond=${parsed.values["trigger-cond"]}`]
+            : []),
+          ...(categoryRaw !== undefined ? [`new_category=${categoryRaw}`] : []),
+          ...(anchors.length > 0 ? [`new_anchors=${anchors.join(", ")}`] : []),
+          ...(pathGlobs.length > 0 ? [`new_path_globs=${pathGlobs.join(", ")}`] : []),
+        ],
+      },
+      ...(typeof parsed.values["actor-id"] === "string"
+        ? { actorId: parsed.values["actor-id"] }
+        : {}),
+      sourceOrigin: "cli:memory:revise",
+    });
+    if (!actor) {
+      return 1;
+    }
+
+    try {
+      const result = reviseScopedMemory({
+        ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+        ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+        entryId,
+        expectedRevision: lockedRevision,
+        expectedContentHash: lockedContentHash,
+        ...(typeof parsed.values.title === "string" ? { title: parsed.values.title } : {}),
+        ...(typeof parsed.values.body === "string" ? { body: parsed.values.body } : {}),
+        ...(typeof parsed.values["origin-why"] === "string"
+          ? { originWhy: parsed.values["origin-why"] }
+          : {}),
+        ...(parsed.values.anchor !== undefined ? { extraAnchors: anchors } : {}),
+        ...(typeof parsed.values["trigger-cond"] === "string"
+          ? { triggerCond: parsed.values["trigger-cond"] }
+          : {}),
+        ...(categoryRaw !== undefined ? { category: categoryRaw as MemoryCategory } : {}),
+        ...(parsed.values["path-glob"] !== undefined ? { pathGlobs } : {}),
+        activateReplacement,
+        actor,
+        ...(typeof parsed.values["idempotency-key"] === "string"
+          ? { idempotencyKey: parsed.values["idempotency-key"] }
+          : {}),
+      });
+      if (parsed.values.json) {
+        io.stdout(`${JSON.stringify(result, null, 2)}\n`);
+      } else {
+        const rec = result.record;
+        io.stdout(
+          `Revised memory ${result.revisedFromEntryId} -> ${rec.entryId} [${rec.tier}/${rec.state}] (tokens=${rec.tokenCount}, rev=${rec.revision}, replayed=${result.replayed}, supersededOld=${result.supersededOldEntry})\n`,
+        );
+        if (rec.state === "proposed") {
+          const replacePart =
+            !result.supersededOldEntry && preloadedEntry.state === "active"
+              ? ` --replace ${result.revisedFromEntryId}`
+              : "";
+          io.stdout(
+            `Review the proposal, then promote with "ac memory promote ${rec.entryId}${replacePart} --human-approved-policy"\n`,
+          );
+        }
+      }
+      return 0;
+    } catch (error) {
+      io.stderr(`ac memory revise failed: ${(error as Error).message}\n`);
+      return 1;
+    }
+  }
+
+  if (sub === "confirm") {
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: [...rest],
+        allowPositionals: true,
+        options: {
+          note: { type: "string" },
+          "expected-revision": { type: "string" },
+          "human-approved-policy": { type: "boolean", default: false },
+          "actor-id": { type: "string" },
+          "idempotency-key": { type: "string" },
+          cwd: { type: "string" },
+          home: { type: "string" },
+          json: { type: "boolean", default: false },
+          help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch {
+      return emitInvalidArgsError("ac memory confirm", io);
+    }
+    if (parsed.values.help) {
+      io.stdout(MEMORY_HELP_TEXT);
+      return 0;
+    }
+    if (
+      rejectEmptyStringFlags(
+        parsed.values,
+        ["cwd", "home", "actor-id", "idempotency-key", "note", "expected-revision"],
+        io,
+      )
+    ) {
+      return 2;
+    }
+    const entryId = parsed.positionals[0];
+    if (!entryId || parsed.positionals.length !== 1) {
+      io.stderr(`"ac memory confirm" requires exactly one <entryId>\n`);
+      return 2;
+    }
+    let expectedRevision: number | undefined;
+    if (typeof parsed.values["expected-revision"] === "string") {
+      const val = parsePositiveIntFlag(parsed.values["expected-revision"], "expected-revision", io);
+      if (val === null) return 2;
+      expectedRevision = val;
+    }
+    let preloadedEntry: MemoryEntryRecord;
+    try {
+      preloadedEntry = showScopedMemory({
+        ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+        ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+        entryId,
+      }).entry;
+    } catch (error) {
+      io.stderr(`ac memory confirm failed: ${(error as Error).message}\n`);
+      return 1;
+    }
+    if (preloadedEntry.state !== "active") {
+      io.stderr(
+        `Cannot confirm memory entry "${entryId}" in state "${preloadedEntry.state}"; only active entries can be confirmed\n`,
+      );
+      return 1;
+    }
+    const lockedRevision = expectedRevision ?? preloadedEntry.revision;
+    const lockedContentHash = preloadedEntry.contentHash;
+    const note = typeof parsed.values.note === "string" ? parsed.values.note.trim() : undefined;
+    const actor = buildCliActor({
+      io,
+      humanApprovedPolicy: parsed.values["human-approved-policy"] === true,
+      approvalRequest: {
+        action: "memory.confirm.review",
+        summary: `Record human review and refresh anchor baseline for "${entryId}" (rev=${lockedRevision})`,
+        details: [
+          `entryId=${entryId}`,
+          `revision=${lockedRevision}`,
+          `content_hash=${lockedContentHash}`,
+          `tier=${preloadedEntry.tier}`,
+          `title=${preloadedEntry.title}`,
+          `anchors=${preloadedEntry.evidenceAnchors.map((a) => a.raw).join(", ") || "(none)"}`,
+          ...(note ? [`note=${note}`] : []),
+        ],
+      },
+      ...(typeof parsed.values["actor-id"] === "string"
+        ? { actorId: parsed.values["actor-id"] }
+        : {}),
+      sourceOrigin: "cli:memory:confirm",
+    });
+    if (!actor) {
+      return 1;
+    }
+    try {
+      const result = confirmScopedMemory({
+        ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+        ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+        entryId,
+        expectedRevision: lockedRevision,
+        expectedContentHash: lockedContentHash,
+        ...(note ? { note } : {}),
+        actor,
+        ...(typeof parsed.values["idempotency-key"] === "string"
+          ? { idempotencyKey: parsed.values["idempotency-key"] }
+          : {}),
+      });
+      if (parsed.values.json) {
+        io.stdout(`${JSON.stringify(result, null, 2)}\n`);
+      } else {
+        io.stdout(
+          `Confirmed memory ${result.record.entryId} (rev=${result.record.revision}, replayed=${result.replayed}); anchor baseline snapshot refreshed.\n`,
+        );
+      }
+      return 0;
+    } catch (error) {
+      io.stderr(`ac memory confirm failed: ${(error as Error).message}\n`);
+      return 1;
+    }
+  }
+
+  if (sub === "retire") {
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: [...rest],
+        allowPositionals: true,
+        options: {
+          reason: { type: "string" },
+          reexport: { type: "boolean", default: false },
+          "no-reexport": { type: "boolean", default: false },
+          "expected-revision": { type: "string" },
+          "human-approved-policy": { type: "boolean", default: false },
+          "actor-id": { type: "string" },
+          "idempotency-key": { type: "string" },
+          cwd: { type: "string" },
+          home: { type: "string" },
+          json: { type: "boolean", default: false },
+          help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch {
+      return emitInvalidArgsError("ac memory retire", io);
+    }
+    if (parsed.values.help) {
+      io.stdout(MEMORY_HELP_TEXT);
+      return 0;
+    }
+    if (
+      rejectEmptyStringFlags(
+        parsed.values,
+        ["cwd", "home", "actor-id", "idempotency-key", "expected-revision"],
+        io,
+      )
+    ) {
+      return 2;
+    }
+    const entryId = parsed.positionals[0];
+    if (!entryId || parsed.positionals.length !== 1) {
+      io.stderr(`"ac memory retire" requires exactly one <entryId>\n`);
+      return 2;
+    }
+    const reason = typeof parsed.values.reason === "string" ? parsed.values.reason.trim() : "";
+    if (!reason) {
+      io.stderr(`"ac memory retire" requires non-empty --reason <text>\n`);
+      return 2;
+    }
+    if (parsed.values.reexport === true && parsed.values["no-reexport"] === true) {
+      io.stderr(`Cannot pass both --reexport and --no-reexport\n`);
+      return 2;
+    }
+    let expectedRevision: number | undefined;
+    if (typeof parsed.values["expected-revision"] === "string") {
+      const val = parsePositiveIntFlag(parsed.values["expected-revision"], "expected-revision", io);
+      if (val === null) return 2;
+      expectedRevision = val;
+    }
+    let preloadedEntry: MemoryEntryRecord;
+    try {
+      preloadedEntry = showScopedMemory({
+        ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+        ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+        entryId,
+      }).entry;
+    } catch (error) {
+      io.stderr(`ac memory retire failed: ${(error as Error).message}\n`);
+      return 1;
+    }
+    const lockedRevision = expectedRevision ?? preloadedEntry.revision;
+    const lockedContentHash = preloadedEntry.contentHash;
+    const actor = buildCliActor({
+      io,
+      humanApprovedPolicy: parsed.values["human-approved-policy"] === true,
+      approvalRequest: {
+        action: "memory.retire.active",
+        summary: `Retire (archive) memory entry "${entryId}" [${preloadedEntry.tier}/${preloadedEntry.state}] (rev=${lockedRevision})`,
+        details: [
+          `entryId=${entryId}`,
+          `revision=${lockedRevision}`,
+          `content_hash=${lockedContentHash}`,
+          `tier=${preloadedEntry.tier}`,
+          `state=${preloadedEntry.state}`,
+          `title=${preloadedEntry.title}`,
+          `anchors=${preloadedEntry.evidenceAnchors.map((a) => a.raw).join(", ") || "(none)"}`,
+          `reason=${reason}`,
+        ],
+      },
+      ...(typeof parsed.values["actor-id"] === "string"
+        ? { actorId: parsed.values["actor-id"] }
+        : {}),
+      sourceOrigin: "cli:memory:retire",
+    });
+    if (!actor) {
+      return 1;
+    }
+    const reexportIndex =
+      parsed.values["no-reexport"] === true
+        ? false
+        : parsed.values.reexport === true
+          ? true
+          : undefined;
+    try {
+      const result = retireScopedMemory({
+        ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+        ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+        entryId,
+        expectedRevision: lockedRevision,
+        expectedContentHash: lockedContentHash,
+        reason,
+        ...(reexportIndex !== undefined ? { reexportIndex } : {}),
+        actor,
+        ...(typeof parsed.values["idempotency-key"] === "string"
+          ? { idempotencyKey: parsed.values["idempotency-key"] }
+          : {}),
+      });
+      if (parsed.values.json) {
+        io.stdout(`${JSON.stringify(result, null, 2)}\n`);
+      } else {
+        io.stdout(
+          `Retired memory ${result.record.entryId} (state=${result.record.state}, rev=${result.record.revision}, reexport=${result.reexportStatus})\n`,
+        );
+      }
+      if (result.reexportStatus === "conflict") {
+        io.stderr(
+          `Retire committed in SQLite, but PROJECT_INDEX.md re-export conflicted:\n${result.reexportConflictMessage ?? ""}\n`,
+        );
+        return 1;
+      }
+      return 0;
+    } catch (error) {
+      io.stderr(`ac memory retire failed: ${(error as Error).message}\n`);
       return 1;
     }
   }
@@ -514,7 +1046,7 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
 
     // Preload exact target snapshot BEFORE human approval so approval displays actual content
     // and binds revision + content_hash against TOCTOU mutation during review (Codex H5).
-    let preloadedEntry: ReturnType<typeof showScopedMemory>["entry"];
+    let preloadedEntry: MemoryEntryRecord;
     try {
       preloadedEntry = showScopedMemory({
         ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
@@ -660,7 +1192,7 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
       expectedRevision = val;
     }
 
-    let preloadedEntry: ReturnType<typeof showScopedMemory>["entry"];
+    let preloadedEntry: MemoryEntryRecord;
     try {
       preloadedEntry = showScopedMemory({
         ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),

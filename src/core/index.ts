@@ -360,21 +360,42 @@ export {
   type VerifyScopedTaskResult,
 } from "./verify/workflow.js";
 export {
+  lintScopedMemories,
+  type LintScopedMemoriesOptions,
+  type LintScopedMemoriesResult,
+  type MemoryLintFinding,
+  type MemoryLintFindingCode,
+  type MemoryLintSeverity,
+} from "./memory/anti-rot.js";
+export {
   addScopedMemory,
+  confirmScopedMemory,
   listScopedMemories,
   searchScopedMemories,
   promoteScopedMemory,
   quarantineScopedMemory,
+  retireScopedMemory,
+  reviseScopedMemory,
   showScopedMemory,
   type AddScopedMemoryOptions,
+  type ConfirmScopedMemoryOptions,
   type ListScopedMemoriesOptions,
   type SearchScopedMemoriesOptions,
   type PromoteScopedMemoryOptions,
   type QuarantineScopedMemoryOptions,
   type QuarantineScopedMemoryResult,
+  type RetireScopedMemoryOptions,
+  type RetireScopedMemoryResult,
+  type ReviseScopedMemoryOptions,
   type ScopedMemoryBaseOptions,
   type ShowScopedMemoryOptions,
 } from "./memory/workflow.js";
+export type {
+  ConfirmMemoryEntryInput,
+  RetireMemoryEntryInput,
+  ReviseMemoryEntryInput,
+  ReviseMemoryEntryResult,
+} from "./db/types.js";
 export {
   computeScopedStatsInReadTx,
   getScopedStats,
