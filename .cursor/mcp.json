@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "agentcarry": {
+      "command": "ac",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}
