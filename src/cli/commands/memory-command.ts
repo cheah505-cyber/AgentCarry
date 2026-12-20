@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import {
   addScopedMemory,
   confirmScopedMemory,
+  getScopedMemoryHistory,
   lintScopedMemories,
   listScopedMemories,
   reviseScopedMemory,
@@ -23,6 +24,7 @@ import {
   parsePositiveIntFlag,
   rejectEmptyStringFlags,
   sanitizeTerminalInline,
+  summarizeHistoryPayload,
   type CliIo,
 } from "../shared.js";
 
@@ -31,6 +33,7 @@ const MEMORY_HELP_TEXT = `Usage:
   ac memory list [--tier L1_HOT|L2_WARM|L3_COLD] [--state active|proposed|quarantined|superseded|archived] [--category <cat>] [common]
   ac memory search <query> [--tier <tier>] [--state <state>] [--category <cat>] [--limit <n>] [common]
   ac memory show <entryId> [common]
+  ac memory history <entryId> [--json] [common]
   ac memory promote <entryId> --human-approved-policy [--origin-why <text>] [--trigger-cond <text>] [--anchor <kind:ref>] [--replace <entryId>] [--allow-from-quarantine] [common]
   ac memory quarantine <entryId> --reason <text> [--human-approved-policy] [--reexport | --no-reexport] [common]
   ac memory revise <entryId> [--title <text>] [--body <text>] [--origin-why <text>] [--trigger-cond <text>] [--category <cat>] [--anchor <kind:ref>] [--path-glob <pattern>] [--propose | --human-approved-policy] [common]
@@ -299,6 +302,62 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
       return 0;
     } catch (error) {
       io.stderr(`ac memory show failed: ${(error as Error).message}\n`);
+      return 1;
+    }
+  }
+
+  if (sub === "history") {
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: [...rest],
+        allowPositionals: true,
+        options: {
+          cwd: { type: "string" },
+          home: { type: "string" },
+          json: { type: "boolean", default: false },
+          help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch {
+      return emitInvalidArgsError("ac memory history", io);
+    }
+    if (parsed.values.help) {
+      io.stdout(MEMORY_HELP_TEXT);
+      return 0;
+    }
+    if (rejectEmptyStringFlags(parsed.values, ["cwd", "home"], io)) {
+      return 2;
+    }
+    const entryId = parsed.positionals[0];
+    if (!entryId || parsed.positionals.length !== 1) {
+      io.stderr(`"ac memory history" requires exactly one <entryId>\n`);
+      return 2;
+    }
+    try {
+      const result = getScopedMemoryHistory({
+        ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+        ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+        entryId,
+      });
+      if (parsed.values.json) {
+        io.stdout(`${JSON.stringify(result, null, 2)}\n`);
+      } else {
+        const entry = result.entry;
+        io.stdout(
+          `Memory ${sanitizeTerminalInline(entry.entryId)} [${sanitizeTerminalInline(entry.tier)}/${sanitizeTerminalInline(entry.state)}] (rev=${entry.revision}) ${sanitizeTerminalInline(entry.title)} — ${result.events.length} event(s)\n`,
+        );
+        for (const event of result.events) {
+          io.stdout(
+            `  #${event.seq} ${sanitizeTerminalInline(event.createdAt)} ${sanitizeTerminalInline(event.eventType)} rev=${event.entityRevision} actor=${sanitizeTerminalInline(event.actorType)}:${sanitizeTerminalInline(event.actorId)} payload=${summarizeHistoryPayload(event.payload)}\n`,
+          );
+        }
+      }
+      return 0;
+    } catch (error) {
+      io.stderr(
+        `ac memory history failed: ${sanitizeTerminalInline((error as Error).message)}\n`,
+      );
       return 1;
     }
   }

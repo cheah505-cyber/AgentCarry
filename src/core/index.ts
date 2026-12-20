@@ -397,6 +397,21 @@ export type {
   ReviseMemoryEntryResult,
 } from "./db/types.js";
 export {
+  getScopedMemoryHistory,
+  getScopedTaskLog,
+  listScopedAuditEvents,
+  listScopedHandoffs,
+  listScopedScopes,
+  projectAuditEvent,
+  sanitizeHistoryRecord,
+  type HistoryAuditEvent,
+  type HistoryReadOptions,
+  type ListScopedAuditEventsOptions,
+  type ListScopedHandoffsOptions,
+  type ListScopedScopesOptions,
+  type ScopedScopeListResult,
+} from "./history/read-only.js";
+export {
   computeScopedStatsInReadTx,
   getScopedStats,
   type GetScopedStatsOptions,

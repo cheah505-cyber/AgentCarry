@@ -2,16 +2,36 @@ import {
   NotAGitRepositoryError,
   ScopeNotInitializedError,
   primeScope,
+  readExistingManifest,
+  resolveGitContext,
 } from "../core/index.js";
 
 /**
  * Claude Code SessionStart hook adapter (DEC-01 / AC-008).
  * - Never trusts caller-supplied project_id or scope_id from stdin JSON.
  * - Resolves the bound scope strictly from cwd -> Git root/worktree/ref.
- * - Fails open (continue=true, suppressOutput=true) on uninitialized repos so
- *   Claude Code startup is never blocked outside AgentCarry projects.
+ * - Fails open on uninitialized repos so Claude Code startup is never blocked.
+ * - Emits a single visible systemMessage only when the repository already carries
+ *   `.agentcarry/project.toml` but the current worktree/branch scope is unbound.
  * - Never auto-edits ~/.claude/ global configuration.
  */
+
+function hookHasProjectManifest(effectiveCwd: string | undefined, error: unknown): boolean {
+  const cwd = effectiveCwd ?? process.cwd();
+  if (error instanceof ScopeNotInitializedError) {
+    try {
+      const git = resolveGitContext(cwd);
+      return readExistingManifest(git.worktreePath) !== null;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    return readExistingManifest(cwd) !== null;
+  } catch {
+    return false;
+  }
+}
 
 export interface ClaudeSessionStartHookInput {
   readonly session_id?: string;
@@ -25,6 +45,7 @@ export interface ClaudeSessionStartHookInput {
 export interface ClaudeSessionStartProtocolOutput {
   readonly continue: true;
   readonly suppressOutput?: boolean;
+  readonly systemMessage?: string;
   readonly hookSpecificOutput?: {
     readonly hookEventName: "SessionStart";
     readonly additionalContext: string;
@@ -99,6 +120,21 @@ export function handleClaudeSessionStartHook(
     };
   } catch (error) {
     if (error instanceof NotAGitRepositoryError || error instanceof ScopeNotInitializedError) {
+      if (hookHasProjectManifest(effectiveCwd, error)) {
+        const notice =
+          error instanceof ScopeNotInitializedError
+            ? 'AgentCarry: this repository worktree/branch is unbound; run "ac init" to enable continuity rules and verification.'
+            : 'AgentCarry: this directory is not inside a Git repository; run "ac init" inside an AgentCarry repository.';
+        return {
+          protocolOutput: {
+            continue: true,
+            systemMessage: notice,
+          },
+          bound: false,
+          source,
+          skipReason: error.message,
+        };
+      }
       return {
         protocolOutput: {
           continue: true,

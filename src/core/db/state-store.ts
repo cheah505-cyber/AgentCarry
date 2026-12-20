@@ -210,6 +210,10 @@ export class AgentCarryStore {
     return this.#handoffs.getActiveHandoff(projectId, scopeId);
   }
 
+  listHandoffs(projectId: string, scopeId: string, includeAll = false): HandoffRecord[] {
+    return this.#handoffs.listHandoffs(projectId, scopeId, includeAll);
+  }
+
   createMemoryEntry(input: CreateMemoryEntryInput): MemoryMutationResult {
     return this.#memories.createMemoryEntry(input);
   }

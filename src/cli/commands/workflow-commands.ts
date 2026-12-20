@@ -10,6 +10,8 @@ import {
   cancelScopedTask,
   completeScopedTask,
   extractControlledAuditDetails,
+  getScopedTaskLog,
+  listScopedHandoffs,
   listScopedTasks,
   resolveBoundScope,
   resumeScopedTask,
@@ -41,6 +43,7 @@ import {
   rejectEmptyStringFlags,
   sanitizeCliErrorMessage,
   sanitizeTerminalInline,
+  summarizeHistoryPayload,
   type CliIo,
 } from "../shared.js";
 
@@ -131,8 +134,12 @@ function parseRetryPolicyFlags(args: {
 const HANDOFF_HELP_TEXT = `Usage:
   ac handoff save --done <summary> --next <action> [options]
   ac handoff show [--cwd <path>] [--home <path>] [--json]
+  ac handoff list [--all] [--cwd <path>] [--home <path>] [--json]
 
 Manage strictly scoped <=500-token handoffs bound to the active Git worktree/ref.
+
+List Options:
+  --all                    Include archived/consumed handoff history (default: active only)
 
 Save Options:
   --done <text>            Summary of completed work (required)
@@ -157,6 +164,7 @@ const TASK_HELP_TEXT = `Usage:
   ac task set-policy <taskId> --acceptance <cmd> [--max-attempts <n> | --strict-first-pass | --clear-max-attempts] [--allow-protected-path <path>... | --clear-allowed-protected-paths] [--refresh-baseline] --human-approved-policy [--expected-revision <n>] [common]
   ac task cancel <taskId> --reason <text> [--expected-revision <n>] [common]
   ac task show <taskId> [common]
+  ac task log <taskId> [--json] [common]
   ac task claim <taskId> [--expected-revision <n>] [common]
   ac task suspend <taskId> [--resume-trigger <text>] [--expected-revision <n>] [common]
   ac task resume <taskId> [--expected-revision <n>] [common]
@@ -180,6 +188,60 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
   if (!sub || sub === "-h" || sub === "--help" || sub === "help") {
     io.stdout(HANDOFF_HELP_TEXT);
     return 0;
+  }
+
+  if (sub === "list") {
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: [...rest],
+        allowPositionals: false,
+        options: {
+          all: { type: "boolean", default: false },
+          cwd: { type: "string" },
+          home: { type: "string" },
+          json: { type: "boolean", default: false },
+          help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch {
+      return emitInvalidArgsError("ac handoff list", io);
+    }
+    if (parsed.values.help) {
+      io.stdout(HANDOFF_HELP_TEXT);
+      return 0;
+    }
+    if (rejectEmptyStringFlags(parsed.values, ["cwd", "home"], io)) {
+      return 2;
+    }
+    try {
+      const result = listScopedHandoffs({
+        ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+        ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+        includeAll: parsed.values.all === true,
+      });
+      if (parsed.values.json) {
+        io.stdout(`${JSON.stringify(result, null, 2)}\n`);
+      } else if (result.handoffs.length === 0) {
+        io.stdout(
+          result.includeAll
+            ? `No handoffs in scope ${result.scope.scopeId}.\n`
+            : `No active handoffs in scope ${result.scope.scopeId} (use --all to include archived/consumed history).\n`,
+        );
+      } else {
+        for (const handoff of result.handoffs) {
+          io.stdout(
+            `[${sanitizeTerminalInline(handoff.state)}] ${sanitizeTerminalInline(handoff.handoffId)} (scope=${sanitizeTerminalInline(handoff.scopeId)}, task=${handoff.taskId ? sanitizeTerminalInline(handoff.taskId) : "-"}, rev=${handoff.revision}, tokens=${handoff.tokenCount}) ${sanitizeTerminalInline(handoff.doneSummary).slice(0, 200)}\n`,
+          );
+        }
+      }
+      return 0;
+    } catch (error) {
+      io.stderr(
+        `ac handoff list failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`,
+      );
+      return 1;
+    }
   }
 
   if (sub === "show") {
@@ -639,6 +701,60 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
 
   if (sub === "verify") {
     return handleTaskVerifySubcommand(rest, io);
+  }
+
+  if (sub === "log") {
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: [...rest],
+        allowPositionals: true,
+        options: {
+          cwd: { type: "string" },
+          home: { type: "string" },
+          json: { type: "boolean", default: false },
+          help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch {
+      return emitInvalidArgsError("ac task log", io);
+    }
+    if (parsed.values.help) {
+      io.stdout(TASK_HELP_TEXT);
+      return 0;
+    }
+    if (rejectEmptyStringFlags(parsed.values, ["cwd", "home"], io)) {
+      return 2;
+    }
+    const taskId = parsed.positionals[0];
+    if (!taskId || parsed.positionals.length !== 1) {
+      io.stderr(`"ac task log" requires exactly one <taskId>\n`);
+      return 2;
+    }
+    try {
+      const result = getScopedTaskLog({
+        ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+        ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+        taskId,
+      });
+      if (parsed.values.json) {
+        io.stdout(`${JSON.stringify(result, null, 2)}\n`);
+      } else {
+        const task = result.task;
+        io.stdout(
+          `Task ${sanitizeTerminalInline(task.taskId)} [${sanitizeTerminalInline(task.status)}][${sanitizeTerminalInline(task.priority)}] (rev=${task.revision}) ${sanitizeTerminalInline(task.title)} — ${result.events.length} event(s)\n`,
+        );
+        for (const event of result.events) {
+          io.stdout(
+            `  #${event.seq} ${sanitizeTerminalInline(event.createdAt)} ${sanitizeTerminalInline(event.eventType)} rev=${event.entityRevision} actor=${sanitizeTerminalInline(event.actorType)}:${sanitizeTerminalInline(event.actorId)} payload=${summarizeHistoryPayload(event.payload)}\n`,
+          );
+        }
+      }
+      return 0;
+    } catch (error) {
+      io.stderr(`ac task log failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
+      return 1;
+    }
   }
 
   if (sub === "add") {

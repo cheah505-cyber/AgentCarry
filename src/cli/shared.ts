@@ -22,6 +22,17 @@ export function sanitizeCliErrorMessage(text: string): string {
   return sanitizeSafeErrorMessage(text);
 }
 
+export function summarizeHistoryPayload(payload: unknown, maxLength = 240): string {
+  let serialized: string;
+  try {
+    serialized = JSON.stringify(payload) ?? "null";
+  } catch {
+    serialized = "[unserializable payload]";
+  }
+  const safe = sanitizeTerminalInline(serialized);
+  return safe.length > maxLength ? `${safe.slice(0, maxLength)}...` : safe;
+}
+
 /**
  * Emits a fixed safe argument error without echoing raw unknown options or
  * untrusted flag values that might contain secrets or control sequences.

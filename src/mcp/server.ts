@@ -9,6 +9,8 @@ import {
 
 import { compilePrimeWithDeltaFingerprint } from "../adapters/delta-reminder.js";
 import {
+  NotAGitRepositoryError,
+  ScopeNotInitializedError,
   addScopedMemory,
   claimScopedTask,
   completeScopedTask,
@@ -315,8 +317,10 @@ export interface CreateMcpServerOptions {
 
 export interface AgentCarryMcpServerHandle {
   readonly server: Server;
-  readonly boundScope: BoundScopeResolution;
+  readonly boundScope: BoundScopeResolution | null;
   readonly tools: readonly Tool[];
+  readonly standby: boolean;
+  readonly standbyCode?: "SCOPE_UNINITIALIZED";
 }
 
 function mcpError(
@@ -528,14 +532,67 @@ function assertScopeHasNotDrifted(
   return live;
 }
 
+function createStandbyMcpServer(): AgentCarryMcpServerHandle {
+  const server = new Server(
+    {
+      name: MCP_SERVER_NAME,
+      version: MCP_SERVER_VERSION,
+    },
+    {
+      capabilities: {
+        tools: {},
+      },
+      instructions:
+        'SCOPE_UNINITIALIZED: AgentCarry MCP server is in read-only standby mode because no initialized Git scope is bound. Run "ac init" in a Git repository and restart the server to enable tools.',
+    },
+  );
+  server.setRequestHandler(ListToolsRequestSchema, async () => ({
+    tools: [],
+  }));
+  server.setRequestHandler(CallToolRequestSchema, async () => ({
+    isError: true,
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify(
+          {
+            error: {
+              code: "SCOPE_UNINITIALIZED",
+              message:
+                'AgentCarry MCP server is in read-only standby mode; run "ac init" and restart to bind a scope.',
+            },
+          },
+          null,
+          2,
+        ),
+      },
+    ],
+  }));
+  return {
+    server,
+    boundScope: null,
+    tools: [],
+    standby: true,
+    standbyCode: "SCOPE_UNINITIALIZED",
+  };
+}
+
 export function createAgentCarryMcpServer(
   options: CreateMcpServerOptions = {},
 ): AgentCarryMcpServerHandle {
   const startupEffectiveCwd = options.cwd ?? process.cwd();
-  const boundScope = resolveBoundScope({
-    cwd: startupEffectiveCwd,
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-  });
+  let boundScope: BoundScopeResolution;
+  try {
+    boundScope = resolveBoundScope({
+      cwd: startupEffectiveCwd,
+      ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+    });
+  } catch (error) {
+    if (error instanceof NotAGitRepositoryError || error instanceof ScopeNotInitializedError) {
+      return createStandbyMcpServer();
+    }
+    throw error;
+  }
 
   const server = new Server(
     {
@@ -944,6 +1001,7 @@ export function createAgentCarryMcpServer(
     server,
     boundScope,
     tools: AGENTCARRY_MCP_TOOLS,
+    standby: false,
   };
 }
 

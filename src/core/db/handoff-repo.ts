@@ -274,6 +274,19 @@ export class HandoffRepository {
     return outcome.value;
   }
 
+  listHandoffs(projectId: string, scopeId: string, includeAll = false): HandoffRecord[] {
+    const rows = includeAll
+      ? this.#core.db.all(
+          "SELECT * FROM handoffs WHERE project_id = ? AND scope_id = ? ORDER BY created_at ASC, handoff_id ASC",
+          [projectId, scopeId],
+        )
+      : this.#core.db.all(
+          "SELECT * FROM handoffs WHERE project_id = ? AND scope_id = ? AND state = 'active' ORDER BY created_at ASC, handoff_id ASC",
+          [projectId, scopeId],
+        );
+    return rows.map(mapHandoffRow);
+  }
+
   getActiveHandoff(projectId: string, scopeId: string): HandoffRecord | undefined {
     const row = this.#core.db.get(
       "SELECT * FROM handoffs WHERE project_id = ? AND scope_id = ? AND state = 'active' ORDER BY created_at DESC LIMIT 1",

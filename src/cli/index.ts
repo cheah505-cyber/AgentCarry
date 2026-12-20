@@ -22,6 +22,7 @@ import {
   handleInitCommand,
   handlePrimeCommand,
 } from "./commands/core-commands.js";
+import { handleEventsCommand, handleScopeCommand } from "./commands/history-command.js";
 import {
   handleDistillCommand,
   handleDoctorCommand,
@@ -70,9 +71,11 @@ Commands:
   distill          Distill verified task/capsule history into proposed L1 candidates (never auto-promotes)
   import           Safely import rules from CLAUDE.md / AGENTS.md / .claude/rules/*.md into proposed candidates
   ui               Start local-only Web governance console on 127.0.0.1 (overview, approvals, audit)
-  handoff          Save or inspect scoped <=500-token handoff (save --lesson | show)
-  memory           Manage L1/L2 memory entries with write-gate, revisions, review, retirement, and anti-rot lint (add | list | show | search | promote | quarantine | revise | confirm | retire | lint)
-  task             Manage scoped tasks and version-bound verification (add | list | show | update | set-policy | cancel | claim | suspend | resume | verify | done)
+  handoff          Save or inspect scoped <=500-token handoff (save --lesson | show | list --all)
+  memory           Manage L1/L2 memory entries with write-gate, revisions, review, retirement, and anti-rot lint (add | list | show | history | search | promote | quarantine | revise | confirm | retire | lint)
+  task             Manage scoped tasks and version-bound verification (add | list | show | log | update | set-policy | cancel | claim | suspend | resume | verify | done)
+  scope            List registered clone/worktree/branch scopes with current-worktree visibility (list)
+  events           Read-only sanitized audit event history (--jsonl | --all-scopes)
   verify           Run trusted acceptance verification for a task (alias for "ac task verify")
   stats            Show strictly read-only governance, verification, and continuity statistics
   provenance       Generate or inspect read-only Git commit provenance trailers (trailer | log)
@@ -141,6 +144,14 @@ export function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): number 
 
   if (first === "task") {
     return handleTaskCommand(rest, io);
+  }
+
+  if (first === "events") {
+    return handleEventsCommand(rest, io);
+  }
+
+  if (first === "scope") {
+    return handleScopeCommand(rest, io);
   }
 
   if (first === "verify") {
