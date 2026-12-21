@@ -114,6 +114,38 @@ process.exit(1);
   chmodSync(target, 0o755);
 }
 
+const HOST_REDIRECT_ENV_VARS = [
+  "XDG_CONFIG_HOME",
+  "CODEX_HOME",
+  "OPENCODE_CONFIG",
+  "OPENCODE_CONFIG_DIR",
+  "PI_CODING_AGENT_DIR",
+  "CLAUDE_CONFIG_DIR",
+  "GEMINI_CLI_HOME",
+  "COPILOT_HOME",
+  "GROK_HOME",
+] as const;
+
+function createIsolatedTestEnv(
+  homeDir: string,
+  pathEnv?: string,
+  overrides: NodeJS.ProcessEnv = {},
+): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...process.env };
+  for (const key of HOST_REDIRECT_ENV_VARS) {
+    delete env[key];
+  }
+  env.HOME = homeDir;
+  if (pathEnv !== undefined) {
+    env.PATH = pathEnv;
+  }
+  for (const [key, value] of Object.entries(overrides)) {
+    if (value === undefined) delete env[key];
+    else env[key] = value;
+  }
+  return env;
+}
+
 describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and native global MCP CLIs", () => {
   it("losslessly merges existing AGENTS.md & strict JSON configs, preserves 0600 mode, leaves zero repo .bak files, and cleanly uninstalls byte-for-byte", () => {
     const repo = createTempGitRepo("ac-setup-merge-");
@@ -163,6 +195,7 @@ describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: "",
+        env: createIsolatedTestEnv(fakeHome),
         includeSkill: false,
         hosts: ["claude-code", "cursor", "gemini-cli"],
       });
@@ -210,6 +243,7 @@ describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: "",
+        env: createIsolatedTestEnv(fakeHome),
         includeSkill: false,
         hosts: ["claude-code", "cursor", "gemini-cli"],
       });
@@ -226,6 +260,7 @@ describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: "",
+        env: createIsolatedTestEnv(fakeHome),
       });
       assert.equal(removed.failedCount, 0);
       assert.equal(removed.removedCount, 5); // AGENTS.md + claude + cursor mcp + cursor rules + gemini
@@ -270,6 +305,7 @@ describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: "",
+        env: createIsolatedTestEnv(fakeHome),
         includeInit: false,
         includeSkill: false,
         hosts: ["claude-code", "cursor", "gemini-cli"],
@@ -322,6 +358,7 @@ describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
         includeSkill: false,
         includeGlobal: true,
         probeGlobalHosts: true,
@@ -353,6 +390,7 @@ describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
         includeSkill: false,
         includeGlobal: true,
         probeGlobalHosts: true,
@@ -370,6 +408,7 @@ describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
         includeGlobal: true,
         globalWriteApproved: true,
         hosts: ["codex-cli", "antigravity", "pi"],
@@ -418,6 +457,7 @@ describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and
             homeDir: fakeHome,
             agentCarryHomeDir: fakeAcHome,
             pathEnv: fakeBin,
+            env: createIsolatedTestEnv(fakeHome, fakeBin),
             includeGlobal: true,
             probeGlobalHosts: true,
             hosts: ["codex-cli"],
@@ -470,6 +510,7 @@ describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and
             homeDir: fakeHome,
             agentCarryHomeDir: fakeAcHome,
             pathEnv: fakeBin,
+            env: createIsolatedTestEnv(fakeHome, fakeBin),
             includeSkill: false,
             includeGlobal: true,
             hosts: ["codex-cli"],
@@ -483,6 +524,7 @@ describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and
             homeDir: fakeHome,
             agentCarryHomeDir: fakeAcHome,
             pathEnv: fakeBin,
+            env: createIsolatedTestEnv(fakeHome, fakeBin),
             includeGlobal: true,
             hosts: ["codex-cli"],
           }),
@@ -523,6 +565,7 @@ describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
         includeSkill: false,
         includeGlobal: true,
         probeGlobalHosts: true,
@@ -534,6 +577,7 @@ describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
         includeSkill: false,
         includeGlobal: true,
         probeGlobalHosts: true,
@@ -553,6 +597,7 @@ describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
         includeInit: true,
         includeSkill: false,
         includeGlobal: true,
@@ -616,6 +661,7 @@ describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and
         homeDir: fakeHome,
         agentCarryHomeDir: inRepoHome,
         pathEnv: "",
+        env: createIsolatedTestEnv(fakeHome),
         includeInit: false,
         includeSkill: false,
         hosts: ["cursor"],
@@ -637,6 +683,7 @@ describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
         includeInit: false,
         includeSkill: false,
         includeGlobal: true,
@@ -663,6 +710,7 @@ describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
         includeInit: false,
         includeSkill: false,
         includeGlobal: true,
@@ -893,6 +941,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
         includeGlobal: true,
         globalWriteApproved: true,
         hosts: ["codex-cli"],
@@ -936,6 +985,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
         includeGlobal: true,
         globalWriteApproved: true,
         hosts: ["opencode"],
@@ -958,6 +1008,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
         includeGlobal: true,
         globalWriteApproved: true,
         hosts: ["opencode"],
@@ -982,6 +1033,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
         includeGlobal: true,
         globalWriteApproved: true,
         hosts: ["opencode"],
@@ -1218,6 +1270,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         binaryPath: errJsonBin,
         homeDir: fakeHome,
         command: "ac",
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
       });
       assert.equal(errProbe.state, "unavailable");
 
@@ -1247,6 +1300,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
         includeInit: false,
         includeSkill: false,
         includeGlobal: true,
@@ -1266,6 +1320,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
             homeDir: fakeHome,
             agentCarryHomeDir: fakeAcHome,
             pathEnv: fakeBin,
+            env: createIsolatedTestEnv(fakeHome, fakeBin),
             includeGlobal: true,
             globalWriteApproved: true,
             approvedPlan: unboundPlan,
@@ -1285,6 +1340,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
         includeInit: false,
         includeSkill: false,
         includeGlobal: true,
@@ -1313,6 +1369,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
         includeInit: false,
         includeSkill: false,
         includeGlobal: true,
@@ -1335,6 +1392,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
         includeInit: false,
         includeSkill: false,
         includeGlobal: true,
@@ -1349,6 +1407,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
             homeDir: fakeHome,
             agentCarryHomeDir: fakeAcHome,
             pathEnv: fakeBin,
+            env: createIsolatedTestEnv(fakeHome, fakeBin),
             command: "other-ac",
             includeGlobal: true,
             globalWriteApproved: true,
@@ -1367,6 +1426,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
         includeInit: false,
         includeSkill: false,
         includeGlobal: true,
@@ -1392,6 +1452,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: "",
+        env: createIsolatedTestEnv(fakeHome),
         includeInit: false,
         includeSkill: false,
         hosts: ["claude-code", "cursor", "gemini-cli"],
@@ -1412,6 +1473,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: "",
+        env: createIsolatedTestEnv(fakeHome),
         hosts: ["cursor"],
       });
       assert.equal(scopedUninst.failedCount, 0);
@@ -1550,6 +1612,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         binaryPath: fakeOc,
         homeDir: fakeHome,
         command: "ac",
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
       });
       assert.equal(probeOk.state, "already_configured");
 
@@ -1573,6 +1636,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         binaryPath: fakeOc,
         homeDir: fakeHome,
         command: "ac",
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
       });
       assert.equal(probeDual.state, "conflict");
     } finally {
@@ -1595,6 +1659,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
       });
       const implicitGemini = implicitInspect.actions.find((a) => a.id === "host-gemini-mcp");
       assert.equal(implicitGemini?.status, "manual_only");
@@ -1605,6 +1670,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
         hosts: ["gemini-cli"],
       });
       const explicitGemini = explicitInspect.actions.find((a) => a.id === "host-gemini-mcp");
@@ -1621,6 +1687,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
       });
       const binGemini = binInspect.actions.find((a) => a.id === "host-gemini-mcp");
       assert.equal(binGemini?.status, "ready_to_apply");
@@ -1908,6 +1975,7 @@ fi
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: "",
+        env: createIsolatedTestEnv(fakeHome),
         includeSkill: false,
         hosts: ["claude-code", "cursor"],
       });
@@ -1921,6 +1989,7 @@ fi
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: "",
+        env: createIsolatedTestEnv(fakeHome),
         hosts: ["claude-code"],
       });
       assert.equal(uninstClaude.failedCount, 0);
@@ -1950,6 +2019,7 @@ fi
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: "",
+        env: createIsolatedTestEnv(fakeHome),
         hosts: ["cursor"],
       });
       assert.equal(uninstCursor.failedCount, 0);

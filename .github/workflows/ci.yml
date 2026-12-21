@@ -26,3 +26,4 @@ jobs:
       - run: npm run typecheck
       - run: npm test
       - run: npm run evals
+      - run: npm run test:eval-gates

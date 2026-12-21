@@ -62,8 +62,9 @@
     "typecheck": "npm run build && tsc --noEmit -p tsconfig.typecheck.json",
     "test": "npm run build && node --test \"test/**/*.test.ts\"",
     "evals": "npm run build && node evals/run-benchmarks.mjs",
+    "test:eval-gates": "npm run build && node evals/agent-bench/self-test.mjs && node --test evals/dogfood-self-test.mjs",
     "demo": "npm run build && node evals/demo-60s.mjs",
-    "prepublishOnly": "npm run typecheck && npm test && npm run evals",
+    "prepublishOnly": "npm run typecheck && npm test && npm run evals && npm run test:eval-gates",
     "ac": "node ./dist/cli/index.js"
   },
   "devDependencies": {

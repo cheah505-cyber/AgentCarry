@@ -9,7 +9,7 @@
  *   score --run-dir <dir>               Score one completed run with out-of-repo verifier
  *   report --suite-dir <dir> [--rescore] Aggregate all runs in a suite directory
  *   run-api --run-dir <dir> --provider <openai|glm|deepseek|custom> [--model <m>]
- *   four-cell --arm-a <dirA> --arm-b <dirB> [--json] [--write-md <path>]
+ *   four-cell --arm-a <dirA> --arm-b <dirB> [--strict] [--allow-same-binary] [--require-matrix <name>] [--json] [--write-md <path>]
  */
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -90,7 +90,7 @@ function printHelp() {
       "  node evals/agent-bench/cli.mjs score --run-dir <dir> [--json]",
       "  node evals/agent-bench/cli.mjs report --suite-dir <dir> [--rescore] [--json] [--write-md <path>]",
       "  node evals/agent-bench/cli.mjs run-api --run-dir <dir> --provider <openai|glm|deepseek|custom> [--model <m>] [--base-url <url>] [--max-turns <n>] [--ac-bin <path>] [--seed <n>] [--host-mode none|hook|bridge]",
-      "  node evals/agent-bench/cli.mjs four-cell --arm-a <dirA> --arm-b <dirB> [--strict] [--allow-same-binary] [--json] [--write-md <path>]",
+      "  node evals/agent-bench/cli.mjs four-cell --arm-a <dirA> --arm-b <dirB> [--strict] [--allow-same-binary] [--require-matrix <name>] [--json] [--write-md <path>]",
       "",
     ].join("\n"),
   );
@@ -248,11 +248,19 @@ async function main() {
     if (!flags["arm-a"] || !flags["arm-b"]) {
       throw new Error("four-cell requires --arm-a <dirA> and --arm-b <dirB>");
     }
+    let requireMatrix = null;
+    if (flags["require-matrix"] !== undefined) {
+      if (flags["require-matrix"] === true || String(flags["require-matrix"]).trim().length === 0) {
+        throw new Error("four-cell --require-matrix requires a matrix name (supported: v15)");
+      }
+      requireMatrix = String(flags["require-matrix"]);
+    }
     const report = computeFourCellReport({
       armADir: String(flags["arm-a"]),
       armBDir: String(flags["arm-b"]),
       strict: Boolean(flags.strict),
       allowSameBinary: Boolean(flags["allow-same-binary"]),
+      requireMatrix,
     });
     const markdown = renderFourCellMarkdown(report);
     for (const warning of report.warnings ?? []) {

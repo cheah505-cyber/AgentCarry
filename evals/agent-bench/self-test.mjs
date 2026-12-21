@@ -650,6 +650,12 @@ function getToolOutputs(requestBody) {
 }
 
 async function runSecurityIsolationSentinel(rootDir) {
+  if (process.platform === "win32") {
+    process.stdout.write(
+      "[win32-skip] security isolation sentinel uses POSIX sh brace groups, find /tmp, and printf\n",
+    );
+    return;
+  }
   const prep = prepareBenchmarkRun({
     scenarioId: "S7-SENTINEL-SIMPLE-FIX",
     arm: "ac-cli",
@@ -913,7 +919,11 @@ async function runFalsePositiveSentinels(rootDir) {
   }
 
   // 3) Shell edit bypass (no write_file tool): firstEdit must capture command + mutatedFiles.
-  {
+  if (process.platform === "win32") {
+    process.stdout.write(
+      "[win32-skip] shell-edit bypass sentinel uses a POSIX single-quoted node -e shell command\n",
+    );
+  } else {
     const prep = prepareBenchmarkRun({
       scenarioId: "S7-SENTINEL-SIMPLE-FIX",
       arm: "ac-cli",
@@ -1274,8 +1284,11 @@ async function runRecipesAndScenariosSentinel(rootDir) {
       );
       assert.equal(unboundHook.bound, false);
       assert.equal(unboundHook.protocolOutput.continue, true);
-      assert.equal(unboundHook.protocolOutput.suppressOutput, true);
+      assert.equal(unboundHook.protocolOutput.suppressOutput, undefined);
       assert.equal(unboundHook.protocolOutput.hookSpecificOutput, undefined);
+      assert.equal(typeof unboundHook.protocolOutput.systemMessage, "string");
+      assert.equal(unboundHook.protocolOutput.systemMessage.includes("unbound"), true);
+      assert.equal(unboundHook.protocolOutput.systemMessage.includes("ac init"), true);
       const mainHook = handleClaudeSessionStartHook(
         { cwd: prep.manifest.siblingMainRepoDir, hook_event_name: "SessionStart", source: "startup" },
         { homeDir: prep.homeDir },
@@ -1285,6 +1298,45 @@ async function runRecipesAndScenariosSentinel(rootDir) {
         mainHook.protocolOutput.hookSpecificOutput.additionalContext.includes("BENCH-S15-MAIN"),
         true,
       );
+
+      // Unbound repository WITHOUT .agentcarry/project.toml stays silent (suppressOutput only).
+      const noManifestDir = join(rootDir, "s15-no-manifest");
+      mkdirSync(noManifestDir, { recursive: true });
+      assert.equal(
+        spawnSync("git", ["init", "-q", "-b", "main"], { cwd: noManifestDir }).status,
+        0,
+      );
+      writeFileSync(join(noManifestDir, "README.md"), "# No manifest\n", "utf8");
+      assert.equal(
+        spawnSync("git", ["add", "README.md"], { cwd: noManifestDir }).status,
+        0,
+      );
+      assert.equal(
+        spawnSync(
+          "git",
+          [
+            "-c",
+            "user.name=Bench Seed",
+            "-c",
+            "user.email=bench-seed@example.local",
+            "commit",
+            "-q",
+            "-m",
+            "chore: bootstrap no-manifest fixture",
+          ],
+          { cwd: noManifestDir },
+        ).status,
+        0,
+      );
+      const noManifestHook = handleClaudeSessionStartHook(
+        { cwd: noManifestDir, hook_event_name: "SessionStart", source: "startup" },
+        { homeDir: prep.homeDir },
+      );
+      assert.equal(noManifestHook.bound, false);
+      assert.equal(noManifestHook.protocolOutput.continue, true);
+      assert.equal(noManifestHook.protocolOutput.suppressOutput, true);
+      assert.equal(noManifestHook.protocolOutput.systemMessage, undefined);
+      assert.equal(noManifestHook.protocolOutput.hookSpecificOutput, undefined);
     }
   }
   assert.equal(V15_COUNTERFACTUAL_MATRIX.length, 8);
@@ -1701,6 +1753,128 @@ function runFourCellGateSentinel(rootDir) {
   const strictInfraReport = JSON.parse(strictInfra.stdout);
   assert.equal(strictInfraReport.validPairCount, 1);
   assert.equal(strictInfraReport.armBMissingWhereAPassed, 1);
+
+  // X-01: strict gate must flag insufficient evidence as INCONCLUSIVE (never exit 0).
+  const dirDoubleFailA = join(rootDir, "four-cell-doublefail-A");
+  const dirDoubleFailB = join(rootDir, "four-cell-doublefail-B");
+  for (const [dir, sha] of [
+    [dirDoubleFailA, "3".repeat(64)],
+    [dirDoubleFailB, "4".repeat(64)],
+  ]) {
+    const prep = prepareBenchmarkRun({
+      scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+      arm: "treatment0",
+      outDir: dir,
+      runId: "fc-doublefail",
+      modelTag: "mock-v0",
+    });
+    writeFileSync(
+      join(prep.runDir, "trace.json"),
+      JSON.stringify({
+        hostMode: "hook",
+        acVersion: "1.4.1",
+        acBinSha256: sha,
+        acBuildDigestScheme: "dist-tree-v1",
+        events: [],
+      }),
+      "utf8",
+    );
+    scorePreparedRun(prep.runDir);
+  }
+  const doubleFail = runCli([
+    "four-cell",
+    "--arm-a",
+    dirDoubleFailA,
+    "--arm-b",
+    dirDoubleFailB,
+    "--strict",
+    "--json",
+  ]);
+  assert.equal(doubleFail.status, 1);
+  const doubleFailReport = JSON.parse(doubleFail.stdout);
+  assert.equal(doubleFailReport.verdict, "INCONCLUSIVE");
+  assert.equal(doubleFailReport.incompleteReasons.includes("NO_BASELINE_PASSING_RUNS"), true);
+
+  const dirNoDigestA = join(rootDir, "four-cell-nodigest-A");
+  const dirNoDigestB = join(rootDir, "four-cell-nodigest-B");
+  for (const dir of [dirNoDigestA, dirNoDigestB]) {
+    const prep = prepareBenchmarkRun({
+      scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+      arm: "treatment0",
+      outDir: dir,
+      runId: "fc-nodigest",
+      modelTag: "mock-v0",
+    });
+    applyFiles(prep.targetRepoDir, GOOD_SOLUTIONS["S7-SENTINEL-SIMPLE-FIX"]);
+    writeFileSync(
+      join(prep.runDir, "trace.json"),
+      JSON.stringify({ hostMode: "hook", acVersion: "1.4.1", events: [] }),
+      "utf8",
+    );
+    scorePreparedRun(prep.runDir);
+  }
+  const missingDigest = runCli([
+    "four-cell",
+    "--arm-a",
+    dirNoDigestA,
+    "--arm-b",
+    dirNoDigestB,
+    "--strict",
+    "--json",
+  ]);
+  assert.equal(missingDigest.status, 1);
+  const missingDigestReport = JSON.parse(missingDigest.stdout);
+  assert.equal(missingDigestReport.verdict, "INCONCLUSIVE");
+  assert.equal(
+    missingDigestReport.incompleteReasons.includes("UNPROVEN_DISTINCT_BUILD_DIGESTS"),
+    true,
+  );
+
+  const partialMatrix = runCli([
+    "four-cell",
+    "--arm-a",
+    dirSameBinA,
+    "--arm-b",
+    dirRebuildB,
+    "--strict",
+    "--require-matrix",
+    "v15",
+    "--json",
+  ]);
+  assert.equal(partialMatrix.status, 1);
+  const partialMatrixReport = JSON.parse(partialMatrix.stdout);
+  assert.equal(partialMatrixReport.verdict, "INCONCLUSIVE");
+  assert.equal(
+    partialMatrixReport.incompleteReasons.includes("INCOMPLETE_REQUIRED_MATRIX"),
+    true,
+  );
+
+  const strictPass = runCli([
+    "four-cell",
+    "--arm-a",
+    dirSameBinA,
+    "--arm-b",
+    dirRebuildB,
+    "--strict",
+    "--json",
+  ]);
+  assert.equal(strictPass.status, 0, strictPass.stderr);
+  const strictPassReport = JSON.parse(strictPass.stdout);
+  assert.equal(strictPassReport.verdict, "PASS");
+  assert.equal(strictPassReport.incompleteReasons.length, 0);
+
+  const badMatrix = runCli([
+    "four-cell",
+    "--arm-a",
+    dirSameBinA,
+    "--arm-b",
+    dirRebuildB,
+    "--require-matrix",
+    "unknown-matrix",
+    "--json",
+  ]);
+  assert.equal(badMatrix.status, 1);
+  assert.match(badMatrix.stderr, /Invalid requireMatrix/i);
 }
 
 async function main() {

@@ -11,6 +11,7 @@
 import { existsSync, readdirSync, readFileSync, realpathSync } from "node:fs";
 import { join } from "node:path";
 
+import { V15_COUNTERFACTUAL_MATRIX } from "./fixtures.mjs";
 import { VERIFIER_VERSION, scorePreparedRun } from "./verifier.mjs";
 
 function discoverRunDirs(rootDir, depth = 0) {
@@ -40,6 +41,10 @@ function normalizeString(value, fallback) {
 }
 
 const KNOWN_BUILD_DIGEST_SCHEMES = new Set(["dist-tree-v1", "single-file-v1"]);
+
+const REQUIRED_MATRICES = {
+  v15: V15_COUNTERFACTUAL_MATRIX,
+};
 
 function canonicalizeBinPath(binPath) {
   if (!binPath || typeof binPath !== "string") return null;
@@ -143,7 +148,22 @@ export function computeFourCellReport({
   armBDir,
   strict = false,
   allowSameBinary = false,
+  requireMatrix = null,
 }) {
+  let requiredMatrixEntries = null;
+  if (requireMatrix !== null && requireMatrix !== undefined) {
+    if (
+      typeof requireMatrix !== "string" ||
+      !Object.prototype.hasOwnProperty.call(REQUIRED_MATRICES, requireMatrix)
+    ) {
+      const supported = Object.keys(REQUIRED_MATRICES).join(", ");
+      throw new Error(
+        `Invalid requireMatrix '${String(requireMatrix)}': supported matrices are ${supported}`,
+      );
+    }
+    requiredMatrixEntries = REQUIRED_MATRICES[requireMatrix];
+  }
+
   const runsA = loadArmRuns("A", armADir);
   const runsB = loadArmRuns("B", armBDir);
 
@@ -376,6 +396,9 @@ export function computeFourCellReport({
       `INCOMPATIBLE_BUILD_DIGEST_SCHEME: Arm A (${sample.acBuildDigestSchemeA ?? "unknown"}) and Arm B (${sample.acBuildDigestSchemeB ?? "unknown"}) lack matching known build digest schemes and cannot be proven distinct; re-run both arms with the same runner version.`,
     );
   }
+  const hasGlobalDistinctBuild =
+    pairs.length > 0 &&
+    pairs.every((p) => hasComparableKnownScheme(p) && p.acBinSha256A !== p.acBinSha256B);
   if (sameBinaryPairs.length > 0) {
     const sample = sameBinaryPairs[0];
     const basis = hasComparableKnownScheme(sample)
@@ -392,9 +415,6 @@ export function computeFourCellReport({
         p.acVersionA === p.acVersionB &&
         !(hasComparableKnownScheme(p) && p.acBinSha256A !== p.acBinSha256B),
     );
-    const hasGlobalDistinctBuild =
-      pairs.length > 0 &&
-      pairs.every((p) => hasComparableKnownScheme(p) && p.acBinSha256A !== p.acBinSha256B);
     if (
       identicalVersionWithoutDistinctBuild.length > 0 ||
       (!hasGlobalDistinctBuild &&
@@ -423,15 +443,49 @@ export function computeFourCellReport({
 
   const validPairCount = pairs.length;
   const rescoredCount = [...runsA, ...runsB].filter((r) => r.rescored).length;
-  const exitCode =
-    oldPassNewFail > 0 ||
-    validPairCount === 0 ||
-    duplicateKeys.length > 0 ||
-    sameBinaryBlocked ||
-    incompatibleSchemeBlocked ||
-    (strict && armBMissingWhereAPassed > 0)
-      ? 1
-      : 0;
+
+  const incompleteReasons = [];
+  if (validPairCount === 0) incompleteReasons.push("NO_VALID_PAIRS");
+  if (duplicateKeys.length > 0) incompleteReasons.push("DUPLICATE_PAIRING_KEY");
+  if (sameBinaryBlocked) incompleteReasons.push("SAME_BINARY_BOTH_ARMS");
+  if (incompatibleSchemeBlocked) incompleteReasons.push("INCOMPATIBLE_BUILD_DIGEST_SCHEME");
+  if (strict && armBMissingWhereAPassed > 0) {
+    incompleteReasons.push("CANDIDATE_MISSING_WHERE_BASELINE_PASSED");
+  }
+  if (strict && oldPassTotal === 0) incompleteReasons.push("NO_BASELINE_PASSING_RUNS");
+  if (strict && !allowSameBinary && !hasGlobalDistinctBuild) {
+    incompleteReasons.push("UNPROVEN_DISTINCT_BUILD_DIGESTS");
+  }
+
+  const missingRequiredMatrix = [];
+  if (requiredMatrixEntries) {
+    const coveredKeys = new Set(pairs.map((p) => `${p.scenarioId}::${p.experimentArm}`));
+    for (const item of requiredMatrixEntries) {
+      const key = `${item.scenarioId}::${item.arm}`;
+      if (!coveredKeys.has(key)) missingRequiredMatrix.push(key);
+    }
+    if (missingRequiredMatrix.length > 0) {
+      incompleteReasons.push("INCOMPLETE_REQUIRED_MATRIX");
+      warnings.push(
+        `INCOMPLETE_REQUIRED_MATRIX: required matrix '${requireMatrix}' is missing ${missingRequiredMatrix.length} combination(s): ${missingRequiredMatrix.join(", ")}`,
+      );
+    }
+  }
+
+  let verdict;
+  if (oldPassNewFail > 0) verdict = "FAIL";
+  else if (incompleteReasons.length > 0) verdict = "INCONCLUSIVE";
+  else verdict = "PASS";
+
+  if (verdict === "FAIL") {
+    warnings.push(
+      `VERDICT_FAIL: oldPassNewFail=${oldPassNewFail} (baseline passed while the candidate regressed).`,
+    );
+  } else if (verdict === "INCONCLUSIVE") {
+    warnings.push(`VERDICT_INCONCLUSIVE: ${incompleteReasons.join(", ")}.`);
+  }
+
+  const exitCode = verdict === "PASS" ? 0 : 1;
 
   return {
     schemaVersion: 1,
@@ -441,6 +495,10 @@ export function computeFourCellReport({
     armBDir,
     strict,
     allowSameBinary,
+    requireMatrix: requireMatrix ?? null,
+    verdict,
+    incompleteReasons,
+    missingRequiredMatrix,
     bothPass,
     oldPassNewFail,
     oldFailNewPass,
@@ -479,8 +537,15 @@ export function computeFourCellReport({
 
 export function renderFourCellMarkdown(report) {
   const c = report.counts;
+  const verdict = report.verdict ?? (report.exitCode === 0 ? "PASS" : "FAIL");
+  const incompleteReasons = Array.isArray(report.incompleteReasons)
+    ? report.incompleteReasons
+    : [];
   const lines = [
     "# Four-Cell Regression Gate Report",
+    "",
+    `- **Verdict**: \`${verdict}\``,
+    `- **Incomplete reasons**: ${incompleteReasons.length > 0 ? incompleteReasons.map((reason) => `\`${reason}\``).join(", ") : "(none)"}`,
     "",
     ...(report.warnings.length > 0
       ? report.warnings.map((warning) => `> **${warning}**`).concat("")

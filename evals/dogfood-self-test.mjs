@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 const script = fileURLToPath(new URL('./dogfood.mjs', import.meta.url));
-const extension = new URL('../.omp/extensions/dogfood.js', import.meta.url).href;
+const extension = new URL('./dogfood-extension.mjs', import.meta.url).href;
 
 function fixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'private-dogfood-'));
@@ -53,7 +53,11 @@ test('native sessions survive resume without counting turns, failed attempts or 
   assert.doesNotMatch(readFileSync(join(ac, 'dogfood-14d.jsonl'), 'utf8'), /private/);
 });
 
-test('shell activation works across directories, preserving arguments, stdout, exit and missed AC calls', { skip: process.platform === 'win32' }, t => {
+test('shell activation works across directories, preserving arguments, stdout, exit and missed AC calls', t => {
+  if (process.platform === 'win32') {
+    t.skip('[win32-skip] requires POSIX bash + shebang launcher scripts');
+    return;
+  }
   const { root, dir, env, ac, report, run } = fixture(t);
   const repo = join(root, 'unbound');
   mkdirSync(repo);
@@ -97,7 +101,11 @@ test('IDE hook deduplicates conversation resumes, keeps missing evidence unknown
   assert.doesNotMatch(readFileSync(join(ac, 'dogfood-14d.jsonl'), 'utf8'), /private/);
 });
 
-test('wrapped OpenCode AC calls link the session to the launch id from the same shell environment', { skip: process.platform === 'win32' }, t => {
+test('wrapped OpenCode AC calls link the session to the launch id from the same shell environment', t => {
+  if (process.platform === 'win32') {
+    t.skip('[win32-skip] requires POSIX shebang wrapper scripts');
+    return;
+  }
   const { root, dir, env, report, run } = fixture(t);
   writeFileSync(join(root, 'ac'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
   writeFileSync(join(root, 'opencode'), '#!/bin/sh\nOPENCODE_SESSION_ID=private-session ac prime --changed\n', { mode: 0o700 });
@@ -108,7 +116,11 @@ test('wrapped OpenCode AC calls link the session to the launch id from the same 
   assert.doesNotMatch(readFileSync(join(env.AGENTCARRY_HOME, 'dogfood-14d.jsonl'), 'utf8'), /private/);
 });
 
-test('refuses a symlink journal before writing to its target', { skip: process.platform === 'win32' }, t => {
+test('refuses a symlink journal before writing to its target', t => {
+  if (process.platform === 'win32') {
+    t.skip('[win32-skip] requires non-admin POSIX symlink creation semantics');
+    return;
+  }
   const { run, dir, root, ac } = fixture(t);
   mkdirSync(ac);
   const target = join(root, 'untouched');
@@ -120,8 +132,12 @@ test('refuses a symlink journal before writing to its target', { skip: process.p
 
 test('OpenCode plugin is a V2 definition recording each root session once without breaking the host', async t => {
   const { root, ac, run, report } = fixture(t);
+  if (process.platform === 'win32') {
+    t.diagnostic('[win32-skip] symlink journal refusal sub-check requires non-admin symlink creation; rest of plugin test still runs');
+  }
   const plugin = new URL('./dogfood-opencode.mjs', import.meta.url).href;
   const paths = JSON.stringify({ journal: join(ac, 'dogfood-14d.jsonl'), target: join(root, 'untouched') });
+  const skipSymlink = process.platform === 'win32';
   const simulate = `import plugin from ${JSON.stringify(plugin)};
     import { readFileSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
     const { journal, target } = ${paths};
@@ -171,11 +187,13 @@ test('OpenCode plugin is a V2 definition recording each root session once withou
     await settle();
     const before = readFileSync(journal, 'utf8');
     writeFileSync(target, 'original');
-    unlinkSync(journal);
-    symlinkSync(target, journal);
-    await prompt('private-late');
-    unlinkSync(journal);
-    writeFileSync(journal, before);
+    if (!${JSON.stringify(skipSymlink)}) {
+      unlinkSync(journal);
+      symlinkSync(target, journal);
+      await prompt('private-late');
+      unlinkSync(journal);
+      writeFileSync(journal, before);
+    }
     await prompt('private-late');
     const v1 = await plugin.server({ directory: process.cwd() });
     await v1['chat.message']({ sessionID: 'private-v1' });
@@ -196,7 +214,11 @@ test('OpenCode plugin is a V2 definition recording each root session once withou
   assert.doesNotMatch(journal, /private/);
 });
 
-test('shell launch survives hangup, targeted signals and Ctrl+C, recording end only after the agent exits', { skip: process.platform === 'win32' }, async t => {
+test('shell launch survives hangup, targeted signals and Ctrl+C, recording end only after the agent exits', async t => {
+  if (process.platform === 'win32') {
+    t.skip('[win32-skip] requires POSIX process groups and signals (process.kill(-pid))');
+    return;
+  }
   const { root, env, ac, report } = fixture(t);
   const tmp = join(root, 'tmp');
   mkdirSync(tmp);
@@ -246,7 +268,13 @@ test('shell launch survives hangup, targeted signals and Ctrl+C, recording end o
   assert.deepEqual(readdirSync(tmp), []);
 });
 
-test('report settles launches the journal alone cannot: killed, crashed or pre-reboot wrappers are ended and lost', { skip: process.platform !== 'linux' }, async t => {
+test('report settles launches the journal alone cannot: killed, crashed or pre-reboot wrappers are ended and lost', async t => {
+  if (process.platform !== 'linux') {
+    t.skip(process.platform === 'win32'
+      ? '[win32-skip] requires Linux /proc process markers and POSIX process groups'
+      : '[platform-skip] requires Linux /proc process markers and POSIX process groups');
+    return;
+  }
   const { root, env, ac, report } = fixture(t);
   mkdirSync(ac, { recursive: true });
   const tmp = join(root, 'tmp');
