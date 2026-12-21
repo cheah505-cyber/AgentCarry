@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=28176392dd2ba039c316d65fe85fd122fcf1edc21e7ad89d196a0c857b67a13b -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=b6be50bda4b217ac1c951f62f00f8177bf06f6862a30ecc34e62aafee1f6e509 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -25,8 +25,8 @@
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_b96950ef-ced2-4090-a87c-efe0b1d5ddd4` (from: `cli:local`)
-- next_first_action: Start Phase B1/B2 pre-release fixes: align evals/agent-bench/self-test.mjs:1277 with V16-M4 hook semantics (+ negative no-manifest test), decouple evals/dogfood-self-test.mjs from gitignored .omp/extensions/dogfood.js, isolate XDG_CONFIG_HOME in test/v151-setup-auto-native.test.ts, and wire both self-tests into CI/prepublishOnly.
+- handoff_id: `hoff_0d1296d0-4c0d-49b0-b24a-0b74f1b5e0ff` (from: `cli:local`)
+- next_first_action: Step 1-2 before any Phase B build: (1) human TTY setup for AC Phase B task, 4 P2 acceptance commands/titles, and DOGFOOD-14D maxVerifyAttempts; (2) pin current equivalent ac build + Dogfood collector outside repo (unlink npm link) and copy ~/.agentcarry/backups/ off-device; (3) start Step 3 in an isolated git worktree.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
