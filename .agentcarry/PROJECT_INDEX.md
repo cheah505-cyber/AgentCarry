@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=713b3f09337cfd034c8d7caf6aae2b596b64dbb36a983e695efe48bf509acd6e -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=28176392dd2ba039c316d65fe85fd122fcf1edc21e7ad89d196a0c857b67a13b -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -15,7 +15,7 @@
 - source_revision: `project:1, scope:1`
 
 ## 2. Active Focus
-- [in_progress][P0] `DOGFOOD-14D` 14-day personal Dogfooding baseline (5d clean baseline + 9d review)
+- [in_progress][P0] `DOGFOOD-14D` 14-day personal Dogfooding baseline (reset 2026-12-21 after old laptop loss)
 - [ready][P2] `DOC-ONBOARD-01` AC 新项目启动与文档同步规范化（PROC-02）
 - [ready][P2] `ONBOARD-BROWNFIELD-01` AC 大型项目中途接入与 brownfield onboarding 规范化
 - [ready][P2] `UPGRADE-REGRESSION-01` AC 产品升级后的 brownfield/greenfield 回归验收规范
@@ -25,8 +25,8 @@
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_d22cc6e7-358e-4a99-91b8-e085db3d294a` (from: `cli:local`)
-- next_first_action: 下一步可选 ready P2 任务（DOC-ONBOARD-01 / ONBOARD-BROWNFIELD-01 / UPGRADE-REGRESSION-01 / ADOPTION-RISK-01）；每日保持受监测 OMP/Pi 会话至 2027-01-02；未授权 push。
+- handoff_id: `hoff_b96950ef-ced2-4090-a87c-efe0b1d5ddd4` (from: `cli:local`)
+- next_first_action: Start Phase B1/B2 pre-release fixes: align evals/agent-bench/self-test.mjs:1277 with V16-M4 hook semantics (+ negative no-manifest test), decouple evals/dogfood-self-test.mjs from gitignored .omp/extensions/dogfood.js, isolate XDG_CONFIG_HOME in test/v151-setup-auto-native.test.ts, and wire both self-tests into CI/prepublishOnly.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`

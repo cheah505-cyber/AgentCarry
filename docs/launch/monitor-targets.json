@@ -24,6 +24,19 @@
       "https://x.com/cheah505/status/2130803937091715136"
     ]
   },
+  "account_inboxes": {
+    "dev_to": {
+      "dashboard": "https://dev.to/dashboard",
+      "notifications": "https://dev.to/notifications/comments"
+    },
+    "juejin": {
+      "creator_articles": "https://juejin.cn/creator/content/article/essays",
+      "notifications": "https://juejin.cn/notification"
+    },
+    "x_twitter": {
+      "notifications": "https://x.com/notifications"
+    }
+  },
   "daily_x_outreach": {
     "enabled": true,
     "tool": "browse",
