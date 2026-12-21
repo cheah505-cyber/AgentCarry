@@ -131,6 +131,23 @@ function listProjectEntries(
   }
 }
 
+function countDbRows(
+  fixture: { readonly scope: ReturnType<typeof resolveBoundScope> },
+): { readonly handoffs: number; readonly memories: number; readonly auditEvents: number } {
+  const db = openNodeSqliteAdapter(fixture.scope.dbPath, { readOnly: true });
+  try {
+    const count = (table: string): number =>
+      Number(db.get<{ c: number }>(`SELECT COUNT(*) AS c FROM ${table}`)?.c ?? 0);
+    return {
+      handoffs: count("handoffs"),
+      memories: count("memory_entries"),
+      auditEvents: count("audit_events"),
+    };
+  } finally {
+    db.close();
+  }
+}
+
 function addActiveL1Rule(
   fixture: { readonly repo: string; readonly home: string },
   entryId: string,
@@ -961,5 +978,162 @@ describe("v1.6 M3: event-based memory anti-rot, review lifecycle, and handoff le
     assert.equal(oversizedLesson.code, 2);
     assert.match(oversizedLesson.stderr, /exceeds 200 tokens/);
     assert.equal(listProjectEntries(secretFixture).length, 0);
+  });
+
+  it("keeps handoff lessons atomic, bounded, and request-idempotent", () => {
+    const fixture = createFixture("handoff-lesson-atomic");
+    const baseline = runCliCapture(fixture, [
+      "handoff",
+      "save",
+      "--done",
+      "Original done",
+      "--next",
+      "Original next",
+      "--json",
+    ]);
+    assert.equal(baseline.code, 0, baseline.stderr);
+    const baselinePayload = parseJson<{ record: { handoffId: string } }>(baseline.stdout);
+    const beforeRejected = countDbRows(fixture);
+
+    const tooMany = runCliCapture(fixture, [
+      "handoff",
+      "save",
+      "--done",
+      "Too many",
+      "--next",
+      "Split",
+      ...Array.from({ length: 9 }, (_, i) => ["--lesson", `Lesson ${i}`]).flat(),
+      "--json",
+    ]);
+    assert.equal(tooMany.code, 2);
+    assert.match(tooMany.stderr, /maximum of 8/i);
+    assert.deepEqual(countDbRows(fixture), beforeRejected);
+
+    const overBudget = runCliCapture(fixture, [
+      "handoff",
+      "save",
+      "--done",
+      "Over budget",
+      "--next",
+      "Split",
+      ...Array.from({ length: 7 }, (_, i) => [
+        "--lesson",
+        `L${i}-${"a".repeat(500)}`,
+      ]).flat(),
+      "--json",
+    ]);
+    assert.equal(overBudget.code, 2);
+    assert.match(overBudget.stderr, /combined --lesson|1200 tokens/i);
+    assert.deepEqual(countDbRows(fixture), beforeRejected);
+
+    const db = openNodeSqliteAdapter(fixture.scope.dbPath);
+    try {
+      db.exec(
+        "CREATE TRIGGER fail_second_lesson BEFORE INSERT ON memory_entries WHEN NEW.body = 'fail-second-lesson' BEGIN SELECT RAISE(ABORT, 'simulated storage failure'); END;",
+      );
+    } finally {
+      db.close();
+    }
+    const rolledBack = runCliCapture(fixture, [
+      "handoff",
+      "save",
+      "--done",
+      "Must roll back",
+      "--next",
+      "Continue",
+      "--lesson",
+      "First lesson must not persist",
+      "--lesson",
+      "fail-second-lesson",
+      "--json",
+    ]);
+    assert.equal(rolledBack.code, 1);
+    assert.match(rolledBack.stderr, /ac handoff save failed/);
+    assert.deepEqual(countDbRows(fixture), beforeRejected);
+    assert.equal(listProjectEntries(fixture).length, 0);
+    const activeAfterFailure = runCliCapture(fixture, ["handoff", "show", "--json"]);
+    const activeJson = parseJson<{
+      handoff: { handoffId: string; doneSummary: string };
+    }>(activeAfterFailure.stdout);
+    assert.equal(activeJson.handoff.handoffId, baselinePayload.record.handoffId);
+    assert.equal(activeJson.handoff.doneSummary, "Original done");
+
+    const saved = runCliCapture(fixture, [
+      "handoff",
+      "save",
+      "--done",
+      "Idempotent done",
+      "--next",
+      "Idempotent next",
+      "--lesson",
+      "Lesson alpha",
+      "--lesson",
+      "Lesson beta",
+      "--idempotency-key",
+      "lesson-request-key",
+      "--json",
+    ]);
+    assert.equal(saved.code, 0, saved.stderr);
+    const savedPayload = parseJson<{
+      record: { handoffId: string };
+      lessons: { entryId: string }[];
+    }>(saved.stdout);
+    const savedIds = savedPayload.lessons.map((lesson) => lesson.entryId);
+    const afterSaved = countDbRows(fixture);
+
+    const replay = runCliCapture(fixture, [
+      "handoff",
+      "save",
+      "--done",
+      "Idempotent done",
+      "--next",
+      "Idempotent next",
+      "--lesson",
+      "Lesson alpha",
+      "--lesson",
+      "Lesson beta",
+      "--idempotency-key",
+      "lesson-request-key",
+      "--json",
+    ]);
+    assert.equal(replay.code, 0, replay.stderr);
+    const replayPayload = parseJson<{
+      record: { handoffId: string };
+      replayed: boolean;
+      lessons: { entryId: string; replayed: boolean }[];
+    }>(replay.stdout);
+    assert.equal(replayPayload.replayed, true);
+    assert.equal(replayPayload.record.handoffId, savedPayload.record.handoffId);
+    assert.deepEqual(
+      replayPayload.lessons.map((lesson) => lesson.entryId),
+      savedIds,
+    );
+    assert.equal(replayPayload.lessons.every((lesson) => lesson.replayed), true);
+    assert.deepEqual(countDbRows(fixture), afterSaved);
+
+    for (const [label, lessonArgs] of [
+      ["changed content", ["--lesson", "Lesson alpha changed", "--lesson", "Lesson beta"]],
+      [
+        "changed count",
+        ["--lesson", "Lesson alpha", "--lesson", "Lesson beta", "--lesson", "Lesson gamma"],
+      ],
+      ["reordered", ["--lesson", "Lesson beta", "--lesson", "Lesson alpha"]],
+    ] as const) {
+      const conflict = runCliCapture(fixture, [
+        "handoff",
+        "save",
+        "--done",
+        "Idempotent done",
+        "--next",
+        "Idempotent next",
+        ...lessonArgs,
+        "--idempotency-key",
+        "lesson-request-key",
+        "--json",
+      ]);
+      assert.equal(conflict.code, 1, `${label} should reject idempotency conflict`);
+      assert.match(conflict.stderr, /Idempotency key|different request/i);
+      assert.deepEqual(countDbRows(fixture), afterSaved, `${label} must perform zero writes`);
+    }
   });
 });

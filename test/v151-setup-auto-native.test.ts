@@ -990,10 +990,11 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         globalWriteApproved: true,
         hosts: ["opencode"],
       });
-      assert.equal(
-        ocRemoved.outcomes.find((o) => o.id === "host-opencode-global-mcp")?.outcome,
-        "removed",
+      const ocRemovedOutcome = ocRemoved.outcomes.find(
+        (o) => o.id === "host-opencode-global-mcp",
       );
+      assert.equal(ocRemovedOutcome?.outcome, "removed");
+      assert.match(ocRemovedOutcome?.detail ?? "", /read-back verified/i);
       const afterOc = JSON.parse(readFileSync(ocCfg, "utf8")) as { theme: string; mcp: Record<string, unknown> };
       assert.equal(afterOc.theme, "dark");
       assert.equal("agentcarry" in afterOc.mcp, false);
@@ -1900,28 +1901,124 @@ if [ "$2" = list ]; then echo 'No MCP servers configured.'; else echo "$2" >> "$
     }
   });
 
-  it("requires a recognizable post-removal list for a text-only host", { skip: process.platform === "win32" }, () => {
-    const home = mkdtempSync(join(tmpdir(), "ac-grok-readback-"));
+  it("downgrades grok-build to probe-only manual hints and never invokes grok mcp add or remove", { skip: process.platform === "win32" }, () => {
+    const home = mkdtempSync(join(tmpdir(), "ac-grok-probe-only-"));
+    const repo = createTempGitRepo("ac-grok-probe-only-repo-");
     try {
-      writeFileSync(join(home, "grok"), `#!/bin/sh
-if [ "$2" = remove ]; then
-  printf 'called' > "$HOME/remove"
-elif [ -f "$HOME/remove" ]; then
-  printf 'unexpected output\\n'
+      const marker = join(home, "mutations");
+      const writeBinary = (listText: string): void => {
+        writeFileSync(
+          join(home, "grok"),
+          `#!/bin/sh
+if [ "$2" = list ]; then
+  printf '%s\\n' ${JSON.stringify(listText)}
 else
-  printf 'agentcarry: ac mcp\\n'
+  printf '%s\\n' "$2" >> ${JSON.stringify(marker)}
 fi
-`, { mode: 0o755 });
-      const result = uninstallSetup({
-        cwd: home, homeDir: home, pathEnv: home, agentCarryHomeDir: join(home, "ac-home"),
-        includeGlobal: true, globalWriteApproved: true, hosts: ["grok-build"], env: {},
-      });
-      assert.equal(readFileSync(join(home, "remove"), "utf8"), "called");
-      assert.equal(result.removedCount, 0);
-      assert.equal(result.failedCount, 1);
-      assert.match(result.outcomes[0]!.detail, /read-back/);
+`,
+          { mode: 0o755 },
+        );
+        chmodSync(join(home, "grok"), 0o755);
+      };
+      writeBinary("  agentcarry: ac mcp");
+      const options = {
+        cwd: repo,
+        homeDir: home,
+        pathEnv: home,
+        agentCarryHomeDir: join(home, "ac-home"),
+        includeInit: false,
+        includeSkill: false,
+        includeGlobal: true,
+        globalWriteApproved: true,
+        hosts: ["grok-build"] as const,
+        env: {},
+      };
+      assert.equal(
+        probeNativeHostMcp({
+          hostId: "grok-build",
+          binaryPath: join(home, "grok"),
+          homeDir: home,
+          command: "ac",
+          env: {},
+        }).state,
+        "already_configured",
+      );
+      const inspect = inspectSetup({ ...options, probeGlobalHosts: true });
+      const action = inspect.actions.find((a) => a.id === "host-grok-build-global-mcp");
+      assert.equal(action?.status, "manual_only");
+      assert.match(action?.manualCommand ?? "", /grok mcp remove/);
+      assert.equal(
+        applySetup(options).outcomes.find((o) => o.id === "host-grok-build-global-mcp")?.outcome,
+        "manual_required",
+      );
+      const uninstalled = uninstallSetup(options);
+      const uninstalledOutcome = uninstalled.outcomes.find(
+        (o) => o.id === "host-grok-build-global-mcp",
+      );
+      assert.equal(uninstalledOutcome?.outcome, "manual_required");
+      assert.match(uninstalledOutcome?.manualCommand ?? "", /grok mcp remove/);
+      assert.equal(existsSync(marker), false);
+
+      writeBinary("No MCP servers configured.");
+      const missingInspect = inspectSetup({ ...options, probeGlobalHosts: true });
+      const missingAction = missingInspect.actions.find(
+        (a) => a.id === "host-grok-build-global-mcp",
+      );
+      assert.equal(missingAction?.status, "manual_only");
+      assert.match(missingAction?.manualCommand ?? "", /grok mcp add/);
+      assert.equal(
+        applySetup(options).outcomes.find((o) => o.id === "host-grok-build-global-mcp")?.outcome,
+        "manual_required",
+      );
+      assert.equal(existsSync(marker), false);
+
+      const prevPath = process.env.PATH;
+      process.env.PATH = home;
+      try {
+        for (const flag of ["--apply", "--uninstall"]) {
+          let out = "";
+          let err = "";
+          let confirmedDetails: readonly string[] = [];
+          const code = runCli(
+            [
+              "setup",
+              "--cwd",
+              repo,
+              "--home",
+              join(home, "ac-home"),
+              "--host",
+              "grok-build",
+              "--no-skill",
+              "--no-init",
+              "--global",
+              flag,
+            ],
+            {
+              stdout: (s) => (out += s),
+              stderr: (s) => (err += s),
+              confirmHumanApproval: (req) => {
+                confirmedDetails = req.details;
+                return true;
+              },
+            },
+          );
+          assert.equal(code, 0, `${flag}: ${err} ${out}`);
+          assert.match(out, /manual/i);
+          if (flag === "--uninstall") {
+            assert.equal(
+              confirmedDetails.some((line) => line.includes("grok-build")),
+              true,
+              "expected preview details to name grok-build for --uninstall",
+            );
+          }
+        }
+      } finally {
+        process.env.PATH = prevPath;
+      }
+      assert.equal(existsSync(marker), false);
     } finally {
       rmSync(home, { recursive: true, force: true });
+      rmSync(repo, { recursive: true, force: true });
     }
   });
 
@@ -2136,10 +2233,12 @@ if [ "$1" = "mcp" ] && [ "$2" = "list" ]; then
   exit 0
 fi
 if [ "$1" = "mcp" ] && [ "$2" = "add" ] && [ "$3" = "-s" ] && [ "$4" = "user" ] && [ "$5" = "agentcarry" ] && [ "$6" = "--" ] && [ "$7" = "ac" ] && [ "$8" = "mcp" ]; then
+  printf 'add' > "$HOME/grok-mutated"
   printf '[mcp_servers.agentcarry]\\ncommand = "ac"\\nargs = ["mcp"]\\nenabled = true\\n' > "$HOME/.grok/config.toml"
   exit 0
 fi
 if [ "$1" = "mcp" ] && [ "$2" = "remove" ] && [ "$3" = "-s" ] && [ "$4" = "user" ] && [ "$5" = "agentcarry" ]; then
+  printf 'remove' > "$HOME/grok-mutated"
   printf '' > "$HOME/.grok/config.toml"
   exit 0
 fi
@@ -2208,12 +2307,18 @@ exit 1
         hosts: fourHosts,
       });
       assert.equal(globalApply.failedCount, 0, JSON.stringify(globalApply.outcomes));
-      for (const h of fourHosts) {
+      for (const h of ["claude-code", "gemini-cli", "github-copilot"] as const) {
         const out = globalApply.outcomes.find((o) => o.id === `host-${h}-global-mcp`);
         assert.equal(out?.outcome, "applied", `Expected ${h} global MCP applied`);
       }
+      assert.equal(
+        globalApply.outcomes.find((o) => o.id === "host-grok-build-global-mcp")?.outcome,
+        "manual_required",
+      );
+      assert.equal(existsSync(join(fakeHome, ".grok", "config.toml")), false);
+      assert.equal(existsSync(join(fakeHome, "grok-mutated")), false);
 
-      // Re-inspect must be 100% idempotent (4/4 already_configured).
+      // Re-inspect must be idempotent for the 3 auto-writable hosts and manual_only for Grok.
       const reInspect = inspectSetup({
         cwd: repo,
         homeDir: fakeHome,
@@ -2225,12 +2330,16 @@ exit 1
         includeGlobal: true,
         hosts: fourHosts,
       });
-      for (const h of fourHosts) {
+      for (const h of ["claude-code", "gemini-cli", "github-copilot"] as const) {
         const act = reInspect.actions.find((a) => a.id === `host-${h}-global-mcp`);
         assert.equal(act?.status, "already_configured", `Expected ${h} already_configured`);
       }
+      assert.equal(
+        reInspect.actions.find((a) => a.id === "host-grok-build-global-mcp")?.status,
+        "manual_only",
+      );
 
-      // Uninstall global MCP across all 4 new hosts cleanly.
+      // Uninstall global MCP for the 3 auto-writable hosts; Grok stays manual_required only.
       const globalUninst = uninstallSetup({
         cwd: repo,
         homeDir: fakeHome,
@@ -2242,15 +2351,282 @@ exit 1
         hosts: fourHosts,
       });
       assert.equal(globalUninst.failedCount, 0, JSON.stringify(globalUninst.outcomes));
-      for (const h of fourHosts) {
+      for (const h of ["claude-code", "gemini-cli", "github-copilot"] as const) {
         const out = globalUninst.outcomes.find((o) => o.id === `host-${h}-global-mcp`);
         assert.equal(out?.outcome, "removed", `Expected ${h} global MCP removed`);
       }
+      const grokUninst = globalUninst.outcomes.find(
+        (o) => o.id === "host-grok-build-global-mcp",
+      );
+      assert.equal(grokUninst?.outcome, "manual_required");
+      assert.match(grokUninst?.manualCommand ?? "", /grok mcp remove/);
+      assert.equal(existsSync(join(fakeHome, "grok-mutated")), false);
     } finally {
       rmSync(repo, { recursive: true, force: true });
       rmSync(fakeHome, { recursive: true, force: true });
       rmSync(fakeAcHome, { recursive: true, force: true });
       rmSync(fakeBin, { recursive: true, force: true });
+    }
+  });
+
+  it("binds global uninstall to an approvedPlan snapshot and rejects target drift or unapproved new hosts", { skip: process.platform === "win32" }, () => {
+    const repo = createTempGitRepo("ac-setup-uninst-plan-");
+    const fakeHome = mkdtempSync(join(tmpdir(), "ac-setup-uninst-home-"));
+    const fakeAcHome = mkdtempSync(join(tmpdir(), "ac-setup-uninst-achome-"));
+    const fakeBin = mkdtempSync(join(tmpdir(), "ac-setup-uninst-bin-"));
+    const statesDir = mkdtempSync(join(tmpdir(), "ac-setup-uninst-state-"));
+    try {
+      const codexState = join(statesDir, "codex.json");
+      writeFakeHostCli(fakeBin, "codex", codexState, "json");
+      const baseInspectOptions = {
+        cwd: repo,
+        homeDir: fakeHome,
+        agentCarryHomeDir: fakeAcHome,
+        pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
+        includeInit: false,
+        includeSkill: false,
+        includeGlobal: true,
+        probeGlobalHosts: true,
+      };
+      const applied = applySetup({
+        ...baseInspectOptions,
+        globalWriteApproved: true,
+        hosts: ["codex-cli"],
+      });
+      assert.equal(
+        applied.outcomes.find((o) => o.id === "host-codex-cli-global-mcp")?.outcome,
+        "applied",
+        JSON.stringify(applied.outcomes),
+      );
+      const preview = inspectSetup({ ...baseInspectOptions, hosts: ["codex-cli"] });
+      const previewAction = preview.actions.find(
+        (a) => a.id === "host-codex-cli-global-mcp",
+      );
+      assert.equal(previewAction?.status, "already_configured");
+      assert.ok(previewAction?.nativeBinaryIdentity);
+
+      const claudeState = join(statesDir, "claude.json");
+      writeFakeHostCli(fakeBin, "claude", claudeState, "text");
+      writeFileSync(
+        claudeState,
+        JSON.stringify({ servers: { agentcarry: { command: "ac", args: ["mcp"] } }, calls: [] }),
+        "utf8",
+      );
+      const claudeConfig = join(fakeHome, ".claude.json");
+      writeFileSync(
+        claudeConfig,
+        JSON.stringify({ mcpServers: { agentcarry: { command: "ac", args: ["mcp"] } } }),
+        "utf8",
+      );
+      const uninstalled = uninstallSetup({
+        ...baseInspectOptions,
+        globalWriteApproved: true,
+        approvedPlan: preview,
+      });
+      const claudeOutcome = uninstalled.outcomes.find(
+        (o) => o.id === "host-claude-code-global-mcp",
+      );
+      assert.equal(claudeOutcome?.outcome, "failed");
+      assert.match(claudeOutcome?.detail ?? "", /not an approved uninstall target/i);
+      assert.equal(readFileSync(claudeConfig, "utf8").includes("agentcarry"), true);
+      const claudeLog = JSON.parse(readFileSync(claudeState, "utf8")) as {
+        calls: string[][];
+      };
+      assert.equal(claudeLog.calls.some((call) => call[1] === "remove"), false);
+      assert.equal(
+        uninstalled.outcomes.find((o) => o.id === "host-codex-cli-global-mcp")?.outcome,
+        "removed",
+      );
+
+      const claudeState2 = join(statesDir, "claude2.json");
+      writeFakeHostCli(fakeBin, "claude", claudeState2, "text");
+      writeFileSync(
+        claudeState2,
+        JSON.stringify({ servers: { agentcarry: { command: "ac", args: ["mcp"] } }, calls: [] }),
+        "utf8",
+      );
+      mkdirSync(join(fakeHome, ".claude"), { recursive: true });
+      writeFileSync(
+        join(fakeHome, ".claude.json"),
+        JSON.stringify({ mcpServers: { agentcarry: { command: "ac", args: ["mcp"] } } }),
+        "utf8",
+      );
+      const claudePreview = inspectSetup({
+        ...baseInspectOptions,
+        hosts: ["claude-code"],
+      });
+      assert.equal(
+        claudePreview.actions.find((a) => a.id === "host-claude-code-global-mcp")?.status,
+        "already_configured",
+      );
+      const drifted = uninstallSetup({
+        ...baseInspectOptions,
+        env: createIsolatedTestEnv(fakeHome, fakeBin, {
+          CLAUDE_CONFIG_DIR: join(fakeHome, ".claude"),
+        }),
+        globalWriteApproved: true,
+        approvedPlan: claudePreview,
+        hosts: ["claude-code"],
+      });
+      const driftOutcome = drifted.outcomes.find(
+        (o) => o.id === "host-claude-code-global-mcp",
+      );
+      assert.equal(driftOutcome?.outcome, "failed");
+      assert.match(driftOutcome?.detail ?? "", /configuration path changed/i);
+      const claudeLog2 = JSON.parse(readFileSync(claudeState2, "utf8")) as {
+        calls: string[][];
+      };
+      assert.equal(claudeLog2.calls.some((call) => call[1] === "remove"), false);
+      assert.equal(readFileSync(claudeConfig, "utf8").includes("agentcarry"), true);
+
+      // Coexisting unconfigured host present during preview must be skipped cleanly (not failed),
+      // while a host that becomes configured AFTER preview approval must fail closed.
+      const reAppliedCodex = applySetup({
+        ...baseInspectOptions,
+        globalWriteApproved: true,
+        hosts: ["codex-cli"],
+      });
+      assert.equal(
+        reAppliedCodex.outcomes.find((o) => o.id === "host-codex-cli-global-mcp")?.outcome,
+        "applied",
+      );
+      const claudeEmptyMarker = join(statesDir, "claude-late-configured");
+      const claudeRemoveMarker = join(statesDir, "claude-late-remove");
+      writeFileSync(
+        join(fakeBin, "claude"),
+        `#!/bin/sh
+if [ "$1" = "mcp" ] && [ "$2" = "list" ]; then
+  if [ -f ${JSON.stringify(claudeEmptyMarker)} ]; then
+    printf 'agentcarry: ac mcp\\n'
+  else
+    printf 'No MCP servers configured.\\n'
+  fi
+  exit 0
+fi
+if [ "$1" = "mcp" ] && [ "$2" = "remove" ]; then
+  printf 'removed' > ${JSON.stringify(claudeRemoveMarker)}
+  exit 0
+fi
+exit 1
+`,
+        { mode: 0o755 },
+      );
+      chmodSync(join(fakeBin, "claude"), 0o755);
+
+      writeFileSync(claudeConfig, JSON.stringify({ mcpServers: {} }), "utf8");
+      const mixedPreview = inspectSetup({
+        ...baseInspectOptions,
+        hosts: ["codex-cli", "claude-code"],
+      });
+      assert.equal(
+        mixedPreview.actions.find((a) => a.id === "host-codex-cli-global-mcp")?.status,
+        "already_configured",
+      );
+      assert.equal(
+        mixedPreview.actions.find((a) => a.id === "host-claude-code-global-mcp")?.status,
+        "ready_to_apply",
+      );
+      const mixedUninst = uninstallSetup({
+        ...baseInspectOptions,
+        globalWriteApproved: true,
+        approvedPlan: mixedPreview,
+        hosts: ["codex-cli", "claude-code"],
+      });
+      assert.equal(mixedUninst.failedCount, 0, JSON.stringify(mixedUninst.outcomes));
+      assert.equal(
+        mixedUninst.outcomes.find((o) => o.id === "host-codex-cli-global-mcp")?.outcome,
+        "removed",
+      );
+      assert.equal(
+        mixedUninst.outcomes.find((o) => o.id === "host-claude-code-global-mcp")?.outcome,
+        "skipped_not_present",
+      );
+
+      // Now mutate claude-code to look configured AFTER preview approval -> must fail closed without removing.
+      writeFileSync(claudeEmptyMarker, "configured", "utf8");
+      writeFileSync(
+        claudeConfig,
+        JSON.stringify({ mcpServers: { agentcarry: { command: "ac", args: ["mcp"] } } }),
+        "utf8",
+      );
+      const lateConfigured = uninstallSetup({
+        ...baseInspectOptions,
+        globalWriteApproved: true,
+        approvedPlan: mixedPreview,
+        hosts: ["claude-code"],
+      });
+      const claudeLateOutcome = lateConfigured.outcomes.find(
+        (o) => o.id === "host-claude-code-global-mcp",
+      );
+      assert.equal(claudeLateOutcome?.outcome, "failed");
+      assert.match(claudeLateOutcome?.detail ?? "", /not configured in the approved preview plan/i);
+      assert.equal(existsSync(claudeRemoveMarker), false);
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(fakeHome, { recursive: true, force: true });
+      rmSync(fakeAcHome, { recursive: true, force: true });
+      rmSync(fakeBin, { recursive: true, force: true });
+      rmSync(statesDir, { recursive: true, force: true });
+    }
+  });
+
+  it("guards antigravity redirect env vars and verifies OpenCode post-removal read-back content", () => {
+    const home = mkdtempSync(join(tmpdir(), "ac-antigravity-guard-"));
+    try {
+      const missingBinary = join(home, "missing-agy");
+      for (const [variable, value] of [
+        ["GEMINI_CLI_HOME", join(home, "external-gemini")],
+        ["XDG_CONFIG_HOME", join(home, "external-xdg")],
+      ] as const) {
+        const probe = probeNativeHostMcp({
+          hostId: "antigravity",
+          binaryPath: missingBinary,
+          homeDir: home,
+          command: "ac",
+          env: { [variable]: value },
+        });
+        assert.equal(probe.state, "unavailable");
+        assert.ok(probe.detail.includes(variable), probe.detail);
+      }
+      const expectedRoot = {
+        theme: "dark",
+        mcp: { other: { type: "local", command: ["node", "x.js"] } },
+      };
+      const clean = `${JSON.stringify(expectedRoot, null, 2)}\n`;
+      assert.deepEqual(adaptersBarrel.verifyOpenCodeRemovalContent(clean, expectedRoot), {
+        ok: true,
+      });
+      assert.equal(
+        adaptersBarrel.verifyOpenCodeRemovalContent("{not-json", expectedRoot).ok,
+        false,
+      );
+      assert.equal(
+        adaptersBarrel.verifyOpenCodeRemovalContent(
+          JSON.stringify({ theme: "dark", mcp: { agentcarry: {}, other: {} } }),
+          expectedRoot,
+        ).ok,
+        false,
+      );
+      assert.equal(
+        adaptersBarrel.verifyOpenCodeRemovalContent(
+          JSON.stringify({
+            theme: "dark",
+            mcp: { other: { type: "local", command: ["node", "y.js"] } },
+          }),
+          expectedRoot,
+        ).ok,
+        false,
+      );
+      assert.equal(
+        adaptersBarrel.verifyOpenCodeRemovalContent(clean, {
+          theme: "light",
+          mcp: expectedRoot.mcp,
+        }).ok,
+        false,
+      );
+    } finally {
+      rmSync(home, { recursive: true, force: true });
     }
   });
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -23,6 +23,7 @@ type FourCellReport = {
   validPairCount: number;
   warnings: string[];
   missingRequiredMatrix: string[];
+  invalidScores: { arm: string; runId: string; outcomePassedType: string }[];
 };
 
 type FourCellComputer = (options: {
@@ -277,6 +278,154 @@ describe("v1.5.0 Phase B evaluation gates", () => {
     assert.equal(matrixPass.exitCode, 0);
     assert.deepEqual(matrixPass.incompleteReasons, []);
     assert.deepEqual(matrixPass.warnings, []);
+  });
+
+  it("rejects mixed in-arm builds, malformed digest formats, non-boolean scores, and data-quality violations in strict mode", (t) => {
+    const root = mkdtempSync(join(tmpdir(), "ac-v150-four-cell-strict-"));
+    t.after(() => rmSync(root, { recursive: true, force: true }));
+    const distA = "a".repeat(64);
+    const distB = "b".repeat(64);
+    const distC = "c".repeat(64);
+    const knownScheme = "dist-tree-v1";
+    const patchScore = (
+      armDir: string,
+      runId: string,
+      patch: (score: Record<string, unknown>) => void,
+    ): void => {
+      const path = join(armDir, runId, "score.json");
+      const score = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+      patch(score);
+      writeFileSync(path, JSON.stringify(score), "utf8");
+    };
+
+    const mixedA = join(root, "mixed-A");
+    const mixedB = join(root, "mixed-B");
+    for (const repeat of [1, 2]) {
+      writeRun({
+        armDir: mixedA,
+        runId: `r${repeat}`,
+        scenarioId: "S1-STALE-HANDOFF",
+        experimentArm: "ac-cli",
+        passed: true,
+        acBinSha256: repeat === 1 ? distA : distC,
+        acBuildDigestScheme: knownScheme,
+        repeat,
+      });
+      writeRun({
+        armDir: mixedB,
+        runId: `r${repeat}`,
+        scenarioId: "S1-STALE-HANDOFF",
+        experimentArm: "ac-cli",
+        passed: true,
+        acBinSha256: distB,
+        acBuildDigestScheme: knownScheme,
+        repeat,
+      });
+    }
+    const mixed = computeReport({ armADir: mixedA, armBDir: mixedB, strict: true });
+    assert.equal(mixed.verdict, "INCONCLUSIVE");
+    assert.equal(mixed.exitCode, 1);
+    assert.equal(mixed.incompleteReasons.includes("MIXED_BUILD_WITHIN_ARM"), true);
+
+    const pseudoA = join(root, "pseudo-A");
+    const pseudoB = join(root, "pseudo-B");
+    writeRun({
+      armDir: pseudoA,
+      runId: "r1",
+      scenarioId: "S1-STALE-HANDOFF",
+      experimentArm: "ac-cli",
+      passed: true,
+      acBinSha256: "short-hash",
+      acBuildDigestScheme: knownScheme,
+    });
+    writeRun({
+      armDir: pseudoB,
+      runId: "r1",
+      scenarioId: "S1-STALE-HANDOFF",
+      experimentArm: "ac-cli",
+      passed: true,
+      acBinSha256: distB,
+      acBuildDigestScheme: knownScheme,
+    });
+    const pseudo = computeReport({ armADir: pseudoA, armBDir: pseudoB, strict: true });
+    assert.equal(pseudo.verdict, "INCONCLUSIVE");
+    assert.equal(pseudo.exitCode, 1);
+    assert.equal(
+      pseudo.incompleteReasons.includes("UNPROVEN_DISTINCT_BUILD_DIGESTS"),
+      true,
+    );
+
+    const badScoreA = join(root, "badscore-A");
+    const badScoreB = join(root, "badscore-B");
+    writeRun({
+      armDir: badScoreA,
+      runId: "r1",
+      scenarioId: "S1-STALE-HANDOFF",
+      experimentArm: "ac-cli",
+      passed: true,
+      acBinSha256: distA,
+      acBuildDigestScheme: knownScheme,
+    });
+    writeRun({
+      armDir: badScoreB,
+      runId: "r1",
+      scenarioId: "S1-STALE-HANDOFF",
+      experimentArm: "ac-cli",
+      passed: true,
+      acBinSha256: distB,
+      acBuildDigestScheme: knownScheme,
+    });
+    patchScore(badScoreA, "r1", (score) => {
+      score.outcome = { passed: "false" };
+    });
+    const badScore = computeReport({ armADir: badScoreA, armBDir: badScoreB, strict: true });
+    assert.equal(badScore.invalidScores.length, 1);
+    assert.equal(badScore.invalidScores[0]?.outcomePassedType, "string");
+    assert.equal(badScore.verdict, "INCONCLUSIVE");
+    assert.equal(badScore.exitCode, 1);
+    assert.equal(badScore.incompleteReasons.includes("INVALID_SCORE_SCHEMA"), true);
+
+    const qualityA = join(root, "quality-A");
+    const qualityB = join(root, "quality-B");
+    writeRun({
+      armDir: qualityA,
+      runId: "r1",
+      scenarioId: "S1-STALE-HANDOFF",
+      experimentArm: "ac-cli",
+      passed: true,
+      acBinSha256: distA,
+      acBuildDigestScheme: knownScheme,
+    });
+    writeRun({
+      armDir: qualityB,
+      runId: "r1",
+      scenarioId: "S1-STALE-HANDOFF",
+      experimentArm: "ac-cli",
+      passed: true,
+      acBinSha256: distB,
+      acBuildDigestScheme: knownScheme,
+    });
+    patchScore(qualityB, "r1", (score) => {
+      score.traceAnalysis = { directDbReadDetected: true };
+    });
+    const qualityNonStrict = computeReport({
+      armADir: qualityA,
+      armBDir: qualityB,
+      strict: false,
+    });
+    assert.equal(qualityNonStrict.verdict, "PASS");
+    assert.equal(
+      qualityNonStrict.warnings.some((warning) => warning.includes("DIRECT_DB_READ_DETECTED")),
+      true,
+    );
+    const qualityStrict = computeReport({
+      armADir: qualityA,
+      armBDir: qualityB,
+      strict: true,
+    });
+    assert.equal(qualityStrict.verdict, "INCONCLUSIVE");
+    assert.equal(qualityStrict.exitCode, 1);
+    assert.equal(qualityStrict.incompleteReasons.includes("DATA_QUALITY_VIOLATION"), true);
   });
 
   it("keeps Claude SessionStart unbound manifests visible and silent when no manifest exists", (t) => {

@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 
 import {
   REDACTED_SECRET_PLACEHOLDER,
+  sanitizeHistoryControlChars,
   scanTextForSecrets,
 } from "../../security/index.js";
 import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
@@ -40,7 +41,10 @@ function resolveHistoryBoundScope(options: HistoryReadOptions): BoundScopeResolu
 }
 
 function redactHistoryString(text: string): string {
-  return scanTextForSecrets(text).length > 0 ? REDACTED_SECRET_PLACEHOLDER : text;
+  if (scanTextForSecrets(text).length > 0) {
+    return REDACTED_SECRET_PLACEHOLDER;
+  }
+  return sanitizeHistoryControlChars(text);
 }
 
 function sanitizeHistoryValue(value: unknown, depth = 0): unknown {
@@ -62,7 +66,12 @@ function sanitizeHistoryValue(value: unknown, depth = 0): unknown {
   if (typeof value === "object") {
     const output: Record<string, unknown> = {};
     for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
-      output[key] = sanitizeHistoryValue(nested, depth + 1);
+      Object.defineProperty(output, redactHistoryString(key), {
+        value: sanitizeHistoryValue(nested, depth + 1),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
     return output;
   }
@@ -114,8 +123,8 @@ export function projectAuditEvent(event: AuditEventRecord): HistoryAuditEvent {
     actorType: event.actorType,
     actorId: redactHistoryString(event.actorId),
     sourceOrigin: redactHistoryString(event.sourceOrigin),
-    createdAt: event.createdAt,
-    contentHash: event.contentHash,
+    createdAt: redactHistoryString(event.createdAt),
+    contentHash: redactHistoryString(event.contentHash),
     payload: parseHistoryJson(event.payloadJson),
     before: parseHistoryJson(event.beforeJson),
     after: parseHistoryJson(event.afterJson),
@@ -139,7 +148,7 @@ export function listScopedHandoffs(options: ListScopedHandoffsOptions = {}): {
     const handoffs = store
       .listHandoffs(bound.projectId, bound.scopeId, includeAll)
       .map((handoff) => sanitizeHistoryRecord(handoff));
-    return { scope: bound, includeAll, handoffs };
+    return { scope: sanitizeHistoryRecord(bound), includeAll, handoffs };
   } finally {
     db.close();
   }
@@ -161,9 +170,9 @@ export function getScopedTaskLog(
       throw new EntityNotFoundError("task", options.taskId);
     }
     const events = store
-      .listScopeAuditEvents(bound.projectId, bound.scopeId, options.taskId)
+      .listScopeAuditEvents(bound.projectId, bound.scopeId, options.taskId, "task")
       .map(projectAuditEvent);
-    return { scope: bound, task: sanitizeHistoryRecord(task), events };
+    return { scope: sanitizeHistoryRecord(bound), task: sanitizeHistoryRecord(task), events };
   } finally {
     db.close();
   }
@@ -185,9 +194,9 @@ export function getScopedMemoryHistory(
       throw new EntityNotFoundError("memory", options.entryId);
     }
     const events = store
-      .listAuditEvents(bound.projectId, options.entryId)
+      .listAuditEvents(bound.projectId, options.entryId, "memory")
       .map(projectAuditEvent);
-    return { scope: bound, entry: sanitizeHistoryRecord(entry), events };
+    return { scope: sanitizeHistoryRecord(bound), entry: sanitizeHistoryRecord(entry), events };
   } finally {
     db.close();
   }
@@ -212,7 +221,7 @@ export function listScopedAuditEvents(options: ListScopedAuditEventsOptions = {}
         ? store.listAuditEvents(bound.projectId)
         : store.listScopeAuditEvents(bound.projectId, bound.scopeId)
     ).map(projectAuditEvent);
-    return { scope: bound, allScopes, events };
+    return { scope: sanitizeHistoryRecord(bound), allScopes, events };
   } finally {
     db.close();
   }
@@ -278,11 +287,11 @@ export function listScopedScopes(
       }
     }
     return {
-      projectId,
-      slug: existing.manifest.slug,
-      worktreePath: git.worktreePath,
-      gitRef: git.gitRef,
-      currentScopeId,
+      projectId: redactHistoryString(projectId),
+      slug: redactHistoryString(existing.manifest.slug),
+      worktreePath: redactHistoryString(git.worktreePath),
+      gitRef: redactHistoryString(git.gitRef),
+      currentScopeId: currentScopeId === null ? null : redactHistoryString(currentScopeId),
       scopes,
     };
   } finally {

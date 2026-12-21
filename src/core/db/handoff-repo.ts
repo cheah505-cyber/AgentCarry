@@ -39,6 +39,7 @@ export class HandoffRepository {
     const openQuestions = input.openQuestions ?? "";
     const blockers = input.blockers ?? "";
     const taskId = input.taskId ?? null;
+    const normalizedLessons = (input.lessons ?? []).map((lesson) => lesson.trim());
 
     if (input.tokenCount !== undefined) {
       if (!Number.isSafeInteger(input.tokenCount) || input.tokenCount < 0) {
@@ -85,6 +86,7 @@ export class HandoffRepository {
       blockers,
       tokenCount: enforcedTokenCount,
       actor: actorFingerprint(input.actor),
+      ...(normalizedLessons.length > 0 ? { lessons: normalizedLessons } : {}),
     });
 
     type HandoffTxOutcome =

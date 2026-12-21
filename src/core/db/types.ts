@@ -13,6 +13,8 @@ export type CapsuleState = "active" | "woken" | "superseded";
 
 export const MAX_HANDOFF_TOKENS = 500;
 export const MAX_HANDOFF_BYTES = 16 * 1024;
+export const MAX_HANDOFF_LESSONS = 8;
+export const MAX_HANDOFF_LESSONS_TOTAL_TOKENS = 1200;
 export const MAX_CAPSULE_SUMMARY_TOKENS = 500;
 export const MAX_CAPSULE_SUMMARY_BYTES = 16 * 1024;
 export const DEFAULT_MAX_L1_MEMORY_SLOTS = 12;
@@ -322,8 +324,23 @@ export interface SaveHandoffInput {
   readonly blockers?: string;
   /** Optional caller hint; server always enforces bilingual estimate + byte cap. */
   readonly tokenCount?: number;
+  /** Normalized lesson texts folded into the combined request-level idempotency fingerprint. */
+  readonly lessons?: readonly string[];
   readonly actor: ActorContext;
   readonly idempotencyKey?: string;
+}
+
+export interface SaveHandoffWithLessonsInput extends SaveHandoffInput {
+  /** Bound worktree path used to capture approval-time anchor snapshots for lesson entries. */
+  readonly worktreePath?: string;
+}
+
+export interface HandoffLessonCaptureResult {
+  readonly entryId: string;
+  readonly state: MemoryState;
+  readonly title: string;
+  readonly eventId: string;
+  readonly replayed: boolean;
 }
 
 export interface CreateMemoryEntryInput {

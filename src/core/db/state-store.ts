@@ -1,11 +1,15 @@
 import type { DbAdapter } from "../index.js";
+import { SecurityGateError } from "../../security/index.js";
 import type { VerificationGateErrorCode } from "../verify/policy.js";
+import { buildHandoffLessonFields, validateHandoffLessons } from "../handoff/lessons.js";
 import { StoreCore } from "./audit-repo.js";
 import { CapsuleRepository } from "./capsule-repo.js";
+import { StoreError } from "./errors.js";
 import { HandoffRepository } from "./handoff-repo.js";
 import { MemoryRepository } from "./memory-repo.js";
 import { ProjectRepository } from "./project-repo.js";
 import { TaskRepository } from "./task-repo.js";
+import { normalizeIdempotencyKey } from "./store-helpers.js";
 import type {
   ActorContext,
   AuditEventRecord,
@@ -16,6 +20,7 @@ import type {
   ConfirmMemoryEntryInput,
   CreateMemoryEntryInput,
   CreateTaskInput,
+  HandoffLessonCaptureResult,
   HandoffRecord,
   HibernateProjectInput,
   ListMemoryEntriesFilter,
@@ -33,6 +38,7 @@ import type {
   ReviseMemoryEntryResult,
   RegisterScopeInput,
   SaveHandoffInput,
+  SaveHandoffWithLessonsInput,
   ScopeRecord,
   SetTaskAcceptancePolicyInput,
   TaskRecord,
@@ -58,6 +64,7 @@ export {
 export {
   estimateBilingualTokens,
   estimateProjectedL1RenderedTokens,
+  normalizeIdempotencyKey,
   sha256Hex,
 } from "./store-helpers.js";
 export {
@@ -67,6 +74,8 @@ export {
   MAX_CAPSULE_SUMMARY_BYTES,
   MAX_CAPSULE_SUMMARY_TOKENS,
   MAX_HANDOFF_BYTES,
+  MAX_HANDOFF_LESSONS,
+  MAX_HANDOFF_LESSONS_TOTAL_TOKENS,
   MAX_HANDOFF_TOKENS,
   MAX_MEMORY_BYTES,
   MAX_SINGLE_L1_MEMORY_TOKENS,
@@ -81,6 +90,7 @@ export {
   type ConfirmMemoryEntryInput,
   type CreateMemoryEntryInput,
   type CreateTaskInput,
+  type HandoffLessonCaptureResult,
   type HandoffRecord,
   type HandoffState,
   type HibernateProjectInput,
@@ -103,6 +113,7 @@ export {
   type ReviseMemoryEntryInput,
   type ReviseMemoryEntryResult,
   type SaveHandoffInput,
+  type SaveHandoffWithLessonsInput,
   type ScopeRecord,
   type SetTaskAcceptancePolicyInput,
   type TaskPriority,
@@ -206,6 +217,70 @@ export class AgentCarryStore {
     return this.#handoffs.saveHandoff(input);
   }
 
+  /**
+   * Atomically validates and persists a handoff together with all proposed lesson
+   * memory entries in one SQLite transaction. Any lesson precondition or storage
+   * failure rolls back the handoff and every earlier lesson.
+   */
+  saveHandoffWithLessons(
+    input: SaveHandoffWithLessonsInput,
+  ): MutationResult<HandoffRecord> & { readonly lessons: readonly HandoffLessonCaptureResult[] } {
+    const { worktreePath, ...handoffInput } = input;
+    return this.#core.db.transaction(() => {
+      const validation = validateHandoffLessons({
+        lessons: handoffInput.lessons ?? [],
+        ...(handoffInput.taskId !== undefined ? { taskId: handoffInput.taskId } : {}),
+      });
+      if (!validation.ok) {
+        if (validation.kind === "blocked") {
+          throw new SecurityGateError(
+            validation.securityCode,
+            `Handoff lesson write blocked: ${validation.message}`,
+          );
+        }
+        throw new StoreError(validation.code, validation.message);
+      }
+      const baseKey = normalizeIdempotencyKey(handoffInput.idempotencyKey);
+      const handoff = this.#handoffs.saveHandoff({
+        ...handoffInput,
+        lessons: validation.lessons,
+      });
+      const lessons: HandoffLessonCaptureResult[] = [];
+      for (let i = 0; i < validation.lessons.length; i += 1) {
+        const fields = buildHandoffLessonFields({
+          lesson: validation.lessons[i]!,
+          handoffId: handoff.record.handoffId,
+          eventId: handoff.eventId,
+          ...(handoffInput.taskId !== undefined ? { taskId: handoffInput.taskId } : {}),
+        });
+        const lessonResult = this.#memories.createMemoryEntry({
+          workspaceId: handoffInput.workspaceId ?? "local-default",
+          projectId: handoffInput.projectId,
+          scopeId: handoffInput.scopeId,
+          ...(worktreePath !== undefined ? { worktreePath } : {}),
+          tier: "L1_HOT",
+          category: "friction",
+          title: fields.title,
+          body: fields.body,
+          originWhy: fields.originWhy,
+          extraAnchors: fields.extraAnchors,
+          triggerCond: fields.triggerCond,
+          proposeOnly: true,
+          actor: handoffInput.actor,
+          ...(baseKey !== null ? { idempotencyKey: `${baseKey}:lesson:${i}` } : {}),
+        });
+        lessons.push({
+          entryId: lessonResult.record.entryId,
+          state: lessonResult.record.state,
+          title: lessonResult.record.title,
+          eventId: lessonResult.eventId,
+          replayed: lessonResult.replayed,
+        });
+      }
+      return { ...handoff, lessons };
+    });
+  }
+
   getActiveHandoff(projectId: string, scopeId: string): HandoffRecord | undefined {
     return this.#handoffs.getActiveHandoff(projectId, scopeId);
   }
@@ -278,11 +353,20 @@ export class AgentCarryStore {
     return this.#capsules.listCapsules(projectId);
   }
 
-  listScopeAuditEvents(projectId: string, scopeId: string, entityId?: string): AuditEventRecord[] {
-    return this.#core.listScopeAuditEvents(projectId, scopeId, entityId);
+  listScopeAuditEvents(
+    projectId: string,
+    scopeId: string,
+    entityId?: string,
+    entityType?: AuditEventRecord["entityType"],
+  ): AuditEventRecord[] {
+    return this.#core.listScopeAuditEvents(projectId, scopeId, entityId, entityType);
   }
 
-  listAuditEvents(projectId: string, entityId?: string): AuditEventRecord[] {
-    return this.#core.listAuditEvents(projectId, entityId);
+  listAuditEvents(
+    projectId: string,
+    entityId?: string,
+    entityType?: AuditEventRecord["entityType"],
+  ): AuditEventRecord[] {
+    return this.#core.listAuditEvents(projectId, entityId, entityType);
   }
 }

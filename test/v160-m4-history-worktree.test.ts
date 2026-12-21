@@ -16,6 +16,7 @@ import {
   addScopedTask,
   claimScopedTask,
   initProject,
+  openNodeSqliteAdapter,
   projectAuditEvent,
   resolveBoundScope,
   saveScopedHandoff,
@@ -489,5 +490,213 @@ describe("v1.6 M4: read-only history CLIs, multi-worktree visibility, hook notic
       () => createAgentCarryMcpServer({ cwd: fixture.repo, homeDir: fixture.home }),
       (error: unknown) => error instanceof Error && error.name !== "ScopeNotInitializedError",
     );
+  });
+
+  it("sanitizes all history outputs and keys including Bidi/control chars and filters audit events by entityType", () => {
+    const fixture = createFixture("m4-bidi-entity-type");
+    const rlo = "\u202e";
+    const bel = "\u0007";
+    const secretToken = "ghp_ZyXwVuTsRqPoNmLkJiHgFeDcBa9876";
+
+    addScopedTask({
+      cwd: fixture.repo,
+      homeDir: fixture.home,
+      taskId: "T-BIDI",
+      title: `Task ${rlo}title${bel}clean`,
+      actor: HUMAN_ACTOR,
+    });
+    claimScopedTask({
+      cwd: fixture.repo,
+      homeDir: fixture.home,
+      taskId: "T-BIDI",
+      actor: AGENT_ACTOR,
+    });
+    saveScopedHandoff({
+      cwd: fixture.repo,
+      homeDir: fixture.home,
+      doneSummary: `Done ${rlo}summary${bel}`,
+      nextFirstAction: `Next ${rlo}step`,
+      actor: AGENT_ACTOR,
+    });
+    addScopedMemory({
+      cwd: fixture.repo,
+      homeDir: fixture.home,
+      entryId: "mem_bidi_1",
+      tier: "L1_HOT",
+      category: "decision",
+      title: `Rule ${rlo}title${bel}`,
+      body: `Line1 ${rlo}\nLine2\tTabbed${bel}`,
+      originWhy: `Reason ${rlo}here (task:T-BIDI)`,
+      triggerCond: `src/app.js ${rlo}changes`,
+      actor: HUMAN_ACTOR,
+    });
+
+    const payloadJson = JSON.stringify({
+      [`${rlo}bad${bel}key`]: `value ${rlo}${bel}`,
+      [secretToken]: "secret-in-key",
+      nested: { [`${rlo}inner`]: `nested ${bel}${rlo}` },
+    });
+    const db = openNodeSqliteAdapter(fixture.scope.dbPath);
+    try {
+      const insertEvent = (args: {
+        eventId: string;
+        entityType: "task" | "memory";
+        entityId: string;
+        eventType: string;
+        actorId: string;
+        payload: string;
+      }): void => {
+        db.run(
+          `INSERT INTO audit_events (
+            event_id, workspace_id, project_id, scope_id, entity_type, entity_id,
+            entity_revision, event_type, actor_type, actor_id, source_origin,
+            idempotency_key, request_fingerprint, schema_version,
+            before_json, after_json, payload_json, content_hash, created_at
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            args.eventId,
+            "local-default",
+            fixture.scope.projectId,
+            fixture.scope.scopeId,
+            args.entityType,
+            args.entityId,
+            1,
+            args.eventType,
+            "agent",
+            args.actorId,
+            "test",
+            null,
+            null,
+            8,
+            null,
+            null,
+            args.payload,
+            "0".repeat(64),
+            "2026-12-21T00:00:00.000Z",
+          ],
+        );
+      };
+      insertEvent({
+        eventId: "evt_synth_task_bidi",
+        entityType: "task",
+        entityId: "T-BIDI",
+        eventType: "task.synth",
+        actorId: `agent:${rlo}${bel}x`,
+        payload: payloadJson,
+      });
+      insertEvent({
+        eventId: "evt_synth_memory_wrong_for_task",
+        entityType: "memory",
+        entityId: "T-BIDI",
+        eventType: "memory.synth_wrong",
+        actorId: "agent:test",
+        payload: "{}",
+      });
+      insertEvent({
+        eventId: "evt_synth_memory_bidi",
+        entityType: "memory",
+        entityId: "mem_bidi_1",
+        eventType: "memory.synth",
+        actorId: `agent:${rlo}${bel}y`,
+        payload: payloadJson,
+      });
+      insertEvent({
+        eventId: "evt_synth_task_wrong_for_memory",
+        entityType: "task",
+        entityId: "mem_bidi_1",
+        eventType: "task.synth_wrong",
+        actorId: "agent:test",
+        payload: "{}",
+      });
+    } finally {
+      db.close();
+    }
+
+    const wtBidi = join(fixture.root, `wt-${rlo}-bidi`);
+    runGit(fixture.repo, ["worktree", "add", "-q", "-b", "feat/bidi", wtBidi]);
+    initProject({ cwd: wtBidi, homeDir: fixture.home });
+
+    const outputs = {
+      events: runCliCapture(fixture.repo, fixture.home, ["events", "--jsonl"]),
+      memoryHistory: runCliCapture(fixture.repo, fixture.home, [
+        "memory",
+        "history",
+        "mem_bidi_1",
+        "--json",
+      ]),
+      taskLog: runCliCapture(fixture.repo, fixture.home, ["task", "log", "T-BIDI", "--json"]),
+      handoffList: runCliCapture(fixture.repo, fixture.home, [
+        "handoff",
+        "list",
+        "--all",
+        "--json",
+      ]),
+      scopeList: runCliCapture(wtBidi, fixture.home, ["scope", "list", "--json"]),
+    };
+    for (const [name, result] of Object.entries(outputs)) {
+      assert.equal(result.code, 0, `${name}: ${result.stderr}`);
+      assert.equal(result.stdout.includes(rlo), false, `${name} leaked raw RLO`);
+      assert.equal(result.stdout.includes(bel), false, `${name} leaked raw BEL`);
+      assert.equal(result.stdout.includes(secretToken), false, `${name} leaked secret`);
+    }
+
+    const eventLines = outputs.events.stdout
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const synthTaskEvent = eventLines.find((event) => event.eventId === "evt_synth_task_bidi");
+    assert.ok(synthTaskEvent);
+    const payload = synthTaskEvent.payload as Record<string, unknown>;
+    assert.equal("badkey" in payload, true);
+    assert.equal("[REDACTED_SECRET]" in payload, true);
+    assert.equal(Object.keys(payload).some((key) => key.includes(rlo)), false);
+    assert.equal(String(synthTaskEvent.actorId).includes(rlo), false);
+    assert.equal(Object.keys((payload.nested as Record<string, unknown>) ?? {}).join(), "inner");
+
+    const taskLogJson = JSON.parse(outputs.taskLog.stdout) as {
+      events: { entityType: string; eventId: string }[];
+    };
+    assert.equal(taskLogJson.events.length > 0, true);
+    assert.equal(taskLogJson.events.every((event) => event.entityType === "task"), true);
+    assert.equal(
+      taskLogJson.events.some((event) => event.eventId === "evt_synth_task_bidi"),
+      true,
+    );
+    assert.equal(
+      taskLogJson.events.some((event) => event.eventId === "evt_synth_memory_wrong_for_task"),
+      false,
+    );
+
+    const memoryJson = JSON.parse(outputs.memoryHistory.stdout) as {
+      entry: { title: string; body: string };
+      events: { entityType: string; eventId: string }[];
+    };
+    assert.equal(memoryJson.events.every((event) => event.entityType === "memory"), true);
+    assert.equal(
+      memoryJson.events.some((event) => event.eventId === "evt_synth_memory_bidi"),
+      true,
+    );
+    assert.equal(
+      memoryJson.events.some((event) => event.eventId === "evt_synth_task_wrong_for_memory"),
+      false,
+    );
+    assert.equal(memoryJson.entry.title.includes(rlo), false);
+    assert.equal(memoryJson.entry.body.includes(rlo), false);
+    assert.equal(memoryJson.entry.body.includes("\n"), true);
+    assert.equal(memoryJson.entry.body.includes("\t"), true);
+
+    const handoffJson = JSON.parse(outputs.handoffList.stdout) as {
+      handoffs: { doneSummary: string }[];
+    };
+    assert.equal(handoffJson.handoffs.length > 0, true);
+    assert.equal(handoffJson.handoffs.every((h) => !h.doneSummary.includes(rlo)), true);
+
+    const scopeJson = JSON.parse(outputs.scopeList.stdout) as {
+      worktreePath: string;
+      gitRef: string;
+    };
+    assert.equal(scopeJson.worktreePath.includes(rlo), false);
+    assert.equal(scopeJson.gitRef.includes(rlo), false);
   });
 });

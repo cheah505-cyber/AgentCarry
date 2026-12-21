@@ -42,35 +42,45 @@ export class StoreCore {
   }
 
   /** Scope-isolated audit query for normal runtime/MCP callers. */
-  listScopeAuditEvents(projectId: string, scopeId: string, entityId?: string): AuditEventRecord[] {
+  listScopeAuditEvents(
+    projectId: string,
+    scopeId: string,
+    entityId?: string,
+    entityType?: AuditEventRecord["entityType"],
+  ): AuditEventRecord[] {
+    const where = ["project_id = ?", "scope_id = ?"];
+    const params: string[] = [projectId, scopeId];
     if (entityId) {
-      return this.db
-        .all(
-          "SELECT * FROM audit_events WHERE project_id = ? AND scope_id = ? AND entity_id = ? ORDER BY seq ASC",
-          [projectId, scopeId, entityId],
-        )
-        .map(mapAuditEventRow);
+      where.push("entity_id = ?");
+      params.push(entityId);
+    }
+    if (entityType) {
+      where.push("entity_type = ?");
+      params.push(entityType);
     }
     return this.db
-      .all(
-        "SELECT * FROM audit_events WHERE project_id = ? AND scope_id = ? ORDER BY seq ASC",
-        [projectId, scopeId],
-      )
+      .all(`SELECT * FROM audit_events WHERE ${where.join(" AND ")} ORDER BY seq ASC`, params)
       .map(mapAuditEventRow);
   }
 
   /** Project-wide audit query intended strictly for explicit admin/local inspection. */
-  listAuditEvents(projectId: string, entityId?: string): AuditEventRecord[] {
+  listAuditEvents(
+    projectId: string,
+    entityId?: string,
+    entityType?: AuditEventRecord["entityType"],
+  ): AuditEventRecord[] {
+    const where = ["project_id = ?"];
+    const params: string[] = [projectId];
     if (entityId) {
-      return this.db
-        .all(
-          "SELECT * FROM audit_events WHERE project_id = ? AND entity_id = ? ORDER BY seq ASC",
-          [projectId, entityId],
-        )
-        .map(mapAuditEventRow);
+      where.push("entity_id = ?");
+      params.push(entityId);
+    }
+    if (entityType) {
+      where.push("entity_type = ?");
+      params.push(entityType);
     }
     return this.db
-      .all("SELECT * FROM audit_events WHERE project_id = ? ORDER BY seq ASC", [projectId])
+      .all(`SELECT * FROM audit_events WHERE ${where.join(" AND ")} ORDER BY seq ASC`, params)
       .map(mapAuditEventRow);
   }
 

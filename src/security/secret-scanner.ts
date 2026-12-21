@@ -163,6 +163,23 @@ export function sanitizeMultilineControlChars(text: string): string {
     );
 }
 
+/**
+ * History-output sanitizer: strips ANSI CSI/OSC/DCS/APC/PM/SOS escapes, C0/C1 control
+ * characters, Unicode line/paragraph separators, and bidirectional override/isolate
+ * controls while preserving legal multiline `\n` and `\t`.
+ */
+export function sanitizeHistoryControlChars(text: string): string {
+  return text
+    .replace(/\r\n?/g, "\n")
+    .replace(/\u001b\[[0-?]*[ -/]*[@-~]/g, " ")
+    .replace(/\u001b\][^\u0007\u001b\n]*(?:\u0007|\u001b\\)/g, " ")
+    .replace(/\u001b[PX^_][^\n]*?(?:\u001b\\|\u0007|$)/gm, " ")
+    .replace(
+      /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200e\u200f\u2028\u2029\u202a-\u202e\u2066-\u2069]+/g,
+      "",
+    );
+}
+
 function stripControlsWithoutSpaces(text: string): string {
   return text
     .replace(/\r\n?/g, "\n")

@@ -35,6 +35,15 @@ export const NATIVE_GLOBAL_MCP_HOSTS: readonly NativeGlobalMcpHostId[] = [
   "grok-build",
 ];
 
+/**
+ * Grok Build stays probe-only until its TOML persistence semantics are verified:
+ * automatic global add/remove is disabled while read-only probing and manual
+ * command hints remain available.
+ */
+export function isNativeGlobalMcpAutoWriteHost(hostId: NativeGlobalMcpHostId): boolean {
+  return hostId !== "grok-build";
+}
+
 export type NativeMcpProbeState =
   | "missing"
   | "already_configured"
@@ -92,6 +101,34 @@ function buildVerifiedHostChildEnv(
     return `Environment variable ${varName} redirects ${hostId} config outside expected home directory; refusing unbacked automatic modification.`;
   };
 
+  const checkDefaultXdgConfigHome = (): string | null => {
+    const rawXdg = sourceEnv.XDG_CONFIG_HOME;
+    if (rawXdg === undefined || rawXdg === "") {
+      return null;
+    }
+    if (rawXdg.trim().length === 0) {
+      return `Environment variable XDG_CONFIG_HOME is whitespace-only and ambiguous for ${hostId}; refusing unbacked automatic modification.`;
+    }
+    const resolvedXdg = existsSync(rawXdg) ? resolveCanonicalPath(rawXdg) : resolve(rawXdg);
+    const expectedHomeConfig = join(canonicalHome, ".config");
+    const ambientHome = sourceEnv.HOME;
+    const ambientDefaultConfig =
+      ambientHome && ambientHome.trim().length > 0
+        ? existsSync(join(ambientHome, ".config"))
+          ? resolveCanonicalPath(join(ambientHome, ".config"))
+          : resolve(join(ambientHome, ".config"))
+        : null;
+    const isDefaultXdg =
+      resolvedXdg ===
+        (existsSync(expectedHomeConfig)
+          ? resolveCanonicalPath(expectedHomeConfig)
+          : resolve(expectedHomeConfig)) ||
+      (ambientDefaultConfig !== null && resolvedXdg === ambientDefaultConfig);
+    return isDefaultXdg
+      ? null
+      : `Environment variable XDG_CONFIG_HOME redirects ${hostId} config outside expected home directory; refusing unbacked automatic modification.`;
+  };
+
   if (hostId === "codex-cli") {
     const err = checkRedirect("CODEX_HOME", join(canonicalHome, ".codex"));
     if (err) {
@@ -100,38 +137,16 @@ function buildVerifiedHostChildEnv(
   } else if (hostId === "opencode") {
     const err =
       checkRedirect("OPENCODE_CONFIG") ??
-      checkRedirect("OPENCODE_CONFIG_DIR", join(canonicalHome, ".config", "opencode"));
+      checkRedirect("OPENCODE_CONFIG_DIR", join(canonicalHome, ".config", "opencode")) ??
+      checkDefaultXdgConfigHome();
     if (err) {
       return { ok: false, reason: err };
     }
-    const rawXdg = sourceEnv.XDG_CONFIG_HOME;
-    if (rawXdg !== undefined && rawXdg !== "") {
-      if (rawXdg.trim().length === 0) {
-        return {
-          ok: false,
-          reason:
-            "Environment variable XDG_CONFIG_HOME is whitespace-only and ambiguous for opencode; refusing unbacked automatic modification.",
-        };
-      }
-      const resolvedXdg = existsSync(rawXdg) ? resolveCanonicalPath(rawXdg) : resolve(rawXdg);
-      const expectedHomeConfig = join(canonicalHome, ".config");
-      const ambientHome = sourceEnv.HOME;
-      const ambientDefaultConfig =
-        ambientHome && ambientHome.trim().length > 0
-          ? existsSync(join(ambientHome, ".config"))
-            ? resolveCanonicalPath(join(ambientHome, ".config"))
-            : resolve(join(ambientHome, ".config"))
-          : null;
-      const isDefaultXdg =
-        resolvedXdg === (existsSync(expectedHomeConfig) ? resolveCanonicalPath(expectedHomeConfig) : resolve(expectedHomeConfig)) ||
-        (ambientDefaultConfig !== null && resolvedXdg === ambientDefaultConfig);
-      if (!isDefaultXdg) {
-        return {
-          ok: false,
-          reason:
-            "Environment variable XDG_CONFIG_HOME redirects opencode config outside expected home directory; refusing unbacked automatic modification.",
-        };
-      }
+  } else if (hostId === "antigravity") {
+    const err =
+      checkRedirect("GEMINI_CLI_HOME", canonicalHome) ?? checkDefaultXdgConfigHome();
+    if (err) {
+      return { ok: false, reason: err };
     }
   } else if (hostId === "pi") {
     const err = checkRedirect("PI_CODING_AGENT_DIR", join(canonicalHome, ".pi", "agent"));
@@ -1041,6 +1056,14 @@ export function applyNativeHostMcpAdd(args: {
     );
   }
   const addSpec = getNativeMcpAddArgs(args.hostId, args.command);
+  if (!isNativeGlobalMcpAutoWriteHost(args.hostId)) {
+    return {
+      ok: false,
+      failureKind: "manual",
+      detail: `Automatic global MCP management is disabled for ${args.hostId} pending verified host config persistence; run \`${addSpec.display}\` manually.`,
+      manualCommand: addSpec.display,
+    };
+  }
   const envRes = buildVerifiedHostChildEnv(args.hostId, args.homeDir, args.env);
   if (!envRes.ok) {
     return {
@@ -1139,6 +1162,38 @@ function isExactManagedOpenCodeEntry(entry: unknown, expectedCommand: string): b
   return matchesExpectedAcCommand(obj.command, obj.args, expectedCommand);
 }
 
+export function verifyOpenCodeRemovalContent(
+  raw: string,
+  expectedRoot: Record<string, unknown>,
+): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
+  const parsed = parseStrictJsonObjectNoDuplicates(raw);
+  if (!parsed) {
+    return { ok: false, reason: "OpenCode config read-back is not strict JSON." };
+  }
+  const mcp = parsed.mcp;
+  if (!mcp || typeof mcp !== "object" || Array.isArray(mcp)) {
+    return { ok: false, reason: "OpenCode config read-back is missing the mcp object." };
+  }
+  const mcpObj = mcp as Record<string, unknown>;
+  const servers =
+    mcpObj.servers && typeof mcpObj.servers === "object" && !Array.isArray(mcpObj.servers)
+      ? (mcpObj.servers as Record<string, unknown>)
+      : null;
+  if (
+    Object.prototype.hasOwnProperty.call(mcpObj, "agentcarry") ||
+    (servers !== null && Object.prototype.hasOwnProperty.call(servers, "agentcarry"))
+  ) {
+    return { ok: false, reason: 'OpenCode config read-back still contains "agentcarry".' };
+  }
+  if (JSON.stringify(parsed) !== JSON.stringify(expectedRoot)) {
+    return {
+      ok: false,
+      reason: "OpenCode config read-back does not match the expected post-removal content.",
+    };
+  }
+  return { ok: true };
+}
+
 export function applyNativeHostMcpRemove(args: {
   readonly hostId: NativeGlobalMcpHostId;
   readonly binaryPath: string;
@@ -1154,6 +1209,16 @@ export function applyNativeHostMcpRemove(args: {
     throw new Error(
       "GLOBAL_WRITE_NOT_APPROVED: Refusing to invoke native host MCP remove without explicit human approval.",
     );
+  }
+  const removeSpecForCapability = getNativeMcpRemoveArgs(args.hostId);
+  if (!isNativeGlobalMcpAutoWriteHost(args.hostId)) {
+    const display = removeSpecForCapability?.display ?? `${args.hostId} MCP remove`;
+    return {
+      ok: false,
+      failureKind: "manual",
+      detail: `Automatic global MCP management is disabled for ${args.hostId} pending verified host config persistence; remove manually via \`${display}\`.`,
+      manualCommand: display,
+    };
   }
   const envRes = buildVerifiedHostChildEnv(args.hostId, args.homeDir, args.env);
   if (!envRes.ok) {
@@ -1275,9 +1340,28 @@ export function applyNativeHostMcpRemove(args: {
         backupRun: args.backupRun,
         actionId: args.actionId,
       });
+      let readBack;
+      try {
+        readBack = readRegularFileSnapshotUnderRoot(canonicalHome, relTarget);
+      } catch {
+        return {
+          ok: false,
+          failureKind: "execution_failed",
+          detail:
+            "Unable to read back opencode.json after removal; inspect manually before retrying.",
+        };
+      }
+      const readBackCheck = verifyOpenCodeRemovalContent(readBack.content, nextRoot);
+      if (!readBackCheck.ok) {
+        return {
+          ok: false,
+          failureKind: "execution_failed",
+          detail: `OpenCode read-back failed after removal (${readBackCheck.reason}); inspect manually before retrying.`,
+        };
+      }
       return {
         ok: true,
-        detail: 'Removed matching "agentcarry" MCP entry from OpenCode global config (backup saved).',
+        detail: 'Removed matching "agentcarry" MCP entry from OpenCode global config (backup saved, read-back verified).',
       };
     } catch {
       return {

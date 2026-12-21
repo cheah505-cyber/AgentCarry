@@ -5,6 +5,7 @@ import {
   SUPPORTED_SETUP_HOSTS,
   applySetup,
   inspectSetup,
+  isNativeGlobalMcpHost,
   sanitizeSetupInspectForJson,
   uninstallSetup,
   validateSetupCommand,
@@ -277,24 +278,48 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
   try {
     if (parsed.values.uninstall) {
       let globalWriteApproved = false;
+      let approvedPlan: SetupInspectResult | undefined;
       if (parsed.values.global) {
+        const preview = inspectSetup({
+          ...setupOptions,
+          includeGlobal: true,
+          probeGlobalHosts: true,
+        });
+        const globalHostActions = preview.actions.filter(
+          (action) => action.hostId !== undefined && isNativeGlobalMcpHost(action.hostId),
+        );
+        const targetDetails = globalHostActions.map(
+          (action) =>
+            `${action.hostId}: ${action.targetPath} [${action.status}]${action.manualCommand ? ` (manual: ${action.manualCommand})` : ""}`,
+        );
+        const configuredCount = globalHostActions.filter(
+          (action) => action.status === "already_configured",
+        ).length;
         const confirmFn = io.confirmHumanApproval ?? ((req) => defaultConfirmHumanApproval(req, io));
         const approved = confirmFn({
           action: "setup.uninstall.global",
-          summary: "Remove AgentCarry MCP registrations from detected global AI coding hosts",
+          summary:
+            configuredCount > 0
+              ? `Remove AgentCarry MCP registrations from ${configuredCount} configured global host(s) shown in the inspected preview`
+              : "Confirm global uninstall scope (no automatic global host removals planned)",
           details: [
             "Removes only matching \"agentcarry\" MCP entries via host native CLIs (backups saved with 0600 permissions).",
             "Does not delete .agentcarry/ or local SQLite databases.",
+            ...(targetDetails.length > 0
+              ? targetDetails
+              : ["No native global host MCP targets were detected in this read-only preview."]),
           ],
         });
         if (!approved) {
           return 1;
         }
+        approvedPlan = preview;
         globalWriteApproved = true;
       }
 
       const uninstalled = uninstallSetup({
         ...setupOptions,
+        ...(approvedPlan ? { approvedPlan } : {}),
         ...(globalWriteApproved ? { globalWriteApproved: true } : {}),
       });
       if (parsed.values.json) {

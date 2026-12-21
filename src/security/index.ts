@@ -3,6 +3,7 @@ export {
   REDACTED_SECRET_PLACEHOLDER,
   SECRET_PATTERNS,
   projectSafeVerificationOutput,
+  sanitizeHistoryControlChars,
   sanitizeMultilineControlChars,
   sanitizeSafeErrorMessage,
   sanitizeTerminalInline,

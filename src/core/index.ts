@@ -68,6 +68,8 @@ export {
   MAX_CAPSULE_SUMMARY_BYTES,
   MAX_CAPSULE_SUMMARY_TOKENS,
   MAX_HANDOFF_BYTES,
+  MAX_HANDOFF_LESSONS,
+  MAX_HANDOFF_LESSONS_TOTAL_TOKENS,
   MAX_HANDOFF_TOKENS,
   MAX_MEMORY_BYTES,
   MAX_SINGLE_L1_MEMORY_TOKENS,
@@ -88,6 +90,7 @@ export {
   type CompleteTaskInput,
   type CreateMemoryEntryInput,
   type CreateTaskInput,
+  type HandoffLessonCaptureResult,
   type HandoffRecord,
   type HandoffState,
   type HibernateProjectInput,
@@ -107,6 +110,7 @@ export {
   type RegisterProjectInput,
   type RegisterScopeInput,
   type SaveHandoffInput,
+  type SaveHandoffWithLessonsInput,
   type ScopeRecord,
   type SetTaskAcceptancePolicyInput,
   type TaskPriority,
@@ -340,6 +344,7 @@ export {
   listScopedTasks,
   resumeScopedTask,
   saveScopedHandoff,
+  saveScopedHandoffWithLessons,
   setScopedTaskPolicy,
   showScopedHandoff,
   showScopedTask,
@@ -352,6 +357,7 @@ export {
   type CompleteScopedTaskOptions,
   type ResumeScopedTaskOptions,
   type SaveScopedHandoffOptions,
+  type SaveScopedHandoffWithLessonsOptions,
   type ScopedCommandBaseOptions,
   type SetScopedTaskPolicyOptions,
   type SuspendScopedTaskOptions,
@@ -359,6 +365,12 @@ export {
   type VerifyScopedTaskOptions,
   type VerifyScopedTaskResult,
 } from "./verify/workflow.js";
+export {
+  buildHandoffLessonFields,
+  validateHandoffLessons,
+  type HandoffLessonFields,
+  type HandoffLessonValidationResult,
+} from "./handoff/lessons.js";
 export {
   lintScopedMemories,
   type LintScopedMemoriesOptions,

@@ -38,6 +38,19 @@ export function record(identity, action, result = 'ok') {
   });
 }
 
+// Telemetry and temp-cleanup failures must never mask the wrapped host's real exit status.
+function warnIsolated(context) {
+  process.stderr.write(`[dogfood] isolated failure: ${context}\n`);
+}
+
+function safeRecord(identity, action, result = 'ok') {
+  try {
+    record(identity, action, result);
+  } catch {
+    warnIsolated(`failed to record "${action}" event`);
+  }
+}
+
 // Which process, on which boot, holds a launch. report() uses it to settle launches that never wrote an end
 // record (SIGKILL, crash, power loss) without writing to the journal. Linux only; elsewhere they stay open.
 function processMark() {
@@ -144,12 +157,12 @@ export function forward(file) {
   const child = spawnSync(file, args, { stdio: 'inherit' });
   if (['prime', 'verify', 'task done', 'handoff save'].includes(action) && !args.some(a => ['--help', '-h', '--version'].includes(a))) {
     const { AC_DOGFOOD_HOST, AC_DOGFOOD_RUN, OPENCODE_SESSION_ID } = process.env;
-    record(sample(AC_DOGFOOD_HOST, AC_DOGFOOD_RUN, process.cwd(), 'launch'), action, child.status === 0 ? 'ok' : 'failed');
+    safeRecord(sample(AC_DOGFOOD_HOST, AC_DOGFOOD_RUN, process.cwd(), 'launch'), action, child.status === 0 ? 'ok' : 'failed');
     // OpenCode exposes both values in its shell environment, so a wrapped AC call can link the session even
     // when the plugin is stale or the session ran no shell hook that carried the launch id.
     if (AC_DOGFOOD_HOST === 'opencode' && AC_DOGFOOD_RUN && OPENCODE_SESSION_ID) {
       const identity = sample('opencode', OPENCODE_SESSION_ID, process.cwd());
-      if (identity.launch) record(identity, 'link');
+      if (identity.launch) safeRecord(identity, 'link');
     }
   }
   finish(child);
@@ -166,16 +179,20 @@ function run(command, args) {
   let child;
   try {
     makeWrappers(bin);
-    record({ ...identity, ...processMark() }, 'start');
+    safeRecord({ ...identity, ...processMark() }, 'start');
     for (const signal of SIGNALS) process.on(signal, hold);
     child = spawnSync(command, args, { stdio: 'inherit', env: {
       ...process.env, PATH: bin + delimiter + process.env.PATH, AC_DOGFOOD_HOST: identity.host, AC_DOGFOOD_RUN: id,
     } });
     // Ctrl+C or a closed pane is how agents normally go away; only exit codes count as failures.
-    record(identity, 'end', child.signal ? 'signaled' : child.status === 0 ? 'ok' : 'failed');
+    safeRecord(identity, 'end', child.signal ? 'signaled' : child.status === 0 ? 'ok' : 'failed');
   } finally {
     for (const signal of SIGNALS) process.removeListener(signal, hold);
-    rmSync(bin, { recursive: true, force: true });
+    try {
+      rmSync(bin, { recursive: true, force: true });
+    } catch {
+      warnIsolated('failed to clean up temporary launcher directory');
+    }
   }
   finish(child);
 }

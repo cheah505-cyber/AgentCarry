@@ -41,6 +41,7 @@ function normalizeString(value, fallback) {
 }
 
 const KNOWN_BUILD_DIGEST_SCHEMES = new Set(["dist-tree-v1", "single-file-v1"]);
+const HEX64_RE = /^[0-9a-f]{64}$/i;
 
 const REQUIRED_MATRICES = {
   v15: V15_COUNTERFACTUAL_MATRIX,
@@ -116,6 +117,8 @@ function loadArmRuns(armLabel, rootDir) {
           ? "unknown"
           : null;
     const directDbReadDetected = Boolean(report.traceAnalysis?.directDbReadDetected);
+    const rawOutcomePassed = report.outcome?.passed;
+    const outcomeSchemaValid = typeof rawOutcomePassed === "boolean";
     entries.push({
       arm: armLabel,
       experimentArm,
@@ -130,7 +133,9 @@ function loadArmRuns(armLabel, rootDir) {
       modelTag,
       repeat,
       key,
-      passed: Boolean(report.outcome?.passed),
+      passed: outcomeSchemaValid ? rawOutcomePassed : false,
+      outcomeSchemaValid,
+      outcomePassedType: rawOutcomePassed === null ? "null" : typeof rawOutcomePassed,
       infraError,
       acVersion: traceData?.acVersion ?? report.acVersion ?? null,
       acBinPath,
@@ -171,6 +176,8 @@ export function computeFourCellReport({
   const unpaired = [];
   const duplicateKeys = [];
   const dataQualityWarnings = [];
+  const invalidScores = [];
+  let hasDataQualityViolation = false;
   const groupsA = new Map();
   const groupsB = new Map();
   const allByKeyA = new Map();
@@ -180,12 +187,23 @@ export function computeFourCellReport({
     const allList = allByKeyA.get(run.key) ?? [];
     allList.push(run);
     allByKeyA.set(run.key, allList);
+    if (!run.outcomeSchemaValid) {
+      invalidScores.push({
+        arm: "A",
+        runId: run.runId,
+        scenarioId: run.scenarioId,
+        experimentArm: run.experimentArm,
+        outcomePassedType: run.outcomePassedType,
+      });
+    }
     if (run.hostModeMismatch) {
+      hasDataQualityViolation = true;
       dataQualityWarnings.push(
         `Arm A run ${run.runId}: planned hostMode=${run.plannedHostMode} disagrees with trace hostMode=${run.hostMode}`,
       );
     }
     if (run.directDbReadDetected) {
+      hasDataQualityViolation = true;
       dataQualityWarnings.push(
         `DIRECT_DB_READ_DETECTED: Arm A run ${run.runId} executed a command inspecting AgentCarry SQLite state directly.`,
       );
@@ -212,12 +230,23 @@ export function computeFourCellReport({
     const allList = allByKeyB.get(run.key) ?? [];
     allList.push(run);
     allByKeyB.set(run.key, allList);
+    if (!run.outcomeSchemaValid) {
+      invalidScores.push({
+        arm: "B",
+        runId: run.runId,
+        scenarioId: run.scenarioId,
+        experimentArm: run.experimentArm,
+        outcomePassedType: run.outcomePassedType,
+      });
+    }
     if (run.hostModeMismatch) {
+      hasDataQualityViolation = true;
       dataQualityWarnings.push(
         `Arm B run ${run.runId}: planned hostMode=${run.plannedHostMode} disagrees with trace hostMode=${run.hostMode}`,
       );
     }
     if (run.directDbReadDetected) {
+      hasDataQualityViolation = true;
       dataQualityWarnings.push(
         `DIRECT_DB_READ_DETECTED: Arm B run ${run.runId} executed a command inspecting AgentCarry SQLite state directly.`,
       );
@@ -369,12 +398,12 @@ export function computeFourCellReport({
   // cannot be proven comparable (two unknown hashes may come from entry-only vs dist-tree runners)
   // and must fail closed unless `--allow-same-binary` is explicitly set.
   const hasComparableKnownScheme = (p) =>
-    Boolean(
-      p.acBinSha256A &&
-        p.acBinSha256B &&
-        p.acBuildDigestSchemeA === p.acBuildDigestSchemeB &&
-        KNOWN_BUILD_DIGEST_SCHEMES.has(p.acBuildDigestSchemeA),
-    );
+    typeof p.acBinSha256A === "string" &&
+    HEX64_RE.test(p.acBinSha256A) &&
+    typeof p.acBinSha256B === "string" &&
+    HEX64_RE.test(p.acBinSha256B) &&
+    p.acBuildDigestSchemeA === p.acBuildDigestSchemeB &&
+    KNOWN_BUILD_DIGEST_SCHEMES.has(p.acBuildDigestSchemeA);
   const incompatibleDigestSchemePairs = pairs.filter(
     (p) => p.acBinSha256A && p.acBinSha256B && !hasComparableKnownScheme(p),
   );
@@ -444,6 +473,10 @@ export function computeFourCellReport({
   const validPairCount = pairs.length;
   const rescoredCount = [...runsA, ...runsB].filter((r) => r.rescored).length;
 
+  const armAShaValues = new Set(pairs.map((p) => p.acBinSha256A));
+  const armBShaValues = new Set(pairs.map((p) => p.acBinSha256B));
+  const mixedBuildWithinArm =
+    pairs.length > 0 && (armAShaValues.size !== 1 || armBShaValues.size !== 1);
   const incompleteReasons = [];
   if (validPairCount === 0) incompleteReasons.push("NO_VALID_PAIRS");
   if (duplicateKeys.length > 0) incompleteReasons.push("DUPLICATE_PAIRING_KEY");
@@ -453,8 +486,27 @@ export function computeFourCellReport({
     incompleteReasons.push("CANDIDATE_MISSING_WHERE_BASELINE_PASSED");
   }
   if (strict && oldPassTotal === 0) incompleteReasons.push("NO_BASELINE_PASSING_RUNS");
+  if (strict && !allowSameBinary && mixedBuildWithinArm) {
+    incompleteReasons.push("MIXED_BUILD_WITHIN_ARM");
+  }
+  if (strict && invalidScores.length > 0) {
+    incompleteReasons.push("INVALID_SCORE_SCHEMA");
+  }
+  if (strict && hasDataQualityViolation) {
+    incompleteReasons.push("DATA_QUALITY_VIOLATION");
+  }
   if (strict && !allowSameBinary && !hasGlobalDistinctBuild) {
     incompleteReasons.push("UNPROVEN_DISTINCT_BUILD_DIGESTS");
+  }
+  if (invalidScores.length > 0) {
+    warnings.push(
+      `INVALID_SCORE_SCHEMA: ${invalidScores.length} cached score report(s) have a non-boolean outcome.passed value.`,
+    );
+  }
+  if (hasDataQualityViolation && !strict) {
+    warnings.push(
+      "DATA_QUALITY_VIOLATION: trace hostMode mismatch or direct SQLite inspection was detected; strict mode rejects this evidence.",
+    );
   }
 
   const missingRequiredMatrix = [];
@@ -531,6 +583,7 @@ export function computeFourCellReport({
     acVersions: { armA: armAVersions, armB: armBVersions },
     warnings,
     pairs,
+    invalidScores,
     exitCode,
   };
 }

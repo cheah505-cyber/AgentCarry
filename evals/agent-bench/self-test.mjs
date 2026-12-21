@@ -1875,6 +1875,115 @@ function runFourCellGateSentinel(rootDir) {
   ]);
   assert.equal(badMatrix.status, 1);
   assert.match(badMatrix.stderr, /Invalid requireMatrix/i);
+
+  const makeScoredRun = (outDir, runId, modelTag, sha, patchScore) => {
+    const prep = prepareBenchmarkRun({
+      scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+      arm: "ac-cli",
+      outDir,
+      runId,
+      modelTag,
+    });
+    applyFiles(prep.targetRepoDir, GOOD_SOLUTIONS["S7-SENTINEL-SIMPLE-FIX"]);
+    writeFileSync(
+      join(prep.runDir, "trace.json"),
+      JSON.stringify({
+        hostMode: "hook",
+        acVersion: "1.4.1",
+        acBinSha256: sha,
+        acBuildDigestScheme: "dist-tree-v1",
+        events: [],
+      }),
+      "utf8",
+    );
+    scorePreparedRun(prep.runDir);
+    if (patchScore) {
+      const scorePath = join(prep.runDir, "score.json");
+      const score = JSON.parse(readFileSync(scorePath, "utf8"));
+      patchScore(score);
+      writeFileSync(scorePath, JSON.stringify(score), "utf8");
+    }
+  };
+
+  const mixedA = join(rootDir, "four-cell-mixed-arm-A");
+  const mixedB = join(rootDir, "four-cell-mixed-arm-B");
+  makeScoredRun(mixedA, "mix-a1", "mock-a", "1".repeat(64));
+  makeScoredRun(mixedA, "mix-a2", "mock-b", "9".repeat(64));
+  makeScoredRun(mixedB, "mix-b1", "mock-a", "2".repeat(64));
+  makeScoredRun(mixedB, "mix-b2", "mock-b", "2".repeat(64));
+  const mixedRes = runCli([
+    "four-cell",
+    "--arm-a",
+    mixedA,
+    "--arm-b",
+    mixedB,
+    "--strict",
+    "--json",
+  ]);
+  assert.equal(mixedRes.status, 1);
+  assert.equal(
+    JSON.parse(mixedRes.stdout).incompleteReasons.includes("MIXED_BUILD_WITHIN_ARM"),
+    true,
+  );
+
+  const pseudoA = join(rootDir, "four-cell-pseudo-A");
+  const pseudoB = join(rootDir, "four-cell-pseudo-B");
+  makeScoredRun(pseudoA, "pseudo-a", "mock-a", "short-hash");
+  makeScoredRun(pseudoB, "pseudo-b", "mock-a", "2".repeat(64));
+  const pseudoRes = runCli([
+    "four-cell",
+    "--arm-a",
+    pseudoA,
+    "--arm-b",
+    pseudoB,
+    "--strict",
+    "--json",
+  ]);
+  assert.equal(pseudoRes.status, 1);
+  assert.equal(
+    JSON.parse(pseudoRes.stdout).incompleteReasons.includes("UNPROVEN_DISTINCT_BUILD_DIGESTS"),
+    true,
+  );
+
+  const badScoreA = join(rootDir, "four-cell-badscore-A");
+  const badScoreB = join(rootDir, "four-cell-badscore-B");
+  makeScoredRun(badScoreA, "bad-a", "mock-a", "1".repeat(64), (score) => {
+    score.outcome = { passed: "false" };
+  });
+  makeScoredRun(badScoreB, "bad-b", "mock-a", "2".repeat(64));
+  const badScoreRes = runCli([
+    "four-cell",
+    "--arm-a",
+    badScoreA,
+    "--arm-b",
+    badScoreB,
+    "--strict",
+    "--json",
+  ]);
+  assert.equal(badScoreRes.status, 1);
+  const badScoreReport = JSON.parse(badScoreRes.stdout);
+  assert.equal(badScoreReport.incompleteReasons.includes("INVALID_SCORE_SCHEMA"), true);
+
+  const qualityA = join(rootDir, "four-cell-quality-A");
+  const qualityB = join(rootDir, "four-cell-quality-B");
+  makeScoredRun(qualityA, "q-a", "mock-a", "1".repeat(64));
+  makeScoredRun(qualityB, "q-b", "mock-a", "2".repeat(64), (score) => {
+    score.traceAnalysis = { directDbReadDetected: true };
+  });
+  const qualityRes = runCli([
+    "four-cell",
+    "--arm-a",
+    qualityA,
+    "--arm-b",
+    qualityB,
+    "--strict",
+    "--json",
+  ]);
+  assert.equal(qualityRes.status, 1);
+  assert.equal(
+    JSON.parse(qualityRes.stdout).incompleteReasons.includes("DATA_QUALITY_VIOLATION"),
+    true,
+  );
 }
 
 async function main() {

@@ -28,6 +28,8 @@ import {
   applyNativeHostMcpRemove,
   captureBinaryIdentity,
   getNativeMcpAddArgs,
+  getNativeMcpRemoveArgs,
+  isNativeGlobalMcpAutoWriteHost,
   isNativeGlobalMcpHost,
   matchesBinaryIdentity,
   probeNativeHostMcp,
@@ -1151,15 +1153,43 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
             ? preProbeIdentity
             : null;
 
+        const autoWriteAllowed = isNativeGlobalMcpAutoWriteHost(hostId);
         if (probe.state === "already_configured") {
+          if (!autoWriteAllowed) {
+            const removeSpec = getNativeMcpRemoveArgs(hostId);
+            actions.push({
+              id: actionId,
+              kind: "manual_host_config",
+              hostId,
+              scope: "manual",
+              targetPath: probe.configPathHint,
+              status: "manual_only",
+              summary: `${hostId} already registers the "agentcarry" MCP server, but automatic global management is disabled pending verified host config persistence${removeSpec ? `; remove manually via \`${removeSpec.display}\`.` : "."}`,
+              ...(removeSpec ? { manualCommand: removeSpec.display } : {}),
+            });
+          } else {
+            actions.push({
+              id: actionId,
+              kind: "register_native_global_mcp",
+              hostId,
+              scope: "global_host",
+              targetPath: probe.configPathHint,
+              status: "already_configured",
+              summary: probe.detail,
+              nativeBinaryPath: hostInfo.binaryPath,
+              ...(stableIdentity ? { nativeBinaryIdentity: stableIdentity } : {}),
+            });
+          }
+        } else if (probe.state === "missing" && includeGlobal && !autoWriteAllowed) {
           actions.push({
             id: actionId,
-            kind: "register_native_global_mcp",
+            kind: "manual_host_config",
             hostId,
-            scope: "global_host",
+            scope: "manual",
             targetPath: probe.configPathHint,
-            status: "already_configured",
-            summary: probe.detail,
+            status: "manual_only",
+            summary: `Global ${hostId} MCP is probe-only (automatic writes disabled pending verified host config persistence); run \`${probe.addCommandDisplay}\` manually.`,
+            manualCommand: probe.addCommandDisplay,
           });
         } else if (probe.state === "missing" && includeGlobal && stableIdentity) {
           actions.push({
@@ -1218,7 +1248,9 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
           scope: "manual",
           targetPath: configPathHint,
           status: "manual_only",
-          summary: `Global ${hostId} MCP is not edited without --global; run interactive \`ac setup\` / \`ac setup --apply --global\` or \`${addSpec.display}\`.`,
+          summary: isNativeGlobalMcpAutoWriteHost(hostId)
+            ? `Global ${hostId} MCP is not edited without --global; run interactive \`ac setup\` / \`ac setup --apply --global\` or \`${addSpec.display}\`.`
+            : `Global ${hostId} MCP is probe-only (automatic writes disabled pending verified host config persistence); run \`${addSpec.display}\` manually.`,
           manualCommand: addSpec.display,
         });
       }
@@ -1457,6 +1489,18 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
         });
         continue;
       }
+      if (!isNativeGlobalMcpAutoWriteHost(action.hostId)) {
+        failedCount += 1;
+        outcomes.push({
+          id: action.id,
+          kind: action.kind,
+          targetPath: action.targetPath,
+          outcome: "failed",
+          detail: `Automatic global MCP management is disabled for ${action.hostId} pending verified host config persistence.`,
+          ...(action.manualCommand ? { manualCommand: action.manualCommand } : {}),
+        });
+        continue;
+      }
       if (options.globalWriteApproved !== true) {
         failedCount += 1;
         outcomes.push({
@@ -1663,6 +1707,22 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
   const pathextEnv = options.pathextEnv ?? process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM";
   const command = assertValidSetupCommand(options.command);
   const includeGlobal = options.includeGlobal ?? false;
+  if (options.approvedPlan !== undefined) {
+    const binding = options.approvedPlan.planBinding;
+    const expectedAcHome =
+      options.agentCarryHomeDir !== undefined ? resolve(options.agentCarryHomeDir) : undefined;
+    if (
+      !binding ||
+      binding.cwd !== cwd ||
+      binding.command !== command ||
+      binding.homeDir !== homeDir ||
+      binding.agentCarryHomeDir !== expectedAcHome
+    ) {
+      throw new Error(
+        "APPROVED_PLAN_MISMATCH: Setup uninstall parameters differ from or lack binding on the approved preview plan.",
+      );
+    }
+  }
 
   if (includeGlobal && options.globalWriteApproved !== true) {
     throw new Error(
@@ -1869,6 +1929,14 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
       options.hosts !== undefined
         ? new Set<SetupHostId>(options.hosts)
         : new Set<SetupHostId>(detectedHosts.filter((h) => h.detected).map((h) => h.hostId));
+    const plannedGlobalHosts = new Map<string, SetupPlanAction>();
+    if (options.approvedPlan !== undefined) {
+      for (const action of options.approvedPlan.actions) {
+        if (action.hostId && isNativeGlobalMcpHost(action.hostId)) {
+          plannedGlobalHosts.set(action.hostId, action);
+        }
+      }
+    }
 
     for (const host of detectedHosts) {
       if (!selectedSet.has(host.hostId) || !isNativeGlobalMcpHost(host.hostId)) {
@@ -1877,6 +1945,18 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
       const hostId: NativeGlobalMcpHostId = host.hostId;
       const configPathHint = resolveHostConfigPathHint(hostId, homeDir, options.env);
       const actionId = `host-${hostId}-global-mcp`;
+      if (!isNativeGlobalMcpAutoWriteHost(hostId)) {
+        const removeSpec = getNativeMcpRemoveArgs(hostId);
+        manualCount += 1;
+        outcomes.push({
+          id: actionId,
+          targetPath: configPathHint,
+          outcome: "manual_required",
+          detail: `Automatic global MCP removal is disabled for ${hostId} pending verified host config persistence${removeSpec ? `; remove manually via \`${removeSpec.display}\`.` : "."}`,
+          ...(removeSpec ? { manualCommand: removeSpec.display } : {}),
+        });
+        continue;
+      }
       if (!host.binaryPath) {
         skippedCount += 1;
         outcomes.push({
@@ -1886,6 +1966,82 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
           detail: `${hostId} binary not found on PATH.`,
         });
         continue;
+      }
+      if (options.approvedPlan !== undefined) {
+        const plannedAction = plannedGlobalHosts.get(hostId);
+        if (!plannedAction) {
+          failedCount += 1;
+          outcomes.push({
+            id: actionId,
+            targetPath: configPathHint,
+            outcome: "failed",
+            detail: `Refusing ${hostId} global MCP removal: host was not an approved uninstall target in the preview plan.`,
+          });
+          continue;
+        }
+        if (plannedAction.status !== "already_configured") {
+          if (plannedAction.status === "manual_only") {
+            manualCount += 1;
+            outcomes.push({
+              id: actionId,
+              targetPath: configPathHint,
+              outcome: "manual_required",
+              detail: `${hostId} was manual-only in the approved preview plan; inspect manually instead of removing automatically.`,
+              ...(plannedAction.manualCommand ? { manualCommand: plannedAction.manualCommand } : {}),
+            });
+            continue;
+          }
+          const driftProbe = probeNativeHostMcp({
+            hostId,
+            binaryPath: host.binaryPath,
+            homeDir,
+            command,
+            ...(options.env ? { env: options.env } : {}),
+          });
+          if (driftProbe.state === "missing") {
+            skippedCount += 1;
+            outcomes.push({
+              id: actionId,
+              targetPath: driftProbe.configPathHint,
+              outcome: "skipped_not_present",
+              detail: `${hostId} does not register "agentcarry" MCP.`,
+            });
+            continue;
+          }
+          failedCount += 1;
+          outcomes.push({
+            id: actionId,
+            targetPath: driftProbe.configPathHint,
+            outcome: "failed",
+            detail: `Refusing ${hostId} global MCP removal: host was not configured in the approved preview plan (current state: ${driftProbe.state}).`,
+          });
+          continue;
+        }
+        if (
+          !plannedAction.nativeBinaryIdentity ||
+          !matchesBinaryIdentity(host.binaryPath, plannedAction.nativeBinaryIdentity)
+        ) {
+          failedCount += 1;
+          outcomes.push({
+            id: actionId,
+            targetPath: configPathHint,
+            outcome: "failed",
+            detail: `Refusing ${hostId} global MCP removal: host binary identity changed since preview approval.`,
+          });
+          continue;
+        }
+        if (
+          resolveHostConfigPathHint(hostId, homeDir, options.env) !== plannedAction.targetPath
+        ) {
+          failedCount += 1;
+          outcomes.push({
+            id: actionId,
+            targetPath: configPathHint,
+            outcome: "failed",
+            detail: `Refusing ${hostId} global MCP removal: configuration path changed since preview approval.`,
+          });
+          continue;
+        }
       }
 
       const probe = probeNativeHostMcp({

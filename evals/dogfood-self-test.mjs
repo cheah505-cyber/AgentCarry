@@ -121,12 +121,39 @@ test('refuses a symlink journal before writing to its target', t => {
     t.skip('[win32-skip] requires non-admin POSIX symlink creation semantics');
     return;
   }
-  const { run, dir, root, ac } = fixture(t);
+  const { env, dir, root, ac } = fixture(t);
   mkdirSync(ac);
   const target = join(root, 'untouched');
   writeFileSync(target, 'original');
   symlinkSync(target, join(ac, 'dogfood-14d.jsonl'));
-  run([script, 'run', process.execPath, '--version'], dir, 1);
+  const res = spawnSync(process.execPath, [script, 'run', process.execPath, '-e', 'process.exit(0)'], {
+    env, cwd: dir, encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(res.status, 0, res.stderr);
+  assert.match(res.stderr, /\[dogfood\] isolated failure/);
+  assert.equal(readFileSync(target, 'utf8'), 'original');
+});
+
+test('wrapper preserves the wrapped host exit code when telemetry recording fails', t => {
+  if (process.platform === 'win32') {
+    t.skip('[win32-skip] requires non-admin POSIX symlink creation semantics');
+    return;
+  }
+  const { env, dir, root, ac } = fixture(t);
+  mkdirSync(ac);
+  const target = join(root, 'untouched');
+  writeFileSync(target, 'original');
+  symlinkSync(target, join(ac, 'dogfood-14d.jsonl'));
+  for (const exitCode of [0, 42]) {
+    const res = spawnSync(
+      process.execPath,
+      [script, 'run', process.execPath, '-e', `process.exit(${exitCode})`],
+      { env, cwd: dir, encoding: 'utf8', timeout: 10000 },
+    );
+    assert.equal(res.status, exitCode, res.stderr);
+    assert.match(res.stderr, /\[dogfood\] isolated failure/);
+    assert.doesNotMatch(res.stderr, /private|untouched/);
+  }
   assert.equal(readFileSync(target, 'utf8'), 'original');
 });
 

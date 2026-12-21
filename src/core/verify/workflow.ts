@@ -10,6 +10,7 @@ import {
   RevisionConflictError,
   StoreError,
   type ActorContext,
+  type HandoffLessonCaptureResult,
   type HandoffRecord,
   type MutationResult,
   type TaskPriority,
@@ -142,6 +143,39 @@ export function saveScopedHandoff(
       ...(options.openQuestions !== undefined ? { openQuestions: options.openQuestions } : {}),
       ...(options.blockers !== undefined ? { blockers: options.blockers } : {}),
       actor: options.actor ?? defaultCliActor("cli:handoff:save"),
+      ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+    });
+    return { ...result, scope: bound };
+  } finally {
+    db.close();
+  }
+}
+
+export interface SaveScopedHandoffWithLessonsOptions extends SaveScopedHandoffOptions {
+  readonly lessons?: readonly string[];
+}
+
+export function saveScopedHandoffWithLessons(
+  options: SaveScopedHandoffWithLessonsOptions,
+): MutationResult<HandoffRecord> & {
+  readonly lessons: readonly HandoffLessonCaptureResult[];
+  readonly scope: BoundScopeResolution;
+} {
+  const bound = resolveWorkflowBoundScope(options);
+  const { db, store } = openWritableStore(bound);
+  try {
+    const result = store.saveHandoffWithLessons({
+      ...(options.handoffId !== undefined ? { handoffId: options.handoffId } : {}),
+      projectId: bound.projectId,
+      scopeId: bound.scopeId,
+      ...(options.taskId !== undefined ? { taskId: options.taskId } : {}),
+      doneSummary: options.doneSummary,
+      nextFirstAction: options.nextFirstAction,
+      ...(options.openQuestions !== undefined ? { openQuestions: options.openQuestions } : {}),
+      ...(options.blockers !== undefined ? { blockers: options.blockers } : {}),
+      worktreePath: bound.worktreePath,
+      actor: options.actor ?? defaultCliActor("cli:handoff:save"),
+      ...(options.lessons !== undefined ? { lessons: options.lessons } : {}),
       ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
     });
     return { ...result, scope: bound };
