@@ -1197,6 +1197,7 @@ export function verifyOpenCodeRemovalContent(
 export function applyNativeHostMcpRemove(args: {
   readonly hostId: NativeGlobalMcpHostId;
   readonly binaryPath: string;
+  readonly expectedBinaryIdentity?: NativeBinaryIdentity;
   readonly homeDir: string;
   readonly command: string;
   readonly backupRun: SetupBackupRun;
@@ -1229,10 +1230,17 @@ export function applyNativeHostMcpRemove(args: {
     };
   }
 
-  // Re-verify live state right before removing (closes R2-B1 / R2-H1).
-  const identity = captureBinaryIdentity(args.binaryPath);
+  // Verify binary identity BEFORE live probe so a swapped binary is never even probed (R2-H1 / B3-R2 H1).
+  const identity = args.expectedBinaryIdentity ?? captureBinaryIdentity(args.binaryPath);
   if (!identity) {
     return { ok: false, failureKind: "manual", detail: `Cannot identify ${args.hostId} binary.` };
+  }
+  if (!matchesBinaryIdentity(args.binaryPath, identity)) {
+    return {
+      ok: false,
+      failureKind: "execution_failed",
+      detail: `Aborted ${args.hostId} global MCP removal: host binary changed identity before preflight probe.`,
+    };
   }
   const liveProbe = readNativeHostMcp({ ...args, env: envRes.env }, "remove");
   if (liveProbe.state !== "already_configured") {

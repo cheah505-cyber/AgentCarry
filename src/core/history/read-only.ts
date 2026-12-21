@@ -41,10 +41,11 @@ function resolveHistoryBoundScope(options: HistoryReadOptions): BoundScopeResolu
 }
 
 function redactHistoryString(text: string): string {
-  if (scanTextForSecrets(text).length > 0) {
+  const sanitized = sanitizeHistoryControlChars(text);
+  if (scanTextForSecrets(text).length > 0 || scanTextForSecrets(sanitized).length > 0) {
     return REDACTED_SECRET_PLACEHOLDER;
   }
-  return sanitizeHistoryControlChars(text);
+  return sanitized;
 }
 
 function sanitizeHistoryValue(value: unknown, depth = 0): unknown {
@@ -66,7 +67,16 @@ function sanitizeHistoryValue(value: unknown, depth = 0): unknown {
   if (typeof value === "object") {
     const output: Record<string, unknown> = {};
     for (const [key, nested] of Object.entries(value as Record<string, unknown>)) {
-      Object.defineProperty(output, redactHistoryString(key), {
+      const baseKey = redactHistoryString(key);
+      let safeKey = baseKey;
+      if (Object.prototype.hasOwnProperty.call(output, safeKey)) {
+        let suffix = 2;
+        while (Object.prototype.hasOwnProperty.call(output, `${baseKey}#${suffix}`)) {
+          suffix += 1;
+        }
+        safeKey = `${baseKey}#${suffix}`;
+      }
+      Object.defineProperty(output, safeKey, {
         value: sanitizeHistoryValue(nested, depth + 1),
         enumerable: true,
         writable: true,

@@ -286,14 +286,17 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
           probeGlobalHosts: true,
         });
         const globalHostActions = preview.actions.filter(
-          (action) => action.hostId !== undefined && isNativeGlobalMcpHost(action.hostId),
+          (action) =>
+            action.hostId !== undefined &&
+            isNativeGlobalMcpHost(action.hostId) &&
+            (action.scope === "global_host" || action.id === `host-${action.hostId}-global-mcp`),
         );
         const targetDetails = globalHostActions.map(
           (action) =>
             `${action.hostId}: ${action.targetPath} [${action.status}]${action.manualCommand ? ` (manual: ${action.manualCommand})` : ""}`,
         );
         const configuredCount = globalHostActions.filter(
-          (action) => action.status === "already_configured",
+          (action) => action.scope === "global_host" && action.status === "already_configured",
         ).length;
         const confirmFn = io.confirmHumanApproval ?? ((req) => defaultConfirmHumanApproval(req, io));
         const approved = confirmFn({

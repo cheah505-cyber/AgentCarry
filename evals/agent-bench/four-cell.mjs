@@ -43,6 +43,11 @@ function normalizeString(value, fallback) {
 const KNOWN_BUILD_DIGEST_SCHEMES = new Set(["dist-tree-v1", "single-file-v1"]);
 const HEX64_RE = /^[0-9a-f]{64}$/i;
 
+function normalizeBuildSha(value) {
+  if (typeof value !== "string") return value ?? null;
+  return HEX64_RE.test(value) ? value.toLowerCase() : value;
+}
+
 const REQUIRED_MATRICES = {
   v15: V15_COUNTERFACTUAL_MATRIX,
 };
@@ -108,7 +113,7 @@ function loadArmRuns(armLabel, rootDir) {
       repeat,
     ]);
     const acBinPath = canonicalizeBinPath(traceData?.acBinPath ?? report.acBinPath ?? null);
-    const acBinSha256 = traceData?.acBinSha256 ?? report.acBinSha256 ?? null;
+    const acBinSha256 = normalizeBuildSha(traceData?.acBinSha256 ?? report.acBinSha256 ?? null);
     const rawScheme = traceData?.acBuildDigestScheme ?? report.acBuildDigestScheme ?? null;
     const acBuildDigestScheme =
       typeof rawScheme === "string" && rawScheme.length > 0
@@ -311,14 +316,18 @@ export function computeFourCellReport({
       const a = listA[0];
       const b = listB[0];
       let cell;
-      if (a.passed && b.passed) cell = "bothPass";
-      else if (a.passed && !b.passed) cell = "oldPassNewFail";
-      else if (!a.passed && b.passed) cell = "oldFailNewPass";
-      else cell = "bothFail";
-      if (cell === "bothPass") bothPass += 1;
-      else if (cell === "oldPassNewFail") oldPassNewFail += 1;
-      else if (cell === "oldFailNewPass") oldFailNewPass += 1;
-      else bothFail += 1;
+      if (!a.outcomeSchemaValid || !b.outcomeSchemaValid) {
+        cell = "invalidScore";
+      } else {
+        if (a.passed && b.passed) cell = "bothPass";
+        else if (a.passed && !b.passed) cell = "oldPassNewFail";
+        else if (!a.passed && b.passed) cell = "oldFailNewPass";
+        else cell = "bothFail";
+        if (cell === "bothPass") bothPass += 1;
+        else if (cell === "oldPassNewFail") oldPassNewFail += 1;
+        else if (cell === "oldFailNewPass") oldFailNewPass += 1;
+        else bothFail += 1;
+      }
       pairs.push({
         scenarioId: a.scenarioId,
         experimentArm: a.experimentArm,
@@ -343,7 +352,7 @@ export function computeFourCellReport({
       continue;
     }
     for (const r of listA) {
-      if (r.passed) {
+      if (r.outcomeSchemaValid && r.passed) {
         armBMissingWhereAPassed += 1;
       }
       unpaired.push({
@@ -470,7 +479,7 @@ export function computeFourCellReport({
     );
   }
 
-  const validPairCount = pairs.length;
+  const validPairCount = pairs.filter((p) => p.cell !== "invalidScore").length;
   const rescoredCount = [...runsA, ...runsB].filter((r) => r.rescored).length;
 
   const armAShaValues = new Set(pairs.map((p) => p.acBinSha256A));
@@ -511,7 +520,9 @@ export function computeFourCellReport({
 
   const missingRequiredMatrix = [];
   if (requiredMatrixEntries) {
-    const coveredKeys = new Set(pairs.map((p) => `${p.scenarioId}::${p.experimentArm}`));
+    const coveredKeys = new Set(
+      pairs.filter((p) => p.cell !== "invalidScore").map((p) => `${p.scenarioId}::${p.experimentArm}`),
+    );
     for (const item of requiredMatrixEntries) {
       const key = `${item.scenarioId}::${item.arm}`;
       if (!coveredKeys.has(key)) missingRequiredMatrix.push(key);

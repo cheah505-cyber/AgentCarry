@@ -324,13 +324,13 @@ export interface SaveHandoffInput {
   readonly blockers?: string;
   /** Optional caller hint; server always enforces bilingual estimate + byte cap. */
   readonly tokenCount?: number;
-  /** Normalized lesson texts folded into the combined request-level idempotency fingerprint. */
-  readonly lessons?: readonly string[];
   readonly actor: ActorContext;
   readonly idempotencyKey?: string;
 }
 
 export interface SaveHandoffWithLessonsInput extends SaveHandoffInput {
+  /** Normalized lesson texts folded into the combined request-level idempotency fingerprint. */
+  readonly lessons?: readonly string[];
   /** Bound worktree path used to capture approval-time anchor snapshots for lesson entries. */
   readonly worktreePath?: string;
 }

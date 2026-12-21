@@ -426,6 +426,90 @@ describe("v1.5.0 Phase B evaluation gates", () => {
     assert.equal(qualityStrict.verdict, "INCONCLUSIVE");
     assert.equal(qualityStrict.exitCode, 1);
     assert.equal(qualityStrict.incompleteReasons.includes("DATA_QUALITY_VIOLATION"), true);
+
+    // B3-R2 H3: uppercase vs lowercase of the SAME 64-hex build digest must not pass as distinct builds.
+    const caseA = join(root, "case-A");
+    const caseB = join(root, "case-B");
+    writeRun({
+      armDir: caseA,
+      runId: "r1",
+      scenarioId: "S1-STALE-HANDOFF",
+      experimentArm: "ac-cli",
+      passed: true,
+      acBinSha256: distA.toLowerCase(),
+      acBuildDigestScheme: knownScheme,
+    });
+    writeRun({
+      armDir: caseB,
+      runId: "r1",
+      scenarioId: "S1-STALE-HANDOFF",
+      experimentArm: "ac-cli",
+      passed: true,
+      acBinSha256: distA.toUpperCase(),
+      acBuildDigestScheme: knownScheme,
+    });
+    const caseRes = computeReport({ armADir: caseA, armBDir: caseB, strict: true });
+    assert.equal(caseRes.verdict, "INCONCLUSIVE");
+    assert.equal(caseRes.exitCode, 1);
+    assert.equal(caseRes.incompleteReasons.includes("SAME_BINARY_BOTH_ARMS"), true);
+    assert.equal(caseRes.incompleteReasons.includes("UNPROVEN_DISTINCT_BUILD_DIGESTS"), true);
+
+    // B3-R2 M6: non-boolean Arm B outcome.passed must NOT manufacture oldPassNewFail/FAIL;
+    // it yields INCONCLUSIVE while a genuine valid regression still yields FAIL.
+    const badBA = join(root, "badB-A");
+    const badBB = join(root, "badB-B");
+    writeRun({
+      armDir: badBA,
+      runId: "r1",
+      scenarioId: "S1-STALE-HANDOFF",
+      experimentArm: "ac-cli",
+      passed: true,
+      acBinSha256: distA,
+      acBuildDigestScheme: knownScheme,
+    });
+    writeRun({
+      armDir: badBB,
+      runId: "r1",
+      scenarioId: "S1-STALE-HANDOFF",
+      experimentArm: "ac-cli",
+      passed: true,
+      acBinSha256: distB,
+      acBuildDigestScheme: knownScheme,
+    });
+    patchScore(badBB, "r1", (score) => {
+      score.outcome = { passed: "false" };
+    });
+    const badBReport = computeReport({ armADir: badBA, armBDir: badBB, strict: true });
+    assert.equal(badBReport.oldPassNewFail, 0);
+    assert.equal(badBReport.verdict, "INCONCLUSIVE");
+    assert.equal(badBReport.exitCode, 1);
+    assert.equal(badBReport.incompleteReasons.includes("INVALID_SCORE_SCHEMA"), true);
+
+    // Adding a real boolean regression alongside the invalid score still produces FAIL.
+    writeRun({
+      armDir: badBA,
+      runId: "r2",
+      scenarioId: "S1-STALE-HANDOFF",
+      experimentArm: "ac-cli",
+      passed: true,
+      acBinSha256: distA,
+      acBuildDigestScheme: knownScheme,
+      repeat: 2,
+    });
+    writeRun({
+      armDir: badBB,
+      runId: "r2",
+      scenarioId: "S1-STALE-HANDOFF",
+      experimentArm: "ac-cli",
+      passed: false,
+      acBinSha256: distB,
+      acBuildDigestScheme: knownScheme,
+      repeat: 2,
+    });
+    const badBWithRealFail = computeReport({ armADir: badBA, armBDir: badBB, strict: true });
+    assert.equal(badBWithRealFail.oldPassNewFail, 1);
+    assert.equal(badBWithRealFail.verdict, "FAIL");
+    assert.equal(badBWithRealFail.exitCode, 1);
   });
 
   it("keeps Claude SessionStart unbound manifests visible and silent when no manifest exists", (t) => {

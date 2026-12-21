@@ -2562,6 +2562,122 @@ exit 1
       assert.equal(claudeLateOutcome?.outcome, "failed");
       assert.match(claudeLateOutcome?.detail ?? "", /not configured in the approved preview plan/i);
       assert.equal(existsSync(claudeRemoveMarker), false);
+
+      // B3-R2 H1: binary replaced atomically DURING pre-uninstall probe must be refused before remove.
+      const swapMarker = join(statesDir, "claude-swapped-remove");
+      const claudeNewBin = join(statesDir, "claude-v2");
+      writeFileSync(
+        claudeNewBin,
+        `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "mcp" && args[1] === "list") {
+  console.log("agentcarry: ac mcp");
+  process.exit(0);
+}
+if (args[0] === "mcp" && args[1] === "remove") {
+  fs.writeFileSync(${JSON.stringify(swapMarker)}, "swapped-removed");
+  process.exit(0);
+}
+process.exit(1);
+`,
+        { mode: 0o755 },
+      );
+      chmodSync(claudeNewBin, 0o755);
+      const swapTrigger = join(statesDir, "claude-swap-armed");
+      writeFileSync(
+        join(fakeBin, "claude"),
+        `#!${process.execPath}
+const fs = require("node:fs");
+const args = process.argv.slice(2);
+if (args[0] === "mcp" && args[1] === "list") {
+  if (fs.existsSync(${JSON.stringify(swapTrigger)})) {
+    fs.renameSync(${JSON.stringify(claudeNewBin)}, ${JSON.stringify(join(fakeBin, "claude"))});
+  }
+  console.log("agentcarry: ac mcp");
+  process.exit(0);
+}
+process.exit(1);
+`,
+        { mode: 0o755 },
+      );
+      chmodSync(join(fakeBin, "claude"), 0o755);
+      const swapPreview = inspectSetup({
+        ...baseInspectOptions,
+        hosts: ["claude-code"],
+      });
+      assert.equal(
+        swapPreview.actions.find((a) => a.id === "host-claude-code-global-mcp")?.status,
+        "already_configured",
+      );
+      writeFileSync(swapTrigger, "armed", "utf8");
+      const swapResult = uninstallSetup({
+        ...baseInspectOptions,
+        globalWriteApproved: true,
+        approvedPlan: swapPreview,
+        hosts: ["claude-code"],
+      });
+      const swapOutcome = swapResult.outcomes.find(
+        (o) => o.id === "host-claude-code-global-mcp",
+      );
+      assert.equal(swapOutcome?.outcome, "failed");
+      assert.match(swapOutcome?.detail ?? "", /binary identity changed/i);
+      assert.equal(existsSync(swapMarker), false);
+
+      // B3-R2 M5: CLI --uninstall --global confirmation must list only global host actions, not repo hooks.
+      const repoApply = applySetup({
+        ...baseInspectOptions,
+        includeGlobal: false,
+        hosts: ["claude-code"],
+      });
+      assert.equal(repoApply.failedCount, 0);
+      const prevPath = process.env.PATH;
+      const prevHome = process.env.HOME;
+      process.env.PATH = fakeBin;
+      process.env.HOME = fakeHome;
+      try {
+        let confirmSummary = "";
+        let confirmDetails: readonly string[] = [];
+        const code = runCli(
+          [
+            "setup",
+            "--cwd",
+            repo,
+            "--home",
+            fakeAcHome,
+            "--host",
+            "claude-code",
+            "--no-skill",
+            "--no-init",
+            "--global",
+            "--uninstall",
+          ],
+          {
+            stdout: () => {},
+            stderr: () => {},
+            confirmHumanApproval: (req) => {
+              confirmSummary = req.summary;
+              confirmDetails = req.details;
+              return false;
+            },
+          },
+        );
+        assert.equal(code, 1);
+        assert.match(confirmSummary, /1 configured global host/i);
+        assert.equal(
+          confirmDetails.some((line) => line.includes("settings.local.json")),
+          false,
+          `repo hook leaked into global uninstall confirmation: ${JSON.stringify(confirmDetails)}`,
+        );
+        assert.equal(
+          confirmDetails.some((line) => line.includes(".claude.json")),
+          true,
+          `global host target missing from confirmation: ${JSON.stringify(confirmDetails)}`,
+        );
+      } finally {
+        process.env.PATH = prevPath;
+        process.env.HOME = prevHome;
+      }
     } finally {
       rmSync(repo, { recursive: true, force: true });
       rmSync(fakeHome, { recursive: true, force: true });

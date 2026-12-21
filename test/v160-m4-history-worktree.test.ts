@@ -699,4 +699,73 @@ describe("v1.6 M4: read-only history CLIs, multi-worktree visibility, hook notic
     assert.equal(scopeJson.worktreePath.includes(rlo), false);
     assert.equal(scopeJson.gitRef.includes(rlo), false);
   });
+
+  it("re-scans secrets after stripping Bidi/control chars and disambiguates colliding sanitized keys (B3-R2 H2/L1)", () => {
+    const fixture = createFixture("m4-bidi-secret-collision");
+    const rlo = "\u202e";
+    const splitSecret = `gh${rlo}p_ZyXwVuTsRqPoNmLkJiHgFeDcBa9876`;
+    const assembledSecret = `gh` + `p_ZyXwVuTsRqPoNmLkJiHgFeDcBa9876`;
+    const secondSecret = `gh` + `p_1234567890AbCdEfGhIjKlMnOpQrStUv`;
+
+    const payloadJson = JSON.stringify({
+      [`${splitSecret}`]: `value ${splitSecret}`,
+      [secondSecret]: "second-secret-key",
+      dup: "first-value",
+      [`dup${rlo}`]: "second-value",
+    });
+    const db = openNodeSqliteAdapter(fixture.scope.dbPath);
+    try {
+      db.run(
+        `INSERT INTO audit_events (
+          event_id, workspace_id, project_id, scope_id, entity_type, entity_id,
+          entity_revision, event_type, actor_type, actor_id, source_origin,
+          idempotency_key, request_fingerprint, schema_version,
+          before_json, after_json, payload_json, content_hash, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          "evt_r2_bidi_secret",
+          "local-default",
+          fixture.scope.projectId,
+          fixture.scope.scopeId,
+          "memory",
+          "mem_r2_1",
+          1,
+          "memory.synth_r2",
+          "agent",
+          `actor:${splitSecret}`,
+          "test",
+          null,
+          null,
+          8,
+          null,
+          null,
+          payloadJson,
+          "0".repeat(64),
+          "2026-12-22T00:00:00.000Z",
+        ],
+      );
+    } finally {
+      db.close();
+    }
+
+    const res = runCliCapture(fixture.repo, fixture.home, ["events", "--jsonl"]);
+    assert.equal(res.code, 0, res.stderr);
+    assert.equal(res.stdout.includes(assembledSecret), false, "reconstructed secret leaked");
+    assert.equal(res.stdout.includes(secondSecret), false, "second secret leaked");
+    assert.equal(res.stdout.includes(rlo), false, "raw RLO leaked");
+
+    const lines = res.stdout
+      .trim()
+      .split("\n")
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as Record<string, unknown>);
+    const target = lines.find((e) => e.eventId === "evt_r2_bidi_secret");
+    assert.ok(target);
+    assert.equal(target.actorId, "[REDACTED_SECRET]");
+    const payload = target.payload as Record<string, unknown>;
+    assert.equal(payload["[REDACTED_SECRET]"], "[REDACTED_SECRET]");
+    assert.equal(payload["[REDACTED_SECRET]#2"], "second-secret-key");
+    assert.equal(payload.dup, "first-value");
+    assert.equal(payload["dup#2"], "second-value");
+  });
 });

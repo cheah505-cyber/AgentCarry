@@ -1,7 +1,8 @@
 import type { DbAdapter } from "../index.js";
-import { SecurityGateError } from "../../security/index.js";
+import { SecurityGateError, type SecretFinding } from "../../security/index.js";
 import type { VerificationGateErrorCode } from "../verify/policy.js";
 import { buildHandoffLessonFields, validateHandoffLessons } from "../handoff/lessons.js";
+import { MAX_HANDOFF_LESSONS_TOTAL_TOKENS } from "./types.js";
 import { StoreCore } from "./audit-repo.js";
 import { CapsuleRepository } from "./capsule-repo.js";
 import { StoreError } from "./errors.js";
@@ -214,71 +215,117 @@ export class AgentCarryStore {
   }
 
   saveHandoff(input: SaveHandoffInput): MutationResult<HandoffRecord> {
+    const maybeLessons = (input as { readonly lessons?: unknown }).lessons;
+    if (Array.isArray(maybeLessons) && maybeLessons.length > 0) {
+      throw new StoreError(
+        "USE_SAVE_HANDOFF_WITH_LESSONS",
+        "Handoff lessons must be persisted via saveHandoffWithLessons so handoff and lesson writes stay atomic and idempotent.",
+      );
+    }
     return this.#handoffs.saveHandoff(input);
   }
 
   /**
    * Atomically validates and persists a handoff together with all proposed lesson
-   * memory entries in one SQLite transaction. Any lesson precondition or storage
-   * failure rolls back the handoff and every earlier lesson.
+   * memory entries in one SQLite transaction. Any lesson precondition, quarantine,
+   * actual-ID token budget overrun, or storage failure rolls back the handoff and
+   * every earlier lesson while preserving secret-blocked handoff audit trails.
    */
   saveHandoffWithLessons(
     input: SaveHandoffWithLessonsInput,
   ): MutationResult<HandoffRecord> & { readonly lessons: readonly HandoffLessonCaptureResult[] } {
-    const { worktreePath, ...handoffInput } = input;
-    return this.#core.db.transaction(() => {
-      const validation = validateHandoffLessons({
-        lessons: handoffInput.lessons ?? [],
-        ...(handoffInput.taskId !== undefined ? { taskId: handoffInput.taskId } : {}),
-      });
-      if (!validation.ok) {
-        if (validation.kind === "blocked") {
-          throw new SecurityGateError(
-            validation.securityCode,
-            `Handoff lesson write blocked: ${validation.message}`,
-          );
-        }
-        throw new StoreError(validation.code, validation.message);
-      }
-      const baseKey = normalizeIdempotencyKey(handoffInput.idempotencyKey);
-      const handoff = this.#handoffs.saveHandoff({
-        ...handoffInput,
-        lessons: validation.lessons,
-      });
-      const lessons: HandoffLessonCaptureResult[] = [];
-      for (let i = 0; i < validation.lessons.length; i += 1) {
-        const fields = buildHandoffLessonFields({
-          lesson: validation.lessons[i]!,
-          handoffId: handoff.record.handoffId,
-          eventId: handoff.eventId,
-          ...(handoffInput.taskId !== undefined ? { taskId: handoffInput.taskId } : {}),
-        });
-        const lessonResult = this.#memories.createMemoryEntry({
-          workspaceId: handoffInput.workspaceId ?? "local-default",
-          projectId: handoffInput.projectId,
-          scopeId: handoffInput.scopeId,
-          ...(worktreePath !== undefined ? { worktreePath } : {}),
-          tier: "L1_HOT",
-          category: "friction",
-          title: fields.title,
-          body: fields.body,
-          originWhy: fields.originWhy,
-          extraAnchors: fields.extraAnchors,
-          triggerCond: fields.triggerCond,
-          proposeOnly: true,
-          actor: handoffInput.actor,
-          ...(baseKey !== null ? { idempotencyKey: `${baseKey}:lesson:${i}` } : {}),
-        });
-        lessons.push({
-          entryId: lessonResult.record.entryId,
-          state: lessonResult.record.state,
-          title: lessonResult.record.title,
-          eventId: lessonResult.eventId,
-          replayed: lessonResult.replayed,
-        });
-      }
-      return { ...handoff, lessons };
+    const { worktreePath, lessons: rawLessons, ...handoffInput } = input;
+    const validation = validateHandoffLessons({
+      lessons: rawLessons ?? [],
+      ...(handoffInput.taskId !== undefined ? { taskId: handoffInput.taskId } : {}),
     });
+    if (!validation.ok) {
+      if (validation.kind === "blocked") {
+        throw new SecurityGateError(
+          validation.securityCode,
+          `Handoff lesson write blocked: ${validation.message}`,
+        );
+      }
+      throw new StoreError(validation.code, validation.message);
+    }
+    if (validation.lessons.length === 0) {
+      const handoff = this.#handoffs.saveHandoff(handoffInput);
+      return { ...handoff, lessons: [] };
+    }
+
+    let blockedHandoffFindings: readonly SecretFinding[] | null = null;
+    try {
+      return this.#core.db.transaction(() => {
+        const baseKey = normalizeIdempotencyKey(handoffInput.idempotencyKey);
+        let handoff: MutationResult<HandoffRecord>;
+        try {
+          handoff = this.#handoffs.saveHandoff({
+            ...handoffInput,
+            lessons: validation.lessons,
+          });
+        } catch (error) {
+          if (error instanceof SecurityGateError && error.code === "SECRET_DETECTED") {
+            const findings = error.details?.findings;
+            if (Array.isArray(findings)) {
+              blockedHandoffFindings = findings as readonly SecretFinding[];
+            }
+          }
+          throw error;
+        }
+        const lessons: HandoffLessonCaptureResult[] = [];
+        let actualTotalTokens = 0;
+        for (let i = 0; i < validation.lessons.length; i += 1) {
+          const fields = buildHandoffLessonFields({
+            lesson: validation.lessons[i]!,
+            handoffId: handoff.record.handoffId,
+            eventId: handoff.eventId,
+            ...(handoffInput.taskId !== undefined ? { taskId: handoffInput.taskId } : {}),
+          });
+          actualTotalTokens += fields.estimatedTokens;
+          if (actualTotalTokens > MAX_HANDOFF_LESSONS_TOTAL_TOKENS) {
+            throw new StoreError(
+              "HANDOFF_LESSONS_TOTAL_TOKEN_LIMIT",
+              `combined --lesson candidates exceed ${MAX_HANDOFF_LESSONS_TOTAL_TOKENS} tokens with actual handoff IDs (estimated=${actualTotalTokens}); split into separate handoffs.`,
+            );
+          }
+          const lessonResult = this.#memories.createMemoryEntry({
+            workspaceId: handoffInput.workspaceId ?? "local-default",
+            projectId: handoffInput.projectId,
+            scopeId: handoffInput.scopeId,
+            ...(worktreePath !== undefined ? { worktreePath } : {}),
+            tier: "L1_HOT",
+            category: "friction",
+            title: fields.title,
+            body: fields.body,
+            originWhy: fields.originWhy,
+            extraAnchors: fields.extraAnchors,
+            triggerCond: fields.triggerCond,
+            proposeOnly: true,
+            actor: handoffInput.actor,
+            ...(baseKey !== null ? { idempotencyKey: `${baseKey}:lesson:${i}` } : {}),
+          });
+          if (lessonResult.record.state !== "proposed") {
+            throw new SecurityGateError(
+              "MEMORY_TRAP_QUARANTINED",
+              `Handoff lesson write blocked: lesson entered "${lessonResult.record.state}" instead of "proposed"; rolled back handoff and all lessons.`,
+            );
+          }
+          lessons.push({
+            entryId: lessonResult.record.entryId,
+            state: lessonResult.record.state,
+            title: lessonResult.record.title,
+            eventId: lessonResult.eventId,
+            replayed: lessonResult.replayed,
+          });
+        }
+        return { ...handoff, lessons };
+      });
+    } catch (error) {
+      if (blockedHandoffFindings !== null) {
+        this.#handoffs.recordBlockedHandoffSecret(handoffInput, blockedHandoffFindings);
+      }
+      throw error;
+    }
   }
 
   getActiveHandoff(projectId: string, scopeId: string): HandoffRecord | undefined {

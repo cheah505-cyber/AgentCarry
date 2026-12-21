@@ -1136,4 +1136,101 @@ describe("v1.6 M3: event-based memory anti-rot, review lifecycle, and handoff le
       assert.deepEqual(countDbRows(fixture), afterSaved, `${label} must perform zero writes`);
     }
   });
+
+  it("enforces actual-ID token budget, rejects lessons on saveHandoff, rolls back quarantined lessons, and preserves secret-blocked audit trails (B3-R2 M1-M4)", () => {
+    const fixture = createFixture("handoff-r2-invariants");
+    const before = countDbRows(fixture);
+
+    // M4 / GLM R2-NEW-01: CLI secret-body handoff (both without and with --lesson) blocks writes
+    // AND persists handoff.write_blocked_secret audit events with zero plaintext leakage.
+    const fakeSecret = `gh` + `p_AbCdEfGhIjKlMnOpQrStUvWxYz123456`;
+    for (const extraArgs of [[], ["--lesson", "Safe lesson alongside secret handoff"]] as const) {
+      const blocked = runCliCapture(fixture, [
+        "handoff",
+        "save",
+        "--done",
+        `Attempt with ${fakeSecret}`,
+        "--next",
+        "Rotate credential",
+        ...extraArgs,
+        "--json",
+      ]);
+      assert.equal(blocked.code, 1);
+    }
+    const afterSecretBlocks = countDbRows(fixture);
+    assert.equal(afterSecretBlocks.handoffs, before.handoffs);
+    assert.equal(afterSecretBlocks.memories, before.memories);
+    assert.equal(afterSecretBlocks.auditEvents, before.auditEvents + 2);
+    const dbCheck = openNodeSqliteAdapter(fixture.scope.dbPath, { readOnly: true });
+    try {
+      const storeCheck = new AgentCarryStore(dbCheck);
+      const blockedEvents = storeCheck
+        .listScopeAuditEvents(fixture.scope.projectId, fixture.scope.scopeId)
+        .filter((e) => e.eventType === "handoff.write_blocked_secret");
+      assert.equal(blockedEvents.length, 2);
+      assert.equal(JSON.stringify(blockedEvents).includes(fakeSecret), false);
+    } finally {
+      dbCheck.close();
+    }
+
+    const db = openNodeSqliteAdapter(fixture.scope.dbPath);
+    try {
+      const store = new AgentCarryStore(db);
+
+      // M2: public saveHandoff refuses lessons so callers cannot split fingerprint vs persistence.
+      assert.throws(
+        () =>
+          store.saveHandoff({
+            projectId: fixture.scope.projectId,
+            scopeId: fixture.scope.scopeId,
+            doneSummary: "done",
+            nextFirstAction: "next",
+            actor: AGENT_ACTOR,
+            ...({ lessons: ["Lesson via wrong entry"] } as Record<string, unknown>),
+          }),
+        /saveHandoffWithLessons/,
+      );
+
+      // M1: long custom handoffId causes actual combined tokens > 1200 -> full rollback.
+      const beforeM1 = countDbRows(fixture);
+      const longHandoffId = `hoff_${"x".repeat(95)}`;
+      const eightLessons = Array.from({ length: 8 }, (_, i) => `L${i}-${"a".repeat(220)}`);
+      assert.throws(
+        () =>
+          store.saveHandoffWithLessons({
+            handoffId: longHandoffId,
+            projectId: fixture.scope.projectId,
+            scopeId: fixture.scope.scopeId,
+            doneSummary: "Long ID handoff",
+            nextFirstAction: "Continue",
+            lessons: eightLessons,
+            actor: AGENT_ACTOR,
+          }),
+        /1200 tokens/,
+      );
+      assert.deepEqual(countDbRows(fixture), beforeM1);
+
+      // M3: low-trust external actor causing quarantined lesson state rolls back handoff & lesson.
+      const beforeM3 = countDbRows(fixture);
+      assert.throws(
+        () =>
+          store.saveHandoffWithLessons({
+            projectId: fixture.scope.projectId,
+            scopeId: fixture.scope.scopeId,
+            doneSummary: "External actor handoff",
+            nextFirstAction: "Continue",
+            lessons: ["Always validate webhook signatures"],
+            actor: {
+              actorType: "agent",
+              actorId: "agent:untrusted",
+              sourceOrigin: "external:web",
+            },
+          }),
+        (err: unknown) => err instanceof SecurityGateError,
+      );
+      assert.deepEqual(countDbRows(fixture), beforeM3);
+    } finally {
+      db.close();
+    }
+  });
 });

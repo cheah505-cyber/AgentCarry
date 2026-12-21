@@ -157,6 +157,30 @@ test('wrapper preserves the wrapped host exit code when telemetry recording fail
   assert.equal(readFileSync(target, 'utf8'), 'original');
 });
 
+test('wrapper preserves wrapped host exit code even when stderr pipe is closed (B3-R2 L2)', async t => {
+  if (process.platform === 'win32') {
+    t.skip('[win32-skip] requires non-admin POSIX symlink creation semantics');
+    return;
+  }
+  const { env, dir, root, ac } = fixture(t);
+  mkdirSync(ac);
+  const target = join(root, 'untouched');
+  writeFileSync(target, 'original');
+  symlinkSync(target, join(ac, 'dogfood-14d.jsonl'));
+  const child = spawn(
+    process.execPath,
+    [script, 'run', process.execPath, '-e', 'process.exit(42)'],
+    { env, cwd: dir, stdio: ['ignore', 'pipe', 'pipe'] },
+  );
+  child.stderr.destroy();
+  const exitCode = await new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('close', (code) => resolve(code));
+  });
+  assert.equal(exitCode, 42);
+  assert.equal(readFileSync(target, 'utf8'), 'original');
+});
+
 test('OpenCode plugin is a V2 definition recording each root session once without breaking the host', async t => {
   const { root, ac, run, report } = fixture(t);
   if (process.platform === 'win32') {

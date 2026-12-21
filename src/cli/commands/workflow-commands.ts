@@ -380,7 +380,7 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
     }
 
     try {
-      const coreResult = saveScopedHandoffWithLessons({
+      const baseOptions = {
         ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
         ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
         ...(typeof parsed.values.task === "string" ? { taskId: parsed.values.task } : {}),
@@ -390,12 +390,15 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
           ? { openQuestions: parsed.values.questions }
           : {}),
         ...(typeof parsed.values.blockers === "string" ? { blockers: parsed.values.blockers } : {}),
-        ...(lessons.length > 0 ? { lessons } : {}),
         actor,
         ...(typeof parsed.values["idempotency-key"] === "string"
           ? { idempotencyKey: parsed.values["idempotency-key"] }
           : {}),
-      });
+      };
+      const coreResult =
+        lessons.length > 0
+          ? saveScopedHandoffWithLessons({ ...baseOptions, lessons })
+          : { ...saveScopedHandoff(baseOptions), lessons: [] };
       const { lessons: lessonResults, ...result } = coreResult;
 
       if (parsed.values.json) {

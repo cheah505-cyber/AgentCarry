@@ -1932,7 +1932,11 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
     const plannedGlobalHosts = new Map<string, SetupPlanAction>();
     if (options.approvedPlan !== undefined) {
       for (const action of options.approvedPlan.actions) {
-        if (action.hostId && isNativeGlobalMcpHost(action.hostId)) {
+        if (
+          action.hostId &&
+          isNativeGlobalMcpHost(action.hostId) &&
+          (action.scope === "global_host" || action.id === `host-${action.hostId}-global-mcp`)
+        ) {
           plannedGlobalHosts.set(action.hostId, action);
         }
       }
@@ -1967,6 +1971,7 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
         });
         continue;
       }
+      let approvedBinaryIdentity: NativeBinaryIdentity | undefined;
       if (options.approvedPlan !== undefined) {
         const plannedAction = plannedGlobalHosts.get(hostId);
         if (!plannedAction) {
@@ -2042,6 +2047,7 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
           });
           continue;
         }
+        approvedBinaryIdentity = plannedAction.nativeBinaryIdentity;
       }
 
       const probe = probeNativeHostMcp({
@@ -2051,6 +2057,19 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
         command,
         ...(options.env ? { env: options.env } : {}),
       });
+      if (
+        approvedBinaryIdentity !== undefined &&
+        !matchesBinaryIdentity(host.binaryPath, approvedBinaryIdentity)
+      ) {
+        failedCount += 1;
+        outcomes.push({
+          id: actionId,
+          targetPath: configPathHint,
+          outcome: "failed",
+          detail: `Refusing ${hostId} global MCP removal: host binary identity changed during pre-uninstall probe.`,
+        });
+        continue;
+      }
       if (probe.state === "missing") {
         skippedCount += 1;
         outcomes.push({
@@ -2088,6 +2107,7 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
         execRes = applyNativeHostMcpRemove({
           hostId,
           binaryPath: host.binaryPath,
+          ...(approvedBinaryIdentity ? { expectedBinaryIdentity: approvedBinaryIdentity } : {}),
           homeDir,
           command,
           backupRun: ensureBackupRun(),

@@ -1,6 +1,10 @@
 import { randomUUID } from "node:crypto";
 
-import { SecurityGateError, scanFieldsForSecrets } from "../../security/index.js";
+import {
+  SecurityGateError,
+  scanFieldsForSecrets,
+  type SecretFinding,
+} from "../../security/index.js";
 import { validateEntityId } from "../verify/policy.js";
 import type { StoreCore } from "./audit-repo.js";
 import { StoreError } from "./errors.js";
@@ -30,7 +34,9 @@ export class HandoffRepository {
     this.#core = core;
   }
 
-  saveHandoff(input: SaveHandoffInput): MutationResult<HandoffRecord> {
+  saveHandoff(
+    input: SaveHandoffInput & { readonly lessons?: readonly string[] },
+  ): MutationResult<HandoffRecord> {
     if (input.handoffId !== undefined) {
       validateEntityId(input.handoffId, "handoffId");
     }
@@ -274,6 +280,37 @@ export class HandoffRepository {
       throw outcome.error;
     }
     return outcome.value;
+  }
+
+  recordBlockedHandoffSecret(
+    input: Pick<SaveHandoffInput, "workspaceId" | "projectId" | "scopeId" | "handoffId" | "actor">,
+    findings: readonly SecretFinding[],
+  ): void {
+    const workspaceId = input.workspaceId ?? "local-default";
+    this.#core.db.transaction(() => {
+      this.#core.requireScope(input.projectId, input.scopeId);
+      this.#core.appendEvent({
+        workspaceId,
+        projectId: input.projectId,
+        scopeId: input.scopeId,
+        entityType: "handoff",
+        entityId: sanitizeBlockedEntityId(input.handoffId, "blocked_hoff"),
+        entityRevision: 1,
+        eventType: "handoff.write_blocked_secret",
+        actor: sanitizeActorForBlockedAudit(input.actor),
+        idempotencyKey: null,
+        requestFingerprint: null,
+        before: null,
+        after: null,
+        payload: {
+          blocked: true,
+          verdict: "deny",
+          reasonCode: "SECRET_DETECTED",
+          findings,
+        },
+        now: new Date().toISOString(),
+      });
+    });
   }
 
   listHandoffs(projectId: string, scopeId: string, includeAll = false): HandoffRecord[] {

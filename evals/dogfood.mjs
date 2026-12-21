@@ -38,9 +38,18 @@ export function record(identity, action, result = 'ok') {
   });
 }
 
-// Telemetry and temp-cleanup failures must never mask the wrapped host's real exit status.
+// Telemetry, diagnostic stderr pipe, and temp-cleanup failures must never mask the wrapped host's real exit status.
+let stderrErrorGuardInstalled = false;
 function warnIsolated(context) {
-  process.stderr.write(`[dogfood] isolated failure: ${context}\n`);
+  if (!stderrErrorGuardInstalled) {
+    stderrErrorGuardInstalled = true;
+    process.stderr.on('error', () => {});
+  }
+  try {
+    process.stderr.write(`[dogfood] isolated failure: ${context}\n`);
+  } catch {
+    // Ignore closed/broken diagnostic pipes so the wrapped host exit status is preserved.
+  }
 }
 
 function safeRecord(identity, action, result = 'ok') {
