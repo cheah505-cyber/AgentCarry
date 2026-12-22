@@ -1,22 +1,23 @@
-# AgentCarry Complete Capabilities Guide (`v1.4.1`)
+# AgentCarry Complete Capabilities Guide (`v1.5.0-rc.1` Candidate)
 
 <p>
   <strong>English</strong> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.zh-CN.md">简体中文</a> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/README.md">Back to README</a>
 </p>
 
-> This guide covers AgentCarry `v1.4.1`: supported workflows, code-enforced checks, integration requirements, and known limitations. Features under consideration are listed separately in the roadmap.
+> This guide covers AgentCarry `v1.5.0-rc.1` (candidate, `Schema v8`, Node.js `>= 24.0.0`): supported workflows, code-enforced checks, integration requirements, tiered host coverage, and known limitations. Features under consideration are listed separately in the roadmap.
 
 ---
 
-## 1. Seven Core Capability Pillars (Implemented in `v1.4.1`)
+## 1. Seven Core Capability Pillars (Implemented in `v1.5.0-rc.1` Candidate)
 
 ### 1.1 Cross-Tool, Cross-Session & Post-Compaction Continuity
-Switch between live-verified hosts (**Claude Code**, **Codex CLI**, **Cursor CLI**, **Google Antigravity**, **OpenCode**, **OMP**) or standards-based integrations (**pi**, **Zcode**) without copy-pasting chat history. On **Claude Code**, configuring the `SessionStart` hook (`startup|resume|compact|clear|fork`) re-primes automatically across session start, resume, compaction, `/clear`, and `fork`.
+Switch between Tier 1 live-signed-off hosts (**Claude Code**, **Codex CLI**, **Cursor CLI**, **Google Antigravity**, **OpenCode**, **OMP**, **Pi**, **Hermes Agent**, **OpenClaw**), Tier 2 isolated-binary-verified hosts (**Gemini CLI**, **GitHub Copilot CLI**), or Tier 3 probe-only/standards integrations (**Grok Build**, **Zcode**) without copy-pasting chat history. On **Claude Code**, configuring the `SessionStart` hook (`startup|resume|compact|clear|fork`) re-primes automatically across session start, resume, compaction, `/clear`, and `fork`—and surfaces a single-line reminder when an unbound worktree contains `.agentcarry/project.toml` while staying silent (`suppressOutput: true`) where no manifest exists.
 
 - **What it does**:
   - `ac init`: Creates `.agentcarry/project.toml` and binds local task and handoff state to `(clone, worktree, branch)` (approved L1 and path-scoped L2 rules are shared within the project).
-  - `ac setup` / `ac setup --apply`: `ac setup` previews the onboarding plan read-only (installed hosts, repository configs, shared `SKILL.md`); `ac setup --apply` creates missing repo-local files and can install the shared user-level `~/.agents/skills/agentcarry/SKILL.md` (pass `--no-skill` to skip Skill installation). It never overwrites existing user files or edits global host configs.
-  - `ac handoff save` / `ac handoff show` (and MCP `carry_handoff_save` / `carry_handoff_show`): Stores one active, scoped handoff capped at **≤500 estimated tokens** (`done_summary`, `next_first_action`, `blockers`, `open_questions`), archiving prior handoffs automatically.
+  - `ac setup [--apply] [--global] [--uninstall]`: Strictly read-only preview by default. `--apply` creates/merges repo configs without overwriting existing user files and optionally installs user-level `~/.agents/skills/agentcarry/SKILL.md` (`--no-skill` skips Skill installation). Opt-in `--apply --global` (and `--uninstall --global`) configures user-level MCP for **7 audited auto-write hosts** (`codex-cli`, `opencode`, `antigravity`, `pi`, `claude-code`, `gemini-cli`, `github-copilot`) behind interactive TTY `[y/N]` confirmation and out-of-Git config backups (`~/.agentcarry/backups/setup/<runId>/`, `0700`/`0600`), with `XDG_CONFIG_HOME` / redirection fail-closed checks. **`grok-build` stays probe-only (`manual_only`)**.
+  - `ac handoff save [--lesson <text>]` / `show` / `list --all` (and MCP `carry_handoff_save` / `carry_handoff_show`): Stores one active, scoped handoff capped at **≤500 estimated tokens**, archiving prior handoffs automatically; optional `--lesson` atomically captures proposed friction rules (never auto-activating) with pre-write secret/MemoryTrap scanning and secret-blocked audit logging.
+  - `ac backup` / `ac backup verify <file>`: Creates a WAL-consistent single-file SQLite snapshot (`node:sqlite` online backup) + SHA-256 manifest (`0700`/`0600`, out-of-Git, no symlinks) for verified offline recovery (see [docs/offline-backup-restore.md](offline-backup-restore.md)).
   - `ac hibernate` / `ac wake`: Pauses a project into a cold-start capsule (with a summary capped at **≤500 estimated tokens**) and restores it later with Git drift detection and cross-worktree stale export checks.
   - `ac coldread prompt` / `ac coldread score`: Runs a 5-question blind handoff form check so you can inspect whether a fresh session picked up the baton.
   - `ac export-index`: Exports a one-way, read-only Markdown view to `.agentcarry/PROJECT_INDEX.md` (never reverse-synced into SQLite).
@@ -43,8 +44,8 @@ Keep session startup briefs predictable, bounded, and friendly to provider promp
 
 - **What it does**:
   - **Static prefix + dynamic tail (`ac prime` / MCP `carry_prime`)**: With unchanged static inputs (project identity, budget, redlines, static routes, and verified L1 rules), the compiler preserves exact prefix bytes (11/11 identical SHA-256 hashes in the local benchmark fixture) and places volatile handoffs, open tasks, and matched L2 rules in the dynamic tail after `<!-- agentcarry:prime:dynamic-boundary -->`.
-  - **Deterministic budget pruning**: Prunes dynamic content against an estimated token budget in fixed priority order (`active_handoff` → `in_progress` → `ready` → `scoped_l2_rule` → `suspended`). The structured result always flags dropped handoffs (`activeHandoffDropped`), while inline notices depend on remaining space.
-  - **Path-scoped L2 rule delivery (`ac prime --changed` / `--path` / MCP `carry_prime(paths)`)**: Injects only verified L2 rules whose `--path-glob` matches the target files (capped at **≤600 estimated tokens** per prime), keeping unrelated directory rules out of context.
+  - **Deterministic budget pruning & first-edit L2 priority**: Prunes dynamic content against an estimated token budget in fixed priority order protecting `active_handoff`, `in_progress`, explicit focus task (`--task` / `handoff.taskId`), and Top-1 Ready, while placing matched path-scoped L2 rules **ahead of ordinary Ready tasks** and disclosing pruned L2/Ready IDs deterministically. The structured result always flags dropped handoffs (`activeHandoffDropped`), while inline notices degrade gracefully (`full`/`compact`/`none`).
+  - **Path-scoped L2 rule delivery & read-only pagination (`ac prime --changed` / `--path` / `--rules-page <n>` / MCP `carry_prime`)**: Injects verified L2 rules whose `--path-glob` matches the target files (≤600 estimated tokens/prime), emits a conditional 1-line L2 existence hint when no paths are passed (`--no-l2-hint` / `include_l2_hint: false` suppresses it, 0 bytes when no L2 rules exist), and supports deterministic single-target pagination (`--path <file> --rules-page <n> [--rules-cursor <digest>]`) for dense rule sets.
   - **Change-aware delta (`ac hook delta` / `carry_prime(last_fingerprint)`)**: When the fingerprint matches, `ac hook delta` emits no reminder text; MCP `carry_prime` (compiled inside a single read-only SQLite snapshot) returns a compact `changed: false` metadata response instead of repeating the full brief.
   - **Compact deduplicated MCP toolset**: The stdio MCP server exposes **7 focused tools** (`carry_prime`, `carry_handoff_show`, `carry_handoff_save`, `carry_task_list`, `carry_task_claim`, `carry_task_done`, `carry_memory_propose`), and `carry_prime` returns a single deduplicated `fullText` body (omitting duplicate `staticPrefix`/`dynamicSuffix` text while preserving `staticPrefixSha256` and budget metadata).
 
@@ -58,45 +59,49 @@ Keep standing project rules bounded, evidence-backed, and human-approved.
     - `L3_COLD` / `superseded`: zero standing token cost, preserved for audit and on-demand lookup.
   - **Evidence anchors, human approval & zero-sum replacement**: Activating L1 or path-scoped L2 rules requires human approval (`ac memory promote`) and validated evidence anchors (`task:`, `adr:`, `commit:`, `file:<path>:<line>`) plus concrete `trigger_cond`. Once L1 capacity is reached, promoting a new rule requires superseding an existing one. Agents may also record ordinary unscoped L2 notes directly.
   - **Distillation & previewable rule import (`ac distill` / `ac import`)**: Distills verified history or imports existing `CLAUDE.md`, `AGENTS.md`, and `.claude/rules/*.md` into the pending proposal queue (never auto-activating). Preview migration first with `ac import --dry-run` before writing any proposals.
+  - **Event-based anti-rot & lifecycle (`ac memory lint` / `revise` / `confirm` / `retire` / `history`)**: Read-only `ac memory lint` detects missing/drifted file anchors and orphaned path globs without mutating SQLite; `revise` stages replacement proposals for atomic human promotion, `confirm` refreshes approval anchor baselines after human review, `retire` moves active rules to `archived` (closing quarantine resurrection bypasses), and `history` inspects sanitized audit transitions read-only.
   - **Offline SQLite search (`ac memory search <query>`)**: Offline SQLite search with no additional dependencies across active and superseded memory (supports CJK and literal `%`/`_`; excludes `quarantined` and `proposed` by default; never auto-injects into `ac prime`).
 
 ### 1.5 Deterministic Security Guardrails & Scope Isolation
-Defense-in-depth at supported CLI, MCP, and local UI entrypoints—entirely local, with zero cloud calls.
+Defense-in-depth at supported CLI, MCP, setup, backup, and local UI entrypoints—entirely local, with zero cloud calls.
 
 - **What it does**:
-  - **Scope isolation**: Tasks and handoffs are isolated by `(clone, worktree, branch)`, while approved L1 and path-scoped L2 rules are shared within the project. MCP rejects `project_id`, `scope_id`, `cwd`, `actor`, `acceptance_command`, and policy override keys (`FORBIDDEN_MCP_ARG_KEYS`), and checks for mid-session Git ref/worktree drift before each call.
-  - **Pre-write secret scanning & MemoryTrap quarantine**: Scans supported controlled write fields for high-confidence secret patterns (`SECRET_DETECTED`), rejects detected matches without recording their plaintext in rejection events, and quarantines low-trust MemoryTrap prompt-injection proposals out of active `ac prime`.
+  - **Scope isolation & MCP Standby**: Tasks and handoffs are isolated by `(clone, worktree, branch)`, while approved L1 and path-scoped L2 rules are shared within the project. MCP rejects `project_id`, `scope_id`, `cwd`, `actor`, `acceptance_command`, and policy override keys (`FORBIDDEN_MCP_ARG_KEYS`), checks for mid-session Git ref/worktree drift before each call, and enters explicit read-only **Standby mode (`SCOPE_UNINITIALIZED`)** when started outside an initialized Git scope.
+  - **Pre-write secret scanning & MemoryTrap quarantine**: Scans supported controlled write fields (including `ac handoff save --lesson`) for high-confidence secret patterns (`SECRET_DETECTED`), rejects detected matches while logging zero-plaintext audit events (`handoff.write_blocked_secret`), and quarantines low-trust MemoryTrap prompt-injection proposals out of active `ac prime`.
   - **Explicit trust boundary**: Dynamic handoffs and tasks appear below `TRUST_BOUNDARY_NOTICE` so agents treat them as unverified working context rather than elevated system instructions.
+  - **Controlled host CLI execution & config redirection fail-closed**: `ac setup` executes native host CLIs via `spawnSync(..., { shell: false })` with a 10-second timeout and binary identity binding, backs up modified global configs (`0700`/`0600`) outside Git, and fails closed when `XDG_CONFIG_HOME` or host redirection env vars point outside expected home directories.
   - **Local-only UI (`ac ui`)**: Binds strictly to `127.0.0.1` (default port `47890` with auto-fallback), read-only by default, with a built-in single-snapshot read-only **Governance Stats & Prime Budget** panel (`/api/projects/:id` and `/api/projects/:id/stats` executed inside a single read-only connection and `BEGIN DEFERRED ... ROLLBACK` transaction with zero writes and zero legacy DB migration). Opt-in approvals (`--enable-approvals`) require a startup token printed at startup (not served in the web UI), `Host`/`Origin` validation, and optimistic revision locks.
 
 ### 1.6 Local Observability, Hygiene Checks & External Memory Coexistence
-Inspect verification attempts, governance events, and workspace hygiene 100% locally.
+Inspect verification attempts, read-only history, governance events, and workspace hygiene 100% locally.
 
 - **What it does**:
+  - **Read-only sanitized history & multi-worktree visibility**: `ac handoff list --all`, `ac task log <id>`, `ac memory history <id>`, `ac scope list`, and `ac events [--jsonl] [--all-scopes]` inspect local history strictly read-only with bidirectional secret redaction and ANSI/Bidi/control-character sanitization.
   - **Governance, budget & continuity stats (`ac stats` & `ac ui`)**: Read-only single-snapshot SQLite summary (CLI `--all-scopes`, `--days <n>`, `--json`, plus the `ac ui` dashboard card) reporting open/completed tasks, active L1/L2 & quarantined rules, verification attempt pass rate, `task.complete_rejected` breakdown by reason code, secret blocks, prompt-injection quarantines, and single-snapshot prime budget diagnostics (`primeBudget`: estimated usage, L1/L2 capacity, dropped-handoff / over-budget warnings).
-  - **Out-of-repo multi-model benchmark suite (`evals/agent-bench/`)**: Reproducible A/B evaluation harness with 11 scenarios across 4 arms (`control`, `treatment0`, `ac-cli`, `ac-mcp`), zero-dependency OpenAI/GLM/DeepSeek HTTP adapter, and archived 51-run cross-model reports (`docs/reviews/2026-12-15-p1b-pilot-benchmark-report.md` and `docs/reviews/2026-12-15-p1c-stress-benchmark-report.md`).
+  - **Out-of-repo multi-model benchmark suite (`evals/agent-bench/`)**: Reproducible A/B evaluation harness with 15 scenarios (`S1–S15`, incl. counterfactual L2/stale-handoff fixtures and `four-cell --strict` completeness gates with `PASS`/`FAIL`/`INCONCLUSIVE`), zero-dependency OpenAI/GLM/DeepSeek HTTP adapter, and archived 51-run cross-model reports (`docs/reviews/2026-12-15-p1b-pilot-benchmark-report.md` and `docs/reviews/2026-12-15-p1c-stress-benchmark-report.md`).
   - **Repo & workspace doctor (`ac doctor` / `ac doctor --workspace`)**: Read-only hygiene checks (`DOC-01..07`, including summary-doc thresholds and selected external-memory config signals) plus multi-repo workspace guardrails (`WS-01..03`).
   - **Documented coexistence with external memory**: Provides the `Memory Boundary` rule (`AGENTS.md` / `.cursor/rules/agentcarry.mdc`) and `DOC-07` read-only config diagnostics so personal cross-project preferences can stay in Claude Auto-Memory / Cursor Memories / Mem0 / Hindsight while authoritative project rules, tasks, and verification live in the repo and AgentCarry.
 
 ### 1.7 Vendor-Neutral, Local-First Architecture
 - **One npm package (`@agentcarry/cli`)** on **Node.js `>= 24.0.0`** using built-in `node:sqlite` (no native C++ build toolchain, no Docker, no vector database, no background daemon, no LLM API keys).
-- **Verified across Linux, macOS, and Windows** in GitHub Actions CI.
-- **Read-only host snippet generators (`ac adapter`)** for Claude Code (`SessionStart` hook + MCP), Codex CLI, Cursor (`.cursor/mcp.json` + `.mdc`), Google Antigravity, Gemini CLI, plus the cross-agent `SKILL.md` for OpenCode, OMP, pi, and Zcode.
+- **Platform verification**: `v1.4.1` verified across Linux, macOS, and Windows in GitHub Actions CI; `v1.5.0-rc.1` candidate verified on Linux (`177/177` tests, `6/6` evals, `11/11 + 10/10` eval-gates) pending 3-OS CI on RC push.
+- **Tiered host integration (`ac setup` + `ac adapter`)**: Read-only stdout snippet generators (`ac adapter`), `SKILL.md` for Agent Skills hosts, and audited opt-in `ac setup --apply --global` across 7 auto-write hosts (`grok-build` intentionally probe-only).
 
 ---
 
 ## 2. Guarantee Matrix: Code-Enforced vs. Prompt-Guided
 
-> Code-enforced guarantees apply to supported AgentCarry entrypoints and their documented inputs. They do not establish an OS sandbox or control what an agent says or does outside those entrypoints.
+> Code-enforced guarantees apply to supported AgentCarry entrypoints and their documented inputs. They do not establish an OS sandbox, cryptographic human authentication, or control over what an agent says or does outside those entrypoints.
 
-| Capability / Risk | Enforcement Layer | Current Guarantee (`v1.4.1`) |
+| Capability / Risk | Enforcement Layer | Current Guarantee (`v1.5.0-rc.1` Candidate) |
 | :--- | :--- | :--- |
-| Scope isolation across repos, worktrees & branches | **Code-enforced** | Tasks and handoffs are isolated by `(clone, worktree, branch)`; approved L1 and path-scoped L2 rules are shared within the project. MCP rejects `project_id`/`scope_id`/`cwd` and fails closed on mid-session drift. |
+| Scope isolation across repos, worktrees & branches | **Code-enforced** | Tasks and handoffs are isolated by `(clone, worktree, branch)`; approved L1 and path-scoped L2 rules are shared within the project. MCP rejects `project_id`/`scope_id`/`cwd`, fails closed on mid-session drift, and enters explicit read-only Standby when uninitialized. |
 | Blocking unverified, post-edit, or committed-tampered `ac task done` | **Code-enforced** | At verification and closure, AgentCarry rechecks worktree, baseline-to-`HEAD` committed diffs (`GIT_NO_REPLACE_OBJECTS=1`), and command digests; missing, dirty-protected (`PROTECTED_PATH_DIRTY`), committed-protected (`PROTECTED_PATH_COMMITTED`), or stale evidence blocks closure and logs rejection events (recording failures reported explicitly). |
-| Preventing agents from altering verification policy or protected-path allowlists | **Code-enforced** | CLI `task update` & MCP reject policy fields (`acceptanceCommand`, `maxVerifyAttempts`, `allowedProtectedPaths`, `baselineGitHeadSha`); only interactive human TTY `APPROVE` can set or change them, and `.agentcarry/*` / `.github/workflows/*` are permanently non-allowlistable. |
-| Blocking detected secrets & quarantining MemoryTrap payloads | **Code-enforced** | Supported write fields scan for high-confidence secret patterns (detected matches rejected without recording plaintext in rejection events) and quarantine suspicious memory proposals. |
-| Static prefix stability & prime token budget cap | **Code-enforced** | With unchanged static inputs, the compiler preserves prefix bytes and prunes dynamic content against an estimated token budget; dropped handoffs are flagged in structured output (inline notice depends on space). |
-| L1 slot/token cap & human-only rule promotion | **Code-enforced** | Same-transaction repository checks enforce `12 slots / 800 tokens` and human-only `L4_HUMAN_VERIFIED` promotion; SQLite triggers backstop structural invariants (scoped rows must be L2, L4 seal protection, append-only audit). |
+| Preventing agents from altering verification policy or protected-path allowlists | **Code-enforced** | CLI `task update` & MCP reject policy fields (`acceptanceCommand`, `maxVerifyAttempts`, `allowedProtectedPaths`, `baselineGitHeadSha`); only interactive human TTY `APPROVE` can set or change them, and `.agentcarry/*` / `.github/workflows/*` are permanently non-allowlistable. *(Note: TTY confirmation is not cryptographic human identity.)* |
+| Blocking detected secrets & quarantining MemoryTrap payloads | **Code-enforced** | Supported write fields (incl. `handoff save --lesson`) scan for high-confidence secret patterns (detected matches rejected with zero-plaintext audit logs) and quarantine suspicious memory proposals. |
+| Static prefix stability & prime token budget cap | **Code-enforced** | With unchanged static inputs, the compiler preserves prefix bytes, prioritizes matched L2 rules ahead of ordinary Ready tasks, discloses pruned IDs, and flags dropped handoffs in structured output. |
+| L1 slot/token cap & human-only rule promotion/revision | **Code-enforced** | Same-transaction repository checks enforce `12 slots / 800 tokens`, human-only `L4_HUMAN_VERIFIED` promotion/revision/retirement, and non-resurrectable archived/superseded quarantine guards; SQLite triggers backstop structural invariants. |
+| Safe host setup & consistent local SQLite backups | **Code-enforced** | `ac setup` is read-only by default, gates 7-host `--global` writes behind TTY `[y/N]`, backups (`0700`/`0600`), 10s non-shell timeouts, and `XDG_CONFIG_HOME` fail-closed checks (`grok-build` probe-only); `ac backup` / `verify` enforces SHA-256 + integrity + out-of-Git + no-symlink checks. |
 | Calling `ac prime --changed` at session start | **Host Hook / Prompt-guided** | Automatic via configured `SessionStart` hook on Claude Code; prompt-guided via `AGENTS.md` / `SKILL.md` / `.mdc` on other hosts. |
 | Verifying stale handoff prose against disk before coding | **Prompt-guided** | Explicitly instructed via `TRUST_BOUNDARY_NOTICE`, but model compliance still depends on the LLM. |
 | Not declaring "done" in plain chat without calling `ac task done` | **Prompt-guided** | Only `ac task done` and `carry_task_done` enforce task closure. Provenance checks inspect recorded evidence; chat output remains outside AgentCarry's control. |
@@ -106,17 +111,19 @@ Inspect verification attempts, governance events, and workspace hygiene 100% loc
 
 ## 3. What AgentCarry Intentionally Does NOT Do (Known Limits)
 
-- **Not an OS sandbox**: Guards `ac` CLI, MCP, and local UI entrypoints; does not block arbitrary same-UID shell commands.
-- **Not a general personal memory or vector RAG engine**: Intentionally omits vector embeddings, cloud sync (v1.x is single-machine local-first), and background LLM summarization calls.
-- **Not a silent host config mutator**: `ac adapter` only prints snippets; `ac setup --apply` never overwrites existing user files or edits `~/.claude` / `~/.codex` global configs (shared user-level `SKILL.md` installation is skippable with `--no-skill`).
-- **Live host coverage honesty**: Live-tested on Claude Code, Codex CLI, Google Antigravity, Cursor CLI, OpenCode, and OMP; `pi` and `Zcode` have standards-based integration; Cursor Desktop IDE and standalone Gemini CLI binary are not yet live-verified.
+- **Not an OS sandbox or cryptographic identity system**: Guards `ac` CLI, MCP, setup, backup, and local UI entrypoints; does not block arbitrary same-UID shell commands or cryptographically prove who typed `APPROVE` in a TTY. See [SECURITY.md](../SECURITY.md).
+- **Not a general personal memory or vector RAG engine**: Intentionally omits vector embeddings, cloud sync (`v1.x` is single-machine local-first), and background LLM summarization calls.
+- **Not a silent global host mutator**: `ac adapter` only prints snippets; `ac setup` is read-only by default; `ac setup --apply` never overwrites existing user files; global host MCP mutations require explicit `--apply --global`, interactive TTY `[y/N]` confirmation, and backups (limited to 7 audited hosts; `grok-build` is probe-only).
+- **Same-machine backup boundary & manual offline restore**: Local backups under `~/.agentcarry/backups/` must be copied to off-device encrypted storage for hardware-loss resilience; restoration currently uses the verified manual offline procedure in [docs/offline-backup-restore.md](offline-backup-restore.md).
+- **Tiered host coverage honesty**: Live cross-host signoffs cover Claude Code, Codex CLI, Google Antigravity, Cursor CLI, OpenCode, OMP, Pi, Hermes Agent, and OpenClaw; Gemini CLI and GitHub Copilot CLI have isolated binary verification (cross-host handoff pending); Cursor Desktop IDE is untested; `grok-build` is probe-only (`manual_only`).
 
 ---
 
-## 4. Roadmap (Under Consideration — Not Shipped in `v1.4.1`)
+## 4. Roadmap (Under Consideration — Not Shipped in `v1.5.0-rc.1`)
 
-*Under consideration — not shipped in `v1.4.1`. Scope and timing may change based on evaluation results; share feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1):*
+*Under consideration — not shipped in `v1.5.0-rc.1`. Scope and timing may change based on evaluation results; share feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1):*
 
-1. **Direct API `usage` & Provider Prompt-Cache Sampling**: Optional live API evaluation runs via `evals/agent-bench/cli.mjs run-api` to measure real provider `cached_tokens` / `prompt_cache_hit_tokens` and full tool-trace compliance.
-2. **Optional Lifecycle Hooks**: Evaluating opt-in host hooks (`Stop` / targeted `PreToolUse`) only if baseline compliance data confirms clear net benefit under `DEC-07` (quality-first).
-3. **Local-First Multi-Machine Sync**: Optional end-to-end encrypted synchronization across personal machines without compromising single-machine local-first defaults.
+1. **Automated `ac restore` with Cross-Process Maintenance Lock**: Post-v1.5 CLI wrapper over the verified offline restore procedure once cross-process locking is validated.
+2. **Real-Model `four-cell --strict` (S12–S15) & Direct API Cache Sampling**: Live counterfactual verification required before promoting `v1.5.0-rc.1` to `latest`, plus real provider `cached_tokens` / `prompt_cache_hit_tokens` measurements.
+3. **Optional Lifecycle Hooks**: Evaluating opt-in host hooks (`Stop` / targeted `PreToolUse`) only if baseline compliance data confirms clear net benefit under `DEC-07` (quality-first).
+4. **Local-First Multi-Machine Sync**: Optional end-to-end encrypted synchronization across personal machines without compromising single-machine local-first defaults.

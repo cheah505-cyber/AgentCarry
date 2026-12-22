@@ -74,7 +74,7 @@ flowchart LR
 
 - **Node.js `>= 24.0.0`**（使用内置 `node:sqlite`，无需 C++ 编译工具链）
 - **Git**
-- **平台实测状态**：已在 GitHub Actions CI 覆盖 **Linux / macOS / Windows** 全三平台实测通过（Node 24：`typecheck`、120 项测试 0 失败——Windows 跳过 1 项 POSIX 专用 PTY 用例——以及 `6/6` `evals`）。
+- **平台实测状态**：上一正式版（`v1.4.1`）已在 GitHub Actions CI 覆盖 **Linux / macOS / Windows** 全三平台通过（Node 24）。当前 **`v1.5.0-rc.1` 候选版** 已在 Linux（Node 24）完成本地全量实测：`typecheck`、**`177/177`** 单测 0 失败、**`6/6`** 本地 `evals`、**`11/11`** `agent-bench` 自检与 **`10/10`** dogfood 自检通过（`v1.5.0-rc.1` 三平台 CI 将在候选版推送后执行；Windows 按设计跳过 POSIX 专用 PTY 用例）。
 
 ---
 
@@ -103,7 +103,7 @@ ac prime
 
 在正式仓库中提交 `.agentcarry/project.toml`，即可让协作者与其他 worktree 共享同一个项目 ID。
 
-> **一键检测与接入本机 AI 工具**：在任意 Git 仓库内运行 `ac setup`（默认只读预览）即可识别本机已安装的宿主（Claude Code / Codex / Cursor / Antigravity / OpenCode / OMP / Gemini CLI）及共享 `SKILL.md` 状态；确认计划后执行 `ac setup --apply` 创建缺失的仓库级配置，并可安装用户级共享 `SKILL.md`（加 `--no-skill` 可跳过 Skill 安装；绝不覆盖已有文件或修改宿主全局配置）。
+> **一键检测与接入本机 AI 工具**：在任意 Git 仓库内运行 `ac setup`（默认严格只读预览）即可识别本机已安装宿主与共享 `SKILL.md` 状态。执行 `ac setup --apply` 创建或无损合并缺失的仓库级配置（绝不覆盖已有用户文件），并可安装用户级共享 `SKILL.md`（加 `--no-skill` 可跳过）。如需显式写入用户级全局 MCP 配置，可加 `--global`（回退用 `--uninstall --global`）：自动全局写入仅覆盖 **7 个经审计宿主**（`codex-cli`、`opencode`、`antigravity`、`pi`、`claude-code`、`gemini-cli`、`github-copilot`），强制交互终端 `[y/N]` 预览确认并在 `~/.agentcarry/backups/setup/<runId>/` 留存受限备份（`0700`/`0600`）；**`grok-build` 保持仅探测与手动指引（`manual_only`）**，非交互终端严格 fail-closed 拒绝写入。
 
 ### 启用任务强验收门禁
 
@@ -145,7 +145,7 @@ AgentCarry 严守 **质量零退化前提（`DEC-07`）**：所有省 Token 机�
 | 机制 | 如何在不降质前提下节省 Token |
 | :--- | :--- |
 | **静态前缀字节稳定**（`ac prime` / `carry_prime`） | 项目身份、红线与已批准 L1 规则保持字节恒定（本地基准 `11/11` 次 `staticPrefixSha256` 完全一致），易变的任务与交接放入动态尾部，结构上友好适配厂商 Prompt Cache（注：非厂商实际缓存命中率承诺）。 |
-| **路径作用域 L2 规则按需注入**（`--changed` / `--path`） | 仅加载 `--path-glob` 命中当前改动文件的已批准 L2 规则（单次 prime ≤600 估算 tokens），无关模块规则绝不占用上下文。 |
+| **路径作用域 L2 规则按需注入**（`--changed` / `--path` / `--rules-page`） | 命中的路径 L2 规则优先于普通 Ready 任务注入（单次 prime ≤600 估算 tokens），被裁规则 ID 确定性披露，密集规则支持只读 `--rules-page <n>` 分页补全。 |
 | **硬上限交接与 L1 防膨胀配额** | 活跃交接上限 ≤500 tokens，常驻 L1 上限 12 槽 / 800 tokens（触顶零和置换），根治 `CLAUDE.md` / `AGENTS.md` 越堆越胖的问题。 |
 | **稳态零提醒 + MCP 去重** | `ac hook delta` 在状态指纹未变时输出 `0` 提醒正文；MCP `carry_prime` 仅返回单份去重 `fullText`（未变时返回精简 `changed: false` 元数据）。 |
 | **有界脱敏失败摘录 + `Prime Budget` 可视化** | `ac verify` 保留脱敏后的首尾根因（≤60 行 / ≤4096 B，落库 ≤1024 B），避免万行日志刷爆上下文；`ac stats` 与 `ac ui` 同快照只读展示预算占用与裁剪告警。 |
@@ -205,19 +205,24 @@ ac adapter cursor-config        # -> 合并到 .cursor/mcp.json
 ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 ```
 
-### 已测试工具矩阵
+### 分级宿主支持矩阵
 
-| AI 编程工具（Host） | 实测状态 | 实测二进制 / 版本 | 集成方式 |
+> 按三档严格区分：已归档跨宿主实机签收（含日期、宿主二进制版本与 AC 构建版本）、隔离二进制/单测验证、以及仅探测/标准协议回退。
+
+| AI 编程工具（Host） | 支持分级 | 记录二进制 / AC 构建版本 | 集成面与 `ac setup --apply --global` 状态 |
 | :--- | :--- | :--- | :--- |
-| **Claude Code** | **实测通过**（2026-12-09） | `claude 2.1.339` | `SessionStart` Hook + stdio MCP (`ac mcp`) + CLI |
-| **Codex CLI** | **实测通过**（2026-12-09） | `codex-cli 0.174.0` | 显式 CLI + `AGENTS.md` 桥接 + stdio MCP |
-| **Google Antigravity** | **实测通过**（2026-12-09） | `agy 1.5.26` | `mcp_config.json` + `AGENTS.md` 桥接 + stdio MCP（`7/7` 工具） |
-| **Cursor** | **实测通过（仅 CLI）**（2026-12-09） | `cursor-agent 2026.12.04-3564be9`（桌面版 IDE 未实测） | `.cursor/mcp.json` + `.cursor/rules/agentcarry.mdc` + stdio MCP |
-| **OpenCode** | **实测通过**（2026-12-09） | `opencode v2.4.6` | `~/.agents/skills/agentcarry/SKILL.md` + `ac` CLI + stdio MCP |
-| **OMP (oh-my-pi)** | **实测通过**（2026-12-09） | `omp v19.4.9` | `~/.agents/skills/agentcarry/SKILL.md` + `ac` CLI + stdio MCP |
-| **pi / Zcode** | **标准协议接入** | Agent Skills + `AGENTS.md` + stdio MCP | `~/.agents/skills/agentcarry/SKILL.md`（Zcode 用 `~/.zcode/skills/`）+ `ac` CLI / `ac mcp` |
-| **通用 CLI / IDE Agent** | **通用回退** | 跨厂商通用回退 | `AGENTS.md` 桥接 + `ac` CLI + stdio MCP |
-| **Gemini CLI** | **未实测** | 已有配置生成器；独立二进制尚未实测 | `.gemini/settings.json`（`trust: false`）+ `AGENTS.md` 桥接 |
+| **Claude Code** | **Tier 1 — 跨宿主实机签收**（2026-12-09） | `claude 2.1.339`（AC `v0.1b`–`v1.0`） | `SessionStart` Hook + stdio MCP + CLI · **自动全局 MCP（已审计）** |
+| **Codex CLI** | **Tier 1 — 跨宿主实机签收**（2026-12-09） | `codex-cli 0.174.0`（AC `v0.1b`–`v1.0`） | CLI + `AGENTS.md` 桥接 + stdio MCP · **自动全局 MCP（已审计）** |
+| **Google Antigravity** | **Tier 1 — 跨宿主实机签收**（2026-12-09） | `agy 1.5.26`（AC `v1.0`） | `mcp_config.json` + `AGENTS.md` + `7/7` stdio MCP · **自动全局 MCP（已审计）** |
+| **OpenCode** | **Tier 1 — 跨宿主实机签收**（2026-12-09） | `opencode v2.4.6`（AC `v1.1`） | `~/.agents/skills/agentcarry/SKILL.md` + CLI + stdio MCP · **自动全局 MCP（已审计）** |
+| **OMP (oh-my-pi)** | **Tier 1 — 跨宿主实机签收**（2026-12-09） | `omp v19.4.9`（AC `v1.1`） | `~/.agents/skills/agentcarry/SKILL.md` + CLI + stdio MCP · 仓库/Skill 接入 |
+| **Pi Coding Agent** | **Tier 1 — 跨宿主实机签收**（2026-12-10） | `pi 1.8.0`（AC `v1.2`） | `SKILL.md` + `AGENTS.md` + CLI + stdio MCP · **自动全局 MCP（已审计）** |
+| **Cursor（仅 CLI）** | **Tier 1 — 实机签收（仅 CLI，1 次切换）**（2026-12-09） | `cursor-agent 2026.12.04-3564be9`（AC `v1.0`；桌面版 IDE 未实测） | `.cursor/mcp.json` + `.cursor/rules/agentcarry.mdc` + stdio MCP · 仓库接入 |
+| **Hermes Agent / OpenClaw** | **Tier 1 — 跨宿主实机签收**（2026-12-09 / 12-10） | `hermes v0.21.1` / `openclaw 2026.12.6`（AC `v1.2`） | `AGENTS.md` 桥接 + CLI + stdio MCP · 仓库接入 |
+| **Gemini CLI** | **Tier 2 — 隔离二进制验证**（2026-12-16） | `gemini 0.71.1`（`v1.5.0` 候选；跨宿主切换待签收） | `.gemini/settings.json`（`trust: false`）+ 原生 MCP · **自动全局 MCP（已审计）** |
+| **GitHub Copilot CLI** | **Tier 2 — 隔离二进制验证**（2026-12-16） | `copilot 1.0.127`（`v1.5.0` 候选；跨宿主切换待签收） | `AGENTS.md` 桥接 + 原生 MCP · **自动全局 MCP（已审计）** |
+| **Grok Build** | **Tier 3 — 仅探测（`manual_only`）** | `grok 1.0.112`（B3 审计降级） | 仅只读探测并打印手动命令（**已禁用全局自动写入**） |
+| **Zcode / 通用 CLI 或 IDE** | **Tier 3 — 标准协议回退** | 跨厂商通用回退 | `AGENTS.md` 桥接 / `SKILL.md` + `ac` CLI + `ac mcp` |
 
 <details>
 <summary><strong>展开查看跨工具实机签收摘要</strong></summary>
@@ -255,55 +260,63 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 5. **如何检查更新并升级到最新版？**
    因为 AgentCarry 零后台联网，不会自动更新。随时可通过 `npm outdated -g @agentcarry/cli` 查看最新版本，并用 `npm install -g @agentcarry/cli@latest` 升级（或在 GitHub 点击 **Watch → Releases** 接收发版通知）。
 6. **会和 RTK 或已有的全局 Hooks（`SessionStart` / `PreToolUse` / `PostToolUse` / `Stop`）冲突吗？**
-   绝大多数场景兼容。`ac setup` 默认只读预览接入计划且绝不修改全局宿主配置（`~/.claude/settings.json`、`~/.claude/CLAUDE.md`）；`ac setup --apply` 仅创建缺失的仓库级文件并可安装用户级共享 `SKILL.md`（加 `--no-skill` 可跳过）。可选的项目级 `SessionStart` Hook 会跳过非 Git 或未初始化目录（其他错误会明确报告），且 `ac verify` 由 Node 直接执行、不经过宿主 Bash Hook。RTK 这类命令输出压缩插件可与 AgentCarry 互补共存（保持 `ac` 命令透传或改走 `ac mcp`）。需注意：若 `PostToolUse` 自动格式化在 `ac verify` 之后改了文件，快照门禁会按设计要求重验；关于与内置记忆或外部记忆 MCP 的分层共存方式，请见下方 FAQ #7。
+   绝大多数场景兼容。`ac setup` 默认只读预览接入计划；`ac setup --apply` 仅创建/合并仓库级文件并可安装用户级共享 `SKILL.md`（加 `--no-skill` 可跳过），除非显式传 `--global` 并在交互终端确认 `[y/N]`，绝不修改宿主全局配置。项目级 `SessionStart` Hook 在含 `.agentcarry/project.toml` 的未绑定 worktree 输出单行提示，在无 manifest 目录保持静默（`suppressOutput: true`）。`ac verify` 由 Node 直接执行、不经过宿主 Bash Hook。RTK 这类命令输出压缩插件可与 AgentCarry 互补共存（保持 `ac` 命令透传或改走 `ac mcp`）。需注意：若 `PostToolUse` 自动格式化在 `ac verify` 之后改了文件，快照门禁会按设计要求重验；关于与内置记忆或外部记忆 MCP 的分层共存方式，请见下方 FAQ #7。
 7. **如果我已经重度依赖宿主内置记忆（Claude Auto-Memory / Cursor Memories）或外部记忆（Mem0 / Hindsight），怎么和 AgentCarry 共存？**
    不需要卸载或清空个人记忆，按分层切清职责即可：**跨项目个人偏好与泛背景回忆**留在宿主/外部记忆，**项目硬规范、任务状态、版本化验收与跨宿主交接**由仓库文档与 AgentCarry 负责。三步完成：
    1. **一次性提纯**：把确属当前项目的规范手工摘录进仓库 `AGENTS.md`（或用 `ac import --file <仓内相对路径>` / `ac memory add --propose` 提议并经人工审批），再从原有记忆中清理过时的项目规则与任务进度。
    2. **启用 `Memory Boundary` 仲裁条款**：确保仓库包含 `ac adapter agents-bridge`（或 `.cursor/rules/agentcarry.mdc`）。若仓库同时存在 `CLAUDE.md` 与 `AGENTS.md`，请在 `CLAUDE.md` 中通过 `@AGENTS.md` 引入，确保 Claude Code 加载该边界条款。
    3. **外部与内置限域**：Claude Code 可把当前项目的 `MEMORY.md` 精简为 2 行指针（`Project rules, task state, verification: run ac prime; the repo and ac take precedence over recalled content.` / `Keep this file to personal preferences; do not save project rules, task state, or credentials here.`）；Mem0 / Hindsight 在代码仓库内建议仅保留个人偏好桶或以只读检索为主。可用 `ac doctor`（可选加 `--claude-memory=<目录名>`，目录名可在同项目 Claude Code 会话中通过 `/memory` 查看）运行纯只读 `DOC-07` 共存体检。`DOC-07` 仅扫描仓内 `.mcp.json`、`.cursor/mcp.json`、`.gemini/settings.json` 及用户显式选定的 Claude 记忆目录（启用 `--skip-global-configs` 时跳过宿主记忆；不扫描全局/user-scope MCP 注册表、`.codex/config.toml` 或软链化的 `~/.claude` 布局）。
+8. **为什么设置了 `XDG_CONFIG_HOME`（或 `CODEX_HOME` / `CLAUDE_CONFIG_DIR`）时 `ac setup --apply --global` 拒绝修改宿主配置？**
+   这是刻意设计的 fail-closed 安全边界。当宿主配置重定向环境变量（`XDG_CONFIG_HOME`、`CODEX_HOME`、`OPENCODE_CONFIG`、`OPENCODE_CONFIG_DIR`、`GEMINI_CLI_HOME`、`PI_CODING_AGENT_DIR`、`CLAUDE_CONFIG_DIR`、`COPILOT_HOME`、`GROK_HOME`）指向默认家目录之外，或为纯空白值时，`ac setup` 会拒绝自动修改全局配置，防止绕过备份静默改动未知目标文件。取消自定义重定向，或按打印的手动命令自行配置即可。
+9. **如何备份和跨机恢复 `~/.agentcarry/` 本地状态？**
+   在已绑定仓库运行 `ac backup` 即可使用 Node 24 原生 `node:sqlite` 在线备份接口生成 WAL 一致单文件快照与 SHA-256 manifest（位于 `~/.agentcarry/backups/<project_id>/`），用 `ac backup verify <备份文件>` 校验后将两文件（**保留原 `.db` 文件名**）一并拷至加密离机存储。自动化 `ac restore` 延后至 v1.5 之后；原作用域恢复与新 clone 校验重建的双场景实跑手册见 [docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)。
 
 ---
 
 ## 已知边界（Known Limits）
 
-- **治理护栏 ≠ OS 沙箱**：仅在受支持的 `ac` CLI / MCP / UI 入口强制执行检查，不限制同 UID 下的任意 Shell 命令，也无法阻止模型在 `ac task done` 之外的普通聊天中自行宣称完成。`AGENTS.md` / `.cursor/rules/agentcarry.mdc` 中的 `Memory Boundary` 条款属于 Prompt 侧软约束，AgentCarry 不会拦截宿主向内置或外部记忆库的写入。
+- **治理护栏 ≠ OS 沙箱 / 强身份认证**：仅在受支持的 `ac` CLI / MCP / UI / setup / backup 入口强制执行检查，不限制同 UID 下的任意 Shell 命令，交互终端 `APPROVE` 也不能替代密码学身份证明或防同 UID 伪造，亦无法阻止模型在 `ac task done` 之外的普通聊天中自行宣称完成。`AGENTS.md` / `.cursor/rules/agentcarry.mdc` 中的 `Memory Boundary` 条款属于 Prompt 侧软约束，AgentCarry 不会拦截宿主向内置或外部记忆库的写入。
 - **按分支初始化**：新分支或新 worktree 需运行 `ac init`（带上下文迁移走 `ac hibernate` → `ac wake`）。
-- **平台与宿主覆盖**：已在 CI 完成 Linux / macOS / Windows 三平台实测（Node 24）；Cursor 桌面版 IDE、独立 Gemini CLI 尚未实机验证。
-- **暂不含云同步**：跨机器同步归入后续阶段，v1.x 为纯单机本地优先。
+- **平台与宿主覆盖**：`v1.4.1` 已在 CI 完成 Linux / macOS / Windows 三平台实测（Node 24）；`v1.5.0-rc.1` 候选版当前在 Linux 完成 `177/177` 单测，三平台 CI 待候选版推送后执行。Cursor 桌面版 IDE 未实测；Gemini CLI 与 GitHub Copilot CLI 已完成隔离二进制验证（跨宿主切换待签收）；`grok-build` 保持仅探测（`manual_only`）。
+- **单机本地优先与手工离线恢复**：跨机器云同步归入后续阶段；本地 `ac backup` 快照默认存放在同机目录，须另行拷至离机存储，恢复流程目前以经过实跑演练的手工离线手册为准（[docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)）。
 
 ---
 
 ## 安全与信任边界
 
-- **MCP 作用域隔离**：MCP 客户端无法指定 `project_id`、`scope_id`、`cwd` 或 `actor`，任务与交接严格锁死在当前 `(clone, worktree, git_ref)`。
-- **写前安检**：对受支持的写入字段执行高置信度密钥模式扫描（命中内容被拒绝且不在拒绝事件中记录其明文），并隔离低信任来源中可疑的 MemoryTrap 提示词注入提案。
+- **MCP 作用域隔离与 Standby**：MCP 客户端无法指定 `project_id`、`scope_id`、`cwd` 或 `actor`，任务与交接严格锁死在当前 `(clone, worktree, git_ref)`；在未初始化目录启动 `ac mcp` 会显式进入只读 **Standby 模式（`SCOPE_UNINITIALIZED`）**。
+- **写前安检**：对受支持的写入字段（含 `ac handoff save --lesson`）执行高置信度密钥模式扫描（命中拒绝并写入零明文 `handoff.write_blocked_secret` 等审计事件），并隔离低信任来源中可疑的 MemoryTrap 提示词注入提案。
+- **受控全局接入与备份**：`ac setup --apply --global` 仅对 7 个已审计宿主自动写入全局 MCP，强制交互终端确认、仓外备份（`0700`/`0600`）、10 秒无 Shell 子进程超时及 `XDG_CONFIG_HOME` / 重定向 fail-closed 检查（`grok-build` 仅探测）。
 - **本地面板边界**：`ac ui` 严格仅监听 `127.0.0.1`，默认只读（读取无需登录）；开启写审批需显式加 `--enable-approvals`，并配合启动时输出的审批密钥（不在网页中提供）、`Host`/`Origin` 校验与乐观修订锁。
-- 漏洞披露渠道见 [SECURITY.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/SECURITY.md)。
+- 完整威胁模型与漏洞披露见 [SECURITY.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/SECURITY.md)，备份恢复手册见 [docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)。
 
 ---
 
 ## CLI 命令速查与基准验证
 
 <details>
-<summary><strong>点击展开全部 20 个 CLI 命令</strong></summary>
+<summary><strong>点击展开全部 23 个 CLI 命令</strong></summary>
 
 | 分组 | 命令 | 用途 |
 | :--- | :--- | :--- |
 | **连续性** | `ac init` | 生成 `.agentcarry/project.toml` 并绑定当前 Git clone/worktree/branch 作用域 |
-| | `ac setup [--apply]` | 默认只读检测宿主/仓库/Skill 状态；`--apply` 安全创建缺失仓库配置与通用 `SKILL.md`（永不静默覆写） |
-| | `ac prime [--path\|--changed]` | 在预算内输出缓存友好的固定规则前缀 + 当前分支 / 任务 / 交接及命中的路径作用域 L2 规则 |
+| | `ac setup [--apply] [--global] [--uninstall]` | 默认只读检测宿主/仓库/Skill 状态；`--apply` 无损创建/合并仓库配置与通用 `SKILL.md`；显式 `--global` 经 TTY `[y/N]` + 备份配置 7 个已审计宿主（`grok-build` 仅探测） |
+| | `ac backup [verify <文件>]` | 创建或校验 WAL 一致单文件 SQLite 备份 + SHA-256 manifest（`0700`/`0600`，禁止写入 Git 仓内） |
+| | `ac prime [--path\|--changed] [--task <id>] [--rules-page <n>]` | 编译缓存友好静态前缀 + 动态尾部，优先注入命中路径 L2 规则、披露被裁 ID，或只读分页补全密集 L2 规则 |
 | | `ac export-index` | 单向导出只读快照至 `.agentcarry/PROJECT_INDEX.md`（不反向写回 SQLite） |
-| | `ac handoff <save\|show>` | 保存或查看作用域隔离的 ≤500 tokens 交接记录 |
-| **验收与记忆** | `ac task <add\|list\|show\|update\|set-policy\|cancel\|claim\|suspend\|resume\|verify\|done>` | 作用域任务状态机、基线锚点、人类审批 `--allow-protected-path` / `--refresh-baseline` 与快照绑定强验收门禁 |
+| | `ac handoff <save [--lesson]\|show\|list --all>` | 原子保存交接（可选同步捕获待审 `--lesson` 候选）、查看当前或列出历史 ≤500 tokens 交接 |
+| **验收与记忆** | `ac task <add\|list\|show\|log\|update\|set-policy\|cancel\|claim\|suspend\|resume\|verify\|done>` | 作用域任务状态机、只读历史 `log`、基线锚点、人类审批 `--allow-protected-path` / `--refresh-baseline` 与快照绑定强验收门禁 |
 | | `ac verify <taskId>` | 执行受信任验收命令并绑定当前工作树快照、基线到 HEAD 受保护路径审计与命令摘要（失败时输出脱敏首尾摘录；`--json` 默认省略原始流，加 `--show-output` 显式输出） |
 | | `ac provenance <trailer\|log>` | 生成标准 Git 提交 trailer（`AgentCarry-Task` / `AgentCarry-Verify`）或只读核对提交历史 |
-| | `ac memory <add\|list\|show\|search\|promote\|quarantine>` | L1/L2 记忆治理（含 `--path-glob` 路径作用域 L2 规则、只读冷检索、证据锚点、名额满零和置换） |
+| | `ac memory <add\|list\|show\|history\|search\|promote\|quarantine\|revise\|confirm\|retire\|lint>` | L1/L2 记忆治理（含 `--path-glob` 路径 L2、只读防腐烂 `lint`、`history`、`revise`/`confirm`/`retire`、冷检索 `search`、证据锚点与零和置换） |
 | | `ac distill` / `ac import` | 从已验收历史提炼或从 `CLAUDE.md`/`AGENTS.md`/`.claude/rules/*.md` 导入候选规则至待审提案队列 |
-| **多仓与体检** | `ac hibernate` / `ac wake` | 项目级挂起快照、唤醒 Git 漂移检测与跨 worktree 导出陈旧检测 |
-| | `ac doctor` | 只读单仓卫生体检与可选 `--workspace` 多仓检查 |
+| **多仓与可观测** | `ac hibernate` / `ac wake` | 项目级挂起快照、唤醒 Git 漂移检测与跨 worktree 导出陈旧检测 |
+| | `ac scope list` | 列出所有已注册的 clone/worktree/branch 作用域与当前工作树可见性 |
+| | `ac events [--jsonl] [--all-scopes]` | 纯只读脱敏审计事件历史查询 |
+| | `ac doctor` | 只读单仓卫生体检（`DOC-01..07`）与可选 `--workspace` 多仓检查（`WS-01..03`） |
 | | `ac stats [--all-scopes] [--days <n>]` | 只读本地 SQLite 治理统计（验收尝试通过率、拒绝原因分布、单快照预算诊断、记忆与安全拦截汇总） |
-| **工具与面板** | `ac mcp` | 严格作用域绑定的 stdio MCP 服务（7 工具） |
-| | `ac hook <claude-session-start\|delta>` | Claude Code `SessionStart` 注入 + 基于指纹的增量提醒（指纹未变时不输出提醒正文） |
+| **工具与面板** | `ac mcp` | 严格作用域绑定的 stdio MCP 服务（7 工具，未初始化目录自动进入只读 `Standby` 模式） |
+| | `ac hook <claude-session-start\|delta>` | Claude Code `SessionStart` 注入（含未绑定 manifest 提示）+ 基于指纹的增量提醒 |
 | | `ac adapter <subcommand>` | 查看能力矩阵与向终端打印各工具配置/规则片段 |
 | | `ac ui` | 本地 `127.0.0.1` 面板，内置单快照只读 **Governance Stats & Prime Budget** 统计卡片（默认端口 `47890`，冲突自动顺延，默认只读） |
 | | `ac coldread <prompt\|score>` | 新会话盲测：5 个问题检验接班是否到位 |
@@ -320,7 +333,7 @@ npm install
 npm run typecheck
 npm test
 npm run evals
-node evals/agent-bench/self-test.mjs
+npm run test:eval-gates
 npm run demo
 ```
 
@@ -330,11 +343,11 @@ npm run demo
 
 可选的宿主接入：`evals/dogfood-hook.mjs <宿主> start|end` 从标准输入接收 JSON 会话事件，按宿主和会话 ID 去重。仅有生命周期证据时，治理字段为 `null`。`node evals/herdr-dogfood.mjs` 可独立订阅本机 Herdr 协议 22 的窗格检测与退出事件（默认 socket 或 `HERDR_SOCKET_PATH`），不订阅终端输出。`herdrPanes` 表示同一服务实例中每个窗格与宿主组合的最后观测，不等于活动列表；不能与 `sessions`、`launches` 相加。禁用宿主采样不会停止独立的 Herdr 订阅，须另行停止观察进程。
 
-三平台 CI 与本地记录基线（`v1.4.1`，Node 24）：
+本地候选版实测基线（`v1.5.0-rc.1` 候选，Linux Node 24；三平台 CI 将于候选版推送时执行）：
 - 在合成基准样例中，`ac prime` 估算消耗 **835 tokens**，较原样文本渲染基线（**1,033 tokens**）**减少 19.2%**（路径长度会影响估算值）。
 - **11/11** 次编译（含路径作用域 L2 规则注入前后）产生完全相同的静态前缀 SHA-256 哈希（指前缀字节稳定，不代表各厂商的实际缓存命中率）。
 - 传入匹配 `--last-fingerprint` 时 `ac hook delta` 不输出提醒正文（`0` 提示词 tokens；`--json` 与 MCP `carry_prime` 仍返回精简状态元数据）。
-- 全量 **120 项单元/集成测试 0 失败**（Ubuntu / macOS 为 `120/120` 含真实内核 PTY `APPROVE` 与 Schema v8 `T1–T17` 安全回归；Windows 为 `119 通过 / 1 跳过` POSIX 专用 PTY 用例）、三平台 **6/6** 防漂移与安全探针以及 **6/6** `evals/agent-bench` 自检全部通过。
+- 全量 **177/177** 项单元/集成测试 0 失败（含真实内核 PTY `APPROVE`、Schema v8 `T1–T17`、M2 首写前 L2、M3 防腐烂与 `--lesson`、M4 历史与 Standby、`ac backup` 及 7+1 宿主 `ac setup` 回归）、**6/6** 防漂移与安全探针、**11/11** `evals/agent-bench` 自检与 **10/10** dogfood 自检（`npm run test:eval-gates`）全部通过。
 
 </details>
 
@@ -342,9 +355,10 @@ npm run demo
 
 ## 后续演进路线（正在评估）
 
-*以下方向正在评估，尚未包含在 `v1.4.1` 中。具体范围与时间将根据实测结果调整，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 反馈建议：*
+*以下方向正在评估，尚未包含在 `v1.5.0-rc.1` 中。具体范围与时间将根据实测结果调整，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 反馈建议：*
 
-- **直连 API `usage` / Prompt Cache 实测采样**：通过 `evals/agent-bench/cli.mjs run-api` 采集厂商真实 `cached_tokens` / `prompt_cache_hit_tokens` 与全量工具调用轨迹合规率。
+- **带跨进程维护锁的自动化 `ac restore`**：在完成跨进程锁验证后，将已演练的离线恢复流程封装为 v1.5 之后的一等 CLI 命令。
+- **直连 API `usage` / Prompt Cache 实测采样与 `four-cell --strict` 真模型门禁**：在 `v1.5.0-rc.1` 晋升 `latest` 前完成 S12–S15 反事实配对实测。
 - **可选生命周期 Hook 评估**：仅在真实依从度数据证实满足 **`DEC-07` 质量零退化前提**且具明确净收益后，再谨慎评估支持 Hook 宿主的 opt-in `Stop` 或限定路径 `PreToolUse` 片段。
 - **本地优先跨机加密同步**：在不破坏单机本地优先默认体验的前提下，规划可选的端到端加密多机同步。
 

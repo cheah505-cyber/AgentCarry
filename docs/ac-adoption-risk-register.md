@@ -1,6 +1,9 @@
 # AC 采用风险登记与多视角建议
 
-> 目的：补足 `docs/ac-onboarding-scenarios.md` 与 `docs/project-management-standard.md` 中未完全覆盖的产品、安全、状态生命周期、组织协作和验证质量风险。本文是产品需求/风险盘点，不声称 AC 当前已经具备这些保障；后续按独立任务、产品评审和人工审批落地。归口 backlog：`DOC-ONBOARD-01`、`ONBOARD-BROWNFIELD-01`、`UPGRADE-REGRESSION-01`、`ADOPTION-RISK-01`。
+> **状态标注（部分条目已落地 / `PROC-02` 强制要求已 `superseded` · 2026-12-22 B5 收口）**：
+> 1. **已落地 P0 收口（`v1.5.0-rc.1`）**：完整威胁模型与不保证事项已写入 [SECURITY.md](../SECURITY.md)（含 TTY ≠ 强身份、宿主 CLI `spawnSync` 10s 超时、7 宿主 `--global` + `grok-build` 仅探测、`XDG_CONFIG_HOME` fail-closed、MCP Standby、同机备份边界）；`ac backup` + `ac backup verify` 及双场景实跑离线恢复手册已交付（[docs/offline-backup-restore.md](offline-backup-restore.md)）；三档分级宿主矩阵已写入双语 `README` 与 `docs/CAPABILITIES*.md`。
+> 2. **`superseded` 条款**：文末原“每一项产品化能力都必须遵循 `PROC-02`（七文档/文档门禁）”与默认 7 根级文档要求已于 2026-12-16 裁决降级为可选参考并 **`superseded`**（见 `docs/reviews/2026-12-16-ac-architecture-and-capability-roadmap-review-card.md` §6）。
+> 3. **未落地风险**：自动化 `ac restore`（B2 跨进程维护锁）及 P1–P3 风险仍按实测数据后置推进，不声称已具备相关保障。归口 backlog：`DOC-ONBOARD-01`、`ONBOARD-BROWNFIELD-01`、`UPGRADE-REGRESSION-01`、`ADOPTION-RISK-01`。
 
 ## 优先级总览
 
@@ -92,4 +95,4 @@
 3. **P2**：团队协作模型、规则冲突治理、用户体验指标与最小档位；
 4. **P3**：`oc-new` 原型成熟度、跨平台发布与长期真实评测。
 
-每一项产品化能力都必须遵循 `PROC-02`：新建任务、人工审批政策、验收命令、文档门禁、可回滚提交；未实测的能力不得写成已支持。
+每一项产品化能力须遵循本仓 `DEC-07` 与 `PROC-01` 必审纪律（新建任务、人工审批政策、真实验证与可回滚提交；原强制默认套用 `PROC-02` 七文档门禁的要求已 `superseded`，仅作可选重治理参考）；未实测的能力不得写成已支持。

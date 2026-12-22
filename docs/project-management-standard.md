@@ -1,6 +1,6 @@
 # AC 项目启动与文档同步规范（PROC-02 · 可选重治理参考）
 
-> **定位说明（2026-12-16 三方交叉裁决修订）**：本规范为**可选的重治理项目参考**，**不是** AgentCarry 的默认接入要求。普通项目与大仓默认只需 `.agentcarry/project.toml` + 轻量 `AGENTS.md` 桥接 + 本地 SQLite（通过 `ac setup` 一键接入），**无需**创建 7 个根级 `.md` 或手写文档门禁脚本（参见 `docs/reviews/2026-12-16-ac-architecture-and-capability-roadmap-review-card.md` §6）。
+> **状态标注（`superseded` 默认适用范围 · 2026-12-16 三方交叉裁决 / 2026-12-22 B5 收口）**：本规范作为“所有 AC 项目默认基线”的原定位已 **`superseded`**，降级为**可选的重治理项目参考**，**不是** AgentCarry 的默认接入要求。普通项目与大仓默认只需 `.agentcarry/project.toml` + 轻量 `AGENTS.md` 桥接 + 本地 SQLite（通过 `ac setup` 一键接入），**无需**创建 7 个根级 `.md` 或手写文档门禁脚本；第 7 节原列 `ac export-docs`、默认 7 文档模板生成与 `ac doctor` 默认缺文档门禁已正式 **`superseded`（否决）**（参见 `docs/reviews/2026-12-16-ac-architecture-and-capability-roadmap-review-card.md` §6）。
 > **适用场景**：主动选择强文档治理的项目在进行新项目 `ac init`、新会话启动、任务状态变化、交接更新、验收/关闭任务，以及根级文档或 `.agentcarry/PROJECT_INDEX.md` 变更时参考。  
 > **来源**：`oc-new` 建库时发现根级文档缺失、重复副本、状态快照滞后、提交顺序返工；完整实录见 `docs/reviews/2026-12-16-oc-new-ac-onboarding-notes.md` 与 `oc-new` 归档记录。两种采用场景与产品缺口见 `docs/ac-onboarding-scenarios.md`。  
 > **原则**：AC SQLite 是运行时事实源；根级 Markdown 是地图/快照；任何状态变化都必须有明确的同步动作和验证证据，不能依赖记忆。
@@ -92,16 +92,15 @@ ac doctor
 4. 执行 `ac export-index` 并同步根级快照；根据授权提交文档/索引同步。
 5. **不得**把一次提交授权解释为多次提交、改写历史或推送授权；若流程预计需要两次提交，应在开始前告知用户并拆清这两次提交的职责。
 
-## 7. 产品化改进 backlog（不在本规范落库时自动实现）
+## 7. 产品化改进 backlog（历史提案 — 下列默认文档脚手架与导出项已于 2026-12-16 裁决 `superseded`）
 
-供 AgentCarry 后续版本评估：
+> **裁决说明（`superseded`）**：按 2026-12-16 裁决（`NO-06`），以下前 3 项已否决不再进入默认产品实现，仅作历史溯源留存：
 
-- `ac init` / `ac setup` 可选生成根级文档模板，并标注 AC 为运行时事实源；
-- `ac export-index` 增加根级快照导出或 `ac export-docs`，避免手工维护 `HANDOFF.md` / `TASKS.md`；
-- `ac doctor` 增加根级入口文档缺失、重复副本、状态漂移与占位符检查；
-- `ac task done` 后自动刷新或明确提示 `.agentcarry/PROJECT_INDEX.md` 过期；
-- 文档检查工具纳入默认验收建议，仍保持人类审批与 fail-closed 边界；
-- 与 `oc-new` 等具体项目解耦，产品能力不依赖某一个宿主/模型缓存实现。
+- ~~`ac init` / `ac setup` 可选生成根级 7 文档模板~~（`superseded`）
+- ~~`ac export-index` 增加根级快照导出或 `ac export-docs`~~（`superseded`）
+- ~~`ac doctor` 增加根级入口文档缺失与占位符默认噪音门禁~~（`superseded`）
+- `ac task done` 后明确提示 `.agentcarry/PROJECT_INDEX.md` 过期（保留观察）
+- 与 `oc-new` 等具体项目解耦，产品能力不依赖某一个宿主/模型缓存实现（已落实）
 
 ## 8. oc-new 建库实操教训清单（必须预防）
 

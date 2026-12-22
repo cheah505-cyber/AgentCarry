@@ -1,5 +1,9 @@
 # AC 接入场景：大型项目中途接入与新项目从零部署
 
+> **状态标注（`superseded` 部分条款 · 2026-12-16 裁决 / 2026-12-22 B5 收口）**：
+> 本文保留为历史场景分析与未落地风险参考；其中关于 **默认 7 个根级文档脚手架、`ac onboard`、`ac export-docs`、`ac doctor` 默认缺文档门禁** 的产品方向已在 2026-12-16 三方交叉裁决（`docs/reviews/2026-12-16-ac-architecture-and-capability-roadmap-review-card.md` §6，`NO-06`）中正式 **`superseded`（否决）**。
+> 当前标准默认接入路径为：`.agentcarry/project.toml` + 轻量 `AGENTS.md` 桥接 + `ac setup [--apply] [--global]`（7 个已审计自动写入宿主 + `grok-build` 仅探测），以及 `ac backup` / `ac backup verify` + 离线恢复手册（[docs/offline-backup-restore.md](offline-backup-restore.md)）。
+>
 > 这是 AgentCarry（AC）产品需要解决的核心采用问题，不是要求用户先成为 AC 专家后再手工拼流程。两个场景都必须做到：可预览、可回滚、不破坏既有工程、不静默改全局配置、不伪造完成或批准证据。
 
 ## 场景 A：大型项目正在开发中，中途接入 AC
@@ -51,17 +55,17 @@
 
 **验收标准**：新仓库只凭文档即可启动；首条任务验收通过且证据绑定当前树；根级文档、任务快照、自动索引三方一致；关键不足进入 backlog 而不是藏起来。
 
-## AC 产品必须补齐的能力（当前不是自动化）
+## AC 产品必须补齐的能力（历史提案 — 以下条目已于 2026-12-16 裁决 `superseded` / 否决）
 
-当前 `ac init`/`ac setup` 只解决项目绑定与 AGENTS 桥接，上述两次接入仍有大量人工步骤。AC 产品后续应提供并验证：
+> **裁决说明（`superseded`）**：`ac onboard`、默认 7 文档根级模板生成、`ac export-docs` 与 `ac doctor` 默认缺文档噪音门禁均已按 `NO-06` 正式否决，不再作为默认产品路线；接入体验由已落地的 `ac setup [--apply] [--global] [--uninstall]` 与分级宿主矩阵承接。以下原列表仅作历史溯源保留：
 
-- `ac onboard --dry-run` / 受控 apply：识别新项目或 brownfield 项目、盘点文档/Git 状态/受保护路径、给出分步计划和回滚方案；
-- 新项目根级文档模板生成与唯一路径检查，选择保留用户已有文件，不覆盖未知文档；
-- 大型项目现有文档/Issue/任务映射报告（只生成提案，不静默导入或覆盖）；
-- 提交前受保护路径与干净基线提示、人工 TTY 政策流程、验证证据与最终收口树的差异提示；
-- 根级快照导出/同步（如 `ac export-docs`）、任务/交接变化后的漂移检查、`ac doctor` 文档门禁；
-- OpenCode/宿主确定性入口接入建议与兼容矩阵，明确哪些能力是软约束；
-- 所有接入动作可回滚、无凭据泄露、项目间 scope 隔离，并保持在 `PROC-02` 与 `DOC-ONBOARD-01`/`ONBOARD-BROWNFIELD-01` 的可验收范围内。
+- ~~`ac onboard --dry-run` / 受控 apply~~（`superseded`：由 `ac setup` + `--apply` / `--global` / `--uninstall` 替代）
+- ~~新项目根级文档模板生成与唯一路径检查~~（`superseded`：否决默认 7 文档流程税）
+- ~~大型项目现有文档/Issue/任务映射报告~~（延后评估，不默认生成流程税）
+- 提交前受保护路径与干净基线提示、人工 TTY 政策流程、验证证据与最终收口树的差异提示（保留）
+- ~~根级快照导出/同步（如 `ac export-docs`）、`ac doctor` 默认缺文档门禁~~（`superseded`：按 `NO-06` 否决）
+- OpenCode/宿主确定性入口接入建议与兼容矩阵，明确哪些能力是软约束（已落地分级宿主矩阵，见 `README.md` 与 `docs/CAPABILITIES.md`）
+- 所有接入动作可回滚、无凭据泄露、项目间 scope 隔离（已落地 `ac setup` 仓外备份与 `XDG_CONFIG_HOME` fail-closed，详见 `SECURITY.md`）
 
 **两类场景共同的成功标准**：用户只提出“我要在已有大项目接入”或“我要开新项目”，AC 就能给出可解释的计划、受控变更、验证证据和退出路径；产品能力补齐前，文档必须明确标注当前人工步骤，不能伪装成已经自动完成。
 
