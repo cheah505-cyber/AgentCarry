@@ -337,7 +337,7 @@ npm run test:eval-gates
 npm run demo
 ```
 
-**Optional local dogfooding (trusted source checkout, Bash/Zsh):** From the root, run `source <(node evals/dogfood.mjs shell)` and launch agents normally anywhere in that terminal. Closing the shell removes the functions; no global configuration changes. `omp` and `pi` use native session IDs. `claude`, `codex`, `opencode`, `gemini`, `copilot`, `agy`, `grok`, and `cursor-agent` count process launches separately. For another foreground CLI use `node /path/to/AgentCarry/evals/dogfood.mjs run <command> [args...]`.
+**Optional local dogfooding (trusted source checkout, Bash/Zsh):** From the root, run `eval "$(node evals/dogfood.mjs shell)"` and launch agents normally anywhere in that terminal. Closing the shell removes the functions; no global configuration changes. `omp` and `pi` use native session IDs. `claude`, `codex`, `opencode`, `gemini`, `copilot`, `agy`, `grok`, and `cursor-agent` count process launches separately. For another foreground CLI use `node /path/to/AgentCarry/evals/dogfood.mjs run <command> [args...]`.
 
 Run `node evals/dogfood.mjs report` at the root. `dogfood-14d.jsonl` in the AC data directory contains timestamps, host categories, hashed session/directory identifiers, events and results, not arguments, prompts or tool output. An existing `dogfood-14d.md` enables native OMP observation in this checkout (`AC_DOGFOOD=0` disables automatic observation). The launcher temporarily prepends PATH to observe `ac` / `agentcarry` exit codes. Absolute paths, PATH resets, MCP, IDEs and uninstrumented launches can bypass observation. `primed: false` means no success observed; process exit is not governance closure. Fixups and drift require human review.
 

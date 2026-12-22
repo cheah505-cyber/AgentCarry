@@ -77,7 +77,7 @@ test('shell activation works across directories, preserving arguments, stdout, e
   assert.equal(spawnSync('git', ['init', '-qb', 'topic'], { cwd: repo, env }).status, 0);
   writeFileSync(join(root, 'ac'), '#!/bin/sh\ncase "$1" in verify) exit 3;; *) exit 0;; esac\n', { mode: 0o700 });
   writeFileSync(join(root, 'codex'), '#!/bin/sh\nprintf "%s" "$1"\nac prime --changed && ac handoff save --done private-value && ac verify private-task\n', { mode: 0o700 });
-  const result = spawnSync('bash', ['-c', 'source <(node "$1" shell); cd "$2"; codex "private body"', 'bash', script, repo], { cwd: dir, env, encoding: 'utf8' });
+  const result = spawnSync('bash', ['-c', 'eval "$(node "$1" shell)"; cd "$2"; codex "private body"', 'bash', script, repo], { cwd: dir, env, encoding: 'utf8' });
   assert.equal(result.status, 3, result.stderr);
   assert.equal(result.stdout, 'private body');
   run([script, 'run', process.execPath, '-e', 'process.exit(0)']);
