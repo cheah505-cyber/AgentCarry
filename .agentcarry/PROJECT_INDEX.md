@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=6d2892caef920a804c02086f0c80c09eeb4ec357ba8b77f387b86cbc4aeecd5f -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=a70a551bd2b1c201c85b6647a808a691f264d086a79273b014dbfa263f762da6 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -25,9 +25,8 @@
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_18ae7a0b-a439-4f3e-b53c-fa7c81b6b6e0` (from: `cli:local`)
-- next_first_action: User-gated next steps: (1) optionally push doc commit to origin/main; (2) npm login & npm publish --tag next from isolated worktree at v1.5.0-rc.1; (3) Step 7 S12-S15 real-model four-cell --strict gate (requires API key & budget) or written exception before v1.5.0 latest; (4) human TTY ops (ac memory confirm mem_dec_readonly_secret, pin global ac outside /tmp, off-device backup).
-- blockers: npm publish --tag next blocked on npm login (ENEEDAUTH); Step 7 blocked on missing LLM API keys & budget authorization; DOGFOOD-14D active 2026-12-21..2027-01-03 (preserve main dist/).
+- handoff_id: `hoff_27b7c753-e0c8-4d8f-abbe-d2c0ede849b1` (from: `cli:local`)
+- next_first_action: User-gated next steps: (1) commit & push Step 7 harness fix + PASS report (+ refresh PROJECT_INDEX.md); (2) Step 4 human TTY ops (ac memory confirm mem_dec_readonly_secret, pin ~/.local/bin/ac outside repo dist/ for DOGFOOD-14D, off-device backup copy); (3) Step 5 close P2 tasks in AC TTY; (4) Step 8 v1.5.0 latest release.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
