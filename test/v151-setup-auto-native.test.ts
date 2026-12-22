@@ -1384,6 +1384,34 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         "failed",
       );
       assert.equal(existsSync(binBMarker), false, "Swapped binary B must NEVER be invoked");
+      // In-place overwrite keeping the EXACT SAME inode (and defending against ext4 inode reuse)
+      // MUST also abort with ZERO calls to the overwritten binary!
+      const inPlaceMarker = join(statesDir, "bin-inplace-called");
+      writeFileSync(
+        codexBinPath,
+        `#!${process.execPath}\nrequire("node:fs").writeFileSync(${JSON.stringify(inPlaceMarker)}, "ran");\nconsole.log("[]");\n`,
+        { encoding: "utf8", mode: 0o755 },
+      );
+      chmodSync(codexBinPath, 0o755);
+      const inPlaceRes = applySetup({
+        cwd: repo,
+        homeDir: fakeHome,
+        agentCarryHomeDir: fakeAcHome,
+        pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
+        includeInit: false,
+        includeSkill: false,
+        includeGlobal: true,
+        probeGlobalHosts: true,
+        globalWriteApproved: true,
+        approvedPlan: previewMissing,
+        hosts: ["codex-cli"],
+      });
+      assert.equal(
+        inPlaceRes.outcomes.find((o) => o.id === "host-codex-cli-global-mcp")?.outcome,
+        "failed",
+      );
+      assert.equal(existsSync(inPlaceMarker), false, "In-place overwritten binary must NEVER be invoked");
       // Restore fake codex CLI and re-preview for drift test.
       rmSync(codexBinPath);
       writeFileSync(codexBinPath, savedCodexScript, { encoding: "utf8", mode: 0o755 });

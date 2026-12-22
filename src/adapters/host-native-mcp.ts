@@ -1,5 +1,15 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, lstatSync, statSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  constants,
+  existsSync,
+  fstatSync,
+  lstatSync,
+  openSync,
+  readSync,
+  statSync,
+} from "node:fs";
 import { isAbsolute, join, relative, resolve } from "node:path";
 
 import { assertNoSymlinkSegments, resolveCanonicalPath } from "../core/index.js";
@@ -982,22 +992,83 @@ function readNativeHostMcp(
   };
 }
 
+const BINARY_IDENTITY_SAMPLE_BYTES = 65_536;
+
 export interface NativeBinaryIdentity {
   readonly canonicalPath: string;
-  readonly dev: number;
-  readonly ino: number;
+  readonly dev: string;
+  readonly ino: string;
+  readonly size: string;
+  readonly mtimeNs: string;
+  readonly ctimeNs: string;
+  readonly contentSampleSha256: string;
 }
 
 export function captureBinaryIdentity(binaryPath: string): NativeBinaryIdentity | null {
+  let fd: number | null = null;
   try {
     const canonicalPath = resolveCanonicalPath(binaryPath);
-    const st = statSync(canonicalPath);
-    if (!st.isFile()) {
+    const preStat = statSync(canonicalPath);
+    if (!preStat.isFile()) {
       return null;
     }
-    return { canonicalPath, dev: st.dev, ino: st.ino };
+    const openFlags =
+      constants.O_RDONLY |
+      (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0) |
+      (typeof constants.O_NONBLOCK === "number" ? constants.O_NONBLOCK : 0);
+    fd = openSync(canonicalPath, openFlags);
+    const st = fstatSync(fd, { bigint: true });
+    if (!st.isFile() || st.size > BigInt(Number.MAX_SAFE_INTEGER)) {
+      return null;
+    }
+    const hash = createHash("sha256");
+    const fileSize = Number(st.size);
+    const headLen = Math.min(fileSize, BINARY_IDENTITY_SAMPLE_BYTES);
+    if (headLen > 0) {
+      const headBuf = Buffer.allocUnsafe(headLen);
+      let readTotal = 0;
+      while (readTotal < headLen) {
+        const n = readSync(fd, headBuf, readTotal, headLen - readTotal, readTotal);
+        if (n <= 0) {
+          return null;
+        }
+        readTotal += n;
+      }
+      hash.update(headBuf);
+    }
+    if (fileSize > BINARY_IDENTITY_SAMPLE_BYTES) {
+      const tailOffset = Math.max(BINARY_IDENTITY_SAMPLE_BYTES, fileSize - BINARY_IDENTITY_SAMPLE_BYTES);
+      const tailLen = fileSize - tailOffset;
+      const tailBuf = Buffer.allocUnsafe(tailLen);
+      let readTotal = 0;
+      while (readTotal < tailLen) {
+        const n = readSync(fd, tailBuf, readTotal, tailLen - readTotal, tailOffset + readTotal);
+        if (n <= 0) {
+          return null;
+        }
+        readTotal += n;
+      }
+      hash.update(tailBuf);
+    }
+    return {
+      canonicalPath,
+      dev: st.dev.toString(),
+      ino: st.ino.toString(),
+      size: st.size.toString(),
+      mtimeNs: st.mtimeNs.toString(),
+      ctimeNs: st.ctimeNs.toString(),
+      contentSampleSha256: hash.digest("hex"),
+    };
   } catch {
     return null;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close error on cleanup
+      }
+    }
   }
 }
 
@@ -1010,7 +1081,11 @@ export function matchesBinaryIdentity(
     current !== null &&
     current.canonicalPath === expected.canonicalPath &&
     current.dev === expected.dev &&
-    current.ino === expected.ino
+    current.ino === expected.ino &&
+    current.size === expected.size &&
+    current.mtimeNs === expected.mtimeNs &&
+    current.ctimeNs === expected.ctimeNs &&
+    current.contentSampleSha256 === expected.contentSampleSha256
   );
 }
 

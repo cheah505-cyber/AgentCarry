@@ -152,11 +152,7 @@ export interface SetupPlanAction {
   readonly relativeTarget?: string;
   readonly expectedSnapshot?: ExistingFileSnapshot;
   readonly nativeBinaryPath?: string;
-  readonly nativeBinaryIdentity?: {
-    readonly canonicalPath: string;
-    readonly dev: number;
-    readonly ino: number;
-  };
+  readonly nativeBinaryIdentity?: NativeBinaryIdentity;
 }
 
 export interface SetupInspectResult {
