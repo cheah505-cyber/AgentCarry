@@ -72,9 +72,9 @@ flowchart LR
 
 ## Requirements
 
-- **Node.js `>= 24.0.0`** (uses built-in `node:sqlite`; no native C++ build toolchain)
+- **Node.js `>= 24.0.0`** (selected for stable built-in `node:sqlite` & online backup; no native C++ build toolchain)
 - **Git**
-- **Platform status**: Last published release (`v1.4.1`) verified in GitHub Actions CI across **Linux, macOS, and Windows** (Node 24). Current **`v1.5.0-rc.1` candidate** verified locally on Linux (Node 24): `typecheck`, **`177/177`** tests (`0` failures), **`6/6`** local evals, **`11/11`** `agent-bench` self-tests, and **`10/10`** dogfood self-tests (Windows/macOS 3-OS CI for `v1.5.0-rc.1` runs on release-candidate push; Windows skips POSIX-only PTY tests).
+- **Platform status**: **`v1.5.0`** verified in GitHub Actions CI across **Linux, macOS, and Windows** (Node 24; 3/3 PASS), plus Step 7 real-model `four-cell --strict` PASS (**48** runs, `0/16` regressions; Windows skips POSIX-only PTY tests).
 
 ---
 
@@ -277,7 +277,7 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 
 - **Governance guardrail, not an OS sandbox or cryptographic identity system**: Enforces checks on supported `ac` CLI / MCP / UI / setup / backup entrypoints; does not sandbox arbitrary same-UID shell commands, cannot cryptographically authenticate who sat at an interactive TTY (`APPROVE`), and cannot prevent an agent from claiming success in plain chat outside `ac task done`. The `Memory Boundary` rule in `AGENTS.md` / `.cursor/rules/agentcarry.mdc` is prompt-level guidance—AgentCarry does not intercept host writes to built-in or external memory stores.
 - **Per-branch initialization**: New branches or worktrees require `ac init` (or `ac hibernate` → `ac wake` to transfer context).
-- **Platform & host coverage**: `v1.4.1` verified across Linux, macOS, and Windows in CI (Node 24); `v1.5.0-rc.1` candidate is currently verified on Linux (`177/177` tests) pending 3-OS CI on RC push. Cursor Desktop IDE is untested; Gemini CLI and GitHub Copilot CLI have isolated binary checks (cross-host handoff signoff pending); `grok-build` is probe-only (`manual_only`).
+- **Platform & host coverage**: `v1.5.0` verified across Linux, macOS, and Windows in CI (Node 24; Windows skips POSIX-only PTY tests). Cursor Desktop IDE is untested; Gemini CLI and GitHub Copilot CLI have isolated binary checks (cross-host handoff signoff pending); `grok-build` is probe-only (`manual_only`).
 - **Local-first & manual offline restore**: Multi-machine cloud sync is deferred; `v1.x` is single-machine local-first. Local backups (`ac backup`) live on the same machine unless copied off-device, and restoration currently follows the manual offline runbook ([docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)).
 
 ---
@@ -343,7 +343,7 @@ Run `node evals/dogfood.mjs report` at the root. `dogfood-14d.jsonl` in the AC d
 
 Optional host integration: `evals/dogfood-hook.mjs <host> start|end` accepts a JSON session event on stdin and groups by host and session ID. Lifecycle-only evidence leaves governance fields `null`. `node evals/herdr-dogfood.mjs` independently subscribes to local Herdr protocol 22 pane detection and exit events (default socket or `HERDR_SOCKET_PATH`), never terminal output. `herdrPanes` is the last observation per server instance, pane and host, not a live roster. Do not add it to `sessions` or `launches`. Disabling host sampling does not stop the separate Herdr observer; stop that process independently.
 
-Recorded local candidate baseline (`v1.5.0-rc.1` candidate, Linux Node 24; 3-OS CI runs on RC push):
+Recorded release baseline (`v1.5.0`, 3-OS GitHub Actions CI verified on Node 24):
 - `ac prime` used **835 estimated tokens** vs. **1,033** for a full-history text dump (**19.2% fewer** on the synthetic fixture; path lengths affect estimates).
 - **11/11** compilations (including path-scoped L2 rule injection) produced the exact same static-prefix SHA-256 hash (`100%` prefix stability, not a provider cache-hit SLA).
 - `ac hook delta` emitted no reminder text (`0` prompt tokens) when passed back a matching `--last-fingerprint` (`--json` and MCP `carry_prime` still return compact metadata).
@@ -355,10 +355,10 @@ Recorded local candidate baseline (`v1.5.0-rc.1` candidate, Linux Node 24; 3-OS 
 
 ## Roadmap (Under Consideration)
 
-*Under consideration — not yet shipped in `v1.5.0-rc.1`. Scope and timing may change based on evaluation results; share feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1):*
+*Under consideration — not yet shipped in `v1.5.0`. Scope and timing may change based on evaluation results; share feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1):*
 
 - **Automated `ac restore` with cross-process maintenance lock**: Post-v1.5 CLI wrapper over the verified offline restore procedure once cross-process locking is validated.
-- **Direct API `usage` / provider prompt-cache sampling & `four-cell --strict` real-model gate**: Live S12–S15 counterfactual runs via `evals/agent-bench/cli.mjs` before promoting `v1.5.0-rc.1` to `latest`.
+- **Direct API `usage` / provider prompt-cache sampling**: Real provider `cached_tokens` / `prompt_cache_hit_tokens` telemetry sampling across live coding sessions.
 - **Optional lifecycle hooks**: Evaluating opt-in host hooks (`Stop` / targeted `PreToolUse`) only where real compliance data confirms clear net benefit under `DEC-07` (quality-first).
 - **Local-first multi-machine sync**: Optional encrypted synchronization across personal machines without compromising local-first defaults.
 

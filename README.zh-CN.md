@@ -72,9 +72,9 @@ flowchart LR
 
 ## 环境要求
 
-- **Node.js `>= 24.0.0`**（使用内置 `node:sqlite`，无需 C++ 编译工具链）
+- **Node.js `>= 24.0.0`**（选用稳定的内置 `node:sqlite` 与在线备份能力，无需 C++ 编译工具链）
 - **Git**
-- **平台实测状态**：上一正式版（`v1.4.1`）已在 GitHub Actions CI 覆盖 **Linux / macOS / Windows** 全三平台通过（Node 24）。当前 **`v1.5.0-rc.1` 候选版** 已在 Linux（Node 24）完成本地全量实测：`typecheck`、**`177/177`** 单测 0 失败、**`6/6`** 本地 `evals`、**`11/11`** `agent-bench` 自检与 **`10/10`** dogfood 自检通过（`v1.5.0-rc.1` 三平台 CI 将在候选版推送后执行；Windows 按设计跳过 POSIX 专用 PTY 用例）。
+- **平台实测状态**：**`v1.5.0`** 已在 GitHub Actions CI 覆盖 **Linux / macOS / Windows** 全三平台通过（Node 24，3/3 PASS），并完成 Step 7 真模型 `four-cell --strict` PASS（**48** 次真实模型实测，`0/16` 回归；Windows 按设计跳过 POSIX 专用 PTY 用例）。
 
 ---
 
@@ -277,7 +277,7 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 
 - **治理护栏 ≠ OS 沙箱 / 强身份认证**：仅在受支持的 `ac` CLI / MCP / UI / setup / backup 入口强制执行检查，不限制同 UID 下的任意 Shell 命令，交互终端 `APPROVE` 也不能替代密码学身份证明或防同 UID 伪造，亦无法阻止模型在 `ac task done` 之外的普通聊天中自行宣称完成。`AGENTS.md` / `.cursor/rules/agentcarry.mdc` 中的 `Memory Boundary` 条款属于 Prompt 侧软约束，AgentCarry 不会拦截宿主向内置或外部记忆库的写入。
 - **按分支初始化**：新分支或新 worktree 需运行 `ac init`（带上下文迁移走 `ac hibernate` → `ac wake`）。
-- **平台与宿主覆盖**：`v1.4.1` 已在 CI 完成 Linux / macOS / Windows 三平台实测（Node 24）；`v1.5.0-rc.1` 候选版当前在 Linux 完成 `177/177` 单测，三平台 CI 待候选版推送后执行。Cursor 桌面版 IDE 未实测；Gemini CLI 与 GitHub Copilot CLI 已完成隔离二进制验证（跨宿主切换待签收）；`grok-build` 保持仅探测（`manual_only`）。
+- **平台与宿主覆盖**：`v1.5.0` 已在 CI 完成 Linux / macOS / Windows 三平台实测（Node 24；Windows 按设计跳过 POSIX 专用 PTY 用例）。Cursor 桌面版 IDE 未实测；Gemini CLI 与 GitHub Copilot CLI 已完成隔离二进制验证（跨宿主切换待签收）；`grok-build` 保持仅探测（`manual_only`）。
 - **单机本地优先与手工离线恢复**：跨机器云同步归入后续阶段；本地 `ac backup` 快照默认存放在同机目录，须另行拷至离机存储，恢复流程目前以经过实跑演练的手工离线手册为准（[docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)）。
 
 ---
@@ -343,7 +343,7 @@ npm run demo
 
 可选的宿主接入：`evals/dogfood-hook.mjs <宿主> start|end` 从标准输入接收 JSON 会话事件，按宿主和会话 ID 去重。仅有生命周期证据时，治理字段为 `null`。`node evals/herdr-dogfood.mjs` 可独立订阅本机 Herdr 协议 22 的窗格检测与退出事件（默认 socket 或 `HERDR_SOCKET_PATH`），不订阅终端输出。`herdrPanes` 表示同一服务实例中每个窗格与宿主组合的最后观测，不等于活动列表；不能与 `sessions`、`launches` 相加。禁用宿主采样不会停止独立的 Herdr 订阅，须另行停止观察进程。
 
-本地候选版实测基线（`v1.5.0-rc.1` 候选，Linux Node 24；三平台 CI 将于候选版推送时执行）：
+正式版实测基线（`v1.5.0`，Node 24 三平台 GitHub Actions CI 通过）：
 - 在合成基准样例中，`ac prime` 估算消耗 **835 tokens**，较原样文本渲染基线（**1,033 tokens**）**减少 19.2%**（路径长度会影响估算值）。
 - **11/11** 次编译（含路径作用域 L2 规则注入前后）产生完全相同的静态前缀 SHA-256 哈希（指前缀字节稳定，不代表各厂商的实际缓存命中率）。
 - 传入匹配 `--last-fingerprint` 时 `ac hook delta` 不输出提醒正文（`0` 提示词 tokens；`--json` 与 MCP `carry_prime` 仍返回精简状态元数据）。
@@ -355,10 +355,10 @@ npm run demo
 
 ## 后续演进路线（正在评估）
 
-*以下方向正在评估，尚未包含在 `v1.5.0-rc.1` 中。具体范围与时间将根据实测结果调整，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 反馈建议：*
+*以下方向正在评估，尚未包含在 `v1.5.0` 中。具体范围与时间将根据实测结果调整，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 反馈建议：*
 
 - **带跨进程维护锁的自动化 `ac restore`**：在完成跨进程锁验证后，将已演练的离线恢复流程封装为 v1.5 之后的一等 CLI 命令。
-- **直连 API `usage` / Prompt Cache 实测采样与 `four-cell --strict` 真模型门禁**：在 `v1.5.0-rc.1` 晋升 `latest` 前完成 S12–S15 反事实配对实测。
+- **直连 API `usage` / Prompt Cache 实测采样**：采集真实厂商 `cached_tokens` / `prompt_cache_hit_tokens` 命中数据。
 - **可选生命周期 Hook 评估**：仅在真实依从度数据证实满足 **`DEC-07` 质量零退化前提**且具明确净收益后，再谨慎评估支持 Hook 宿主的 opt-in `Stop` 或限定路径 `PreToolUse` 片段。
 - **本地优先跨机加密同步**：在不破坏单机本地优先默认体验的前提下，规划可选的端到端加密多机同步。
 

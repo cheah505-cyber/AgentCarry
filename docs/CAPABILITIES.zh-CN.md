@@ -1,14 +1,14 @@
-# AgentCarry（智续）完整能力全景手册（`v1.5.0-rc.1` 候选）
+# AgentCarry（智续）完整能力全景手册（`v1.5.0`）
 
 <p>
   <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.md">English</a> | <strong>简体中文</strong> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/README.zh-CN.md">返回 README</a>
 </p>
 
-> 本手册介绍 AgentCarry `v1.5.0-rc.1`（候选版，`Schema v8`，Node.js `>= 24.0.0`）已支持的工作流、代码强制检查、分级宿主支持与已知限制。尚在评估中的功能单独列于路线图。
+> 本手册介绍 AgentCarry `v1.5.0`（`Schema v8`，Node.js `>= 24.0.0`）已支持的工作流、代码强制检查、分级宿主支持与已知限制。尚在评估中的功能单独列于路线图。
 
 ---
 
-## 一、七大核心能力全景（`v1.5.0-rc.1` 候选已实现）
+## 一、七大核心能力全景（`v1.5.0` 已实现）
 
 ### 1. 跨工具、跨会话与上下文压缩后的工作接续
 在 Tier 1 跨宿主实机签收宿主（**Claude Code**、**Codex CLI**、**Cursor CLI**、**Google Antigravity**、**OpenCode**、**OMP**、**Pi**、**Hermes Agent**、**OpenClaw**）、Tier 2 隔离二进制验证宿主（**Gemini CLI**、**GitHub Copilot CLI**）与 Tier 3 仅探测/标准协议回退宿主（**Grok Build**、**Zcode**）之间接力工作，无需手工复制聊天记录。在 **Claude Code** 上配置 `SessionStart` Hook（`startup|resume|compact|clear|fork`）后，可在启动、恢复会话、上下文压缩、`/clear` 与 `fork` 后自动重新注入简报——且在含 `.agentcarry/project.toml` 的未绑定 worktree 输出单行提醒，在无 manifest 目录保持静默（`suppressOutput: true`）。
@@ -84,7 +84,7 @@
 
 ### 7. 跨厂商中立、本地优先的极简底座
 - **单个 npm 包（`@agentcarry/cli`）** + **Node.js `>= 24.0.0`** 内置 `node:sqlite`：无需 C++ 编译工具链、无需 Docker、无向量库、无常驻进程、无需大模型 API Key。
-- **平台实测状态**：`v1.4.1` 已通过 Linux / macOS / Windows 三平台 GitHub Actions CI；`v1.5.0-rc.1` 候选已在 Linux 通过 `177/177` 单测、`6/6` 本地 `evals` 与 `11/11 + 10/10` 自检，三平台 CI 将于候选版推送后执行。
+- **平台实测状态**：`v1.5.0` 已通过 Linux / macOS / Windows 三平台 GitHub Actions CI（Node 24，3/3 PASS）并完成 Step 7 真模型 `four-cell --strict` PASS（48 次实测，0/16 回归）。
 - **分级宿主接入（`ac setup` + `ac adapter`）**：提供只读片段生成器（`ac adapter`）、通用 Agent `SKILL.md`，以及面向 7 个已审计宿主的显式 `ac setup --apply --global`（`grok-build` 刻意保持仅探测）。
 
 ---
@@ -93,7 +93,7 @@
 
 > 代码保障适用于 AgentCarry 支持的受控入口及其规定输入范围，不构成操作系统沙箱或密码学身份认证，也不控制模型在这些入口之外的言行。
 
-| 能力 / 风险场景 | 保障层级 | `v1.5.0-rc.1` 候选真实机制 |
+| 能力 / 风险场景 | 保障层级 | `v1.5.0` 真实机制 |
 | :--- | :--- | :--- |
 | 跨仓库、跨 worktree、跨分支隔离 | **代码强执行** | 任务与交接按 `(clone, worktree, branch)` 隔离；已批准 L1 与路径 L2 规则在同一项目内共享。MCP 拒绝 `project_id`/`scope_id`/`cwd`，会话中切分支自动 fail-closed，未初始化启动显式进入只读 Standby。 |
 | 拦截未验、验后改代码或已提交篡改测试的 `ac task done` | **代码强执行** | 验收与结单时重核工作树快照、基线到 `HEAD` 的已提交差异（`GIT_NO_REPLACE_OBJECTS=1`）与命令摘要；证据缺失、受保护文件变脏（`PROTECTED_PATH_DIRTY`）、未授权已提交受保护路径（`PROTECTED_PATH_COMMITTED`）或过期均阻止结单，并记录拒绝审计（记录失败显式报告）。 |
@@ -119,11 +119,11 @@
 
 ---
 
-## 四、后续演进路线（正在评估 — 尚未包含在 `v1.5.0-rc.1` 中）
+## 四、后续演进路线（正在评估 — 尚未包含在 `v1.5.0` 中）
 
-*以下方向正在评估，尚未包含在 `v1.5.0-rc.1` 中。具体范围与时间将根据实测结果调整，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 反馈建议：*
+*以下方向正在评估，尚未包含在 `v1.5.0` 中。具体范围与时间将根据实测结果调整，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 反馈建议：*
 
 1. **带跨进程维护锁的自动化 `ac restore`**：完成跨进程维护锁验证后，将已实跑的离线恢复流程产品化为 v1.5 之后的一等命令。
-2. **真模型 `four-cell --strict`（S12–S15）与直连 API Prompt Cache 采样**：在 `v1.5.0-rc.1` 晋升 `latest` 前完成反事实真模型门禁，并采集厂商真实 `cached_tokens` / `prompt_cache_hit_tokens`。
+2. **直连 API Prompt Cache 采样**：采集厂商真实 `cached_tokens` / `prompt_cache_hit_tokens` 命中数据。
 3. **可选生命周期 Hook 评估**：仅在基线依从度数据证实满足 **`DEC-07` 质量零退化前提**且具明确净收益后，再谨慎评估支持 Hook 宿主的 opt-in `Stop` 或限定路径 `PreToolUse` 片段。
 4. **本地优先跨机加密同步**：在不破坏单机本地优先默认体验的前提下，规划可选的端到端加密多机同步。

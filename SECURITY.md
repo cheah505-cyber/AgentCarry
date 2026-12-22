@@ -46,7 +46,7 @@ AgentCarry is a **local-first governance guardrail**, not an OS-level sandbox an
 
 | Version | Runtime Requirement | Supported |
 | :--- | :--- | :--- |
-| `1.x` (`v1.5.0-rc.1` / `1.4.x`) | Node.js `>= 24.0.0` (`node:sqlite`) | Yes |
+| `1.x` (`v1.5.0` / `1.4.x`) | Node.js `>= 24.0.0` (`node:sqlite`) | Yes |
 | `< 1.0.0` | — | No |
 
 ## Reporting a Vulnerability

@@ -1,14 +1,14 @@
-# AgentCarry Complete Capabilities Guide (`v1.5.0-rc.1` Candidate)
+# AgentCarry Complete Capabilities Guide (`v1.5.0`)
 
 <p>
   <strong>English</strong> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.zh-CN.md">简体中文</a> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/README.md">Back to README</a>
 </p>
 
-> This guide covers AgentCarry `v1.5.0-rc.1` (candidate, `Schema v8`, Node.js `>= 24.0.0`): supported workflows, code-enforced checks, integration requirements, tiered host coverage, and known limitations. Features under consideration are listed separately in the roadmap.
+> This guide covers AgentCarry `v1.5.0` (`Schema v8`, Node.js `>= 24.0.0`): supported workflows, code-enforced checks, integration requirements, tiered host coverage, and known limitations. Features under consideration are listed separately in the roadmap.
 
 ---
 
-## 1. Seven Core Capability Pillars (Implemented in `v1.5.0-rc.1` Candidate)
+## 1. Seven Core Capability Pillars (Implemented in `v1.5.0`)
 
 ### 1.1 Cross-Tool, Cross-Session & Post-Compaction Continuity
 Switch between Tier 1 live-signed-off hosts (**Claude Code**, **Codex CLI**, **Cursor CLI**, **Google Antigravity**, **OpenCode**, **OMP**, **Pi**, **Hermes Agent**, **OpenClaw**), Tier 2 isolated-binary-verified hosts (**Gemini CLI**, **GitHub Copilot CLI**), or Tier 3 probe-only/standards integrations (**Grok Build**, **Zcode**) without copy-pasting chat history. On **Claude Code**, configuring the `SessionStart` hook (`startup|resume|compact|clear|fork`) re-primes automatically across session start, resume, compaction, `/clear`, and `fork`—and surfaces a single-line reminder when an unbound worktree contains `.agentcarry/project.toml` while staying silent (`suppressOutput: true`) where no manifest exists.
@@ -84,7 +84,7 @@ Inspect verification attempts, read-only history, governance events, and workspa
 
 ### 1.7 Vendor-Neutral, Local-First Architecture
 - **One npm package (`@agentcarry/cli`)** on **Node.js `>= 24.0.0`** using built-in `node:sqlite` (no native C++ build toolchain, no Docker, no vector database, no background daemon, no LLM API keys).
-- **Platform verification**: `v1.4.1` verified across Linux, macOS, and Windows in GitHub Actions CI; `v1.5.0-rc.1` candidate verified on Linux (`177/177` tests, `6/6` evals, `11/11 + 10/10` eval-gates) pending 3-OS CI on RC push.
+- **Platform verification**: `v1.5.0` verified across Linux, macOS, and Windows in GitHub Actions CI (Node 24; 3/3 PASS) and Step 7 real-model `four-cell --strict` PASS (48 runs, 0/16 regressions).
 - **Tiered host integration (`ac setup` + `ac adapter`)**: Read-only stdout snippet generators (`ac adapter`), `SKILL.md` for Agent Skills hosts, and audited opt-in `ac setup --apply --global` across 7 auto-write hosts (`grok-build` intentionally probe-only).
 
 ---
@@ -93,7 +93,7 @@ Inspect verification attempts, read-only history, governance events, and workspa
 
 > Code-enforced guarantees apply to supported AgentCarry entrypoints and their documented inputs. They do not establish an OS sandbox, cryptographic human authentication, or control over what an agent says or does outside those entrypoints.
 
-| Capability / Risk | Enforcement Layer | Current Guarantee (`v1.5.0-rc.1` Candidate) |
+| Capability / Risk | Enforcement Layer | Current Guarantee (`v1.5.0`) |
 | :--- | :--- | :--- |
 | Scope isolation across repos, worktrees & branches | **Code-enforced** | Tasks and handoffs are isolated by `(clone, worktree, branch)`; approved L1 and path-scoped L2 rules are shared within the project. MCP rejects `project_id`/`scope_id`/`cwd`, fails closed on mid-session drift, and enters explicit read-only Standby when uninitialized. |
 | Blocking unverified, post-edit, or committed-tampered `ac task done` | **Code-enforced** | At verification and closure, AgentCarry rechecks worktree, baseline-to-`HEAD` committed diffs (`GIT_NO_REPLACE_OBJECTS=1`), and command digests; missing, dirty-protected (`PROTECTED_PATH_DIRTY`), committed-protected (`PROTECTED_PATH_COMMITTED`), or stale evidence blocks closure and logs rejection events (recording failures reported explicitly). |
@@ -119,11 +119,11 @@ Inspect verification attempts, read-only history, governance events, and workspa
 
 ---
 
-## 4. Roadmap (Under Consideration — Not Shipped in `v1.5.0-rc.1`)
+## 4. Roadmap (Under Consideration — Not Shipped in `v1.5.0`)
 
-*Under consideration — not shipped in `v1.5.0-rc.1`. Scope and timing may change based on evaluation results; share feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1):*
+*Under consideration — not shipped in `v1.5.0`. Scope and timing may change based on evaluation results; share feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1):*
 
 1. **Automated `ac restore` with Cross-Process Maintenance Lock**: Post-v1.5 CLI wrapper over the verified offline restore procedure once cross-process locking is validated.
-2. **Real-Model `four-cell --strict` (S12–S15) & Direct API Cache Sampling**: Live counterfactual verification required before promoting `v1.5.0-rc.1` to `latest`, plus real provider `cached_tokens` / `prompt_cache_hit_tokens` measurements.
+2. **Direct API Cache Sampling**: Real provider `cached_tokens` / `prompt_cache_hit_tokens` measurements across live coding sessions.
 3. **Optional Lifecycle Hooks**: Evaluating opt-in host hooks (`Stop` / targeted `PreToolUse`) only if baseline compliance data confirms clear net benefit under `DEC-07` (quality-first).
 4. **Local-First Multi-Machine Sync**: Optional end-to-end encrypted synchronization across personal machines without compromising single-machine local-first defaults.
