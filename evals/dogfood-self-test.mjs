@@ -3,7 +3,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -16,7 +16,20 @@ function fixture(t) {
   const dir = join(root, 'non git');
   const ac = join(root, 'data');
   mkdirSync(dir);
-  const env = { HOME: root, PATH: `${root}:${process.env.PATH}`, AGENTCARRY_HOME: ac, AC_DOGFOOD: '1' };
+  const env = {
+    ...(process.platform === 'win32'
+      ? {
+          SystemRoot: process.env.SystemRoot ?? 'C:\\Windows',
+          WINDIR: process.env.WINDIR ?? 'C:\\Windows',
+          PATHEXT: process.env.PATHEXT ?? '.COM;.EXE;.BAT;.CMD',
+          USERPROFILE: root,
+        }
+      : {}),
+    HOME: root,
+    PATH: `${root}${delimiter}${process.env.PATH ?? ''}`,
+    AGENTCARRY_HOME: ac,
+    AC_DOGFOOD: '1',
+  };
   function run(args, cwd = dir, status = 0) {
     const res = spawnSync(process.execPath, args, { env, cwd, encoding: 'utf8', timeout: 10000 });
     assert.equal(res.status, status, res.stderr);

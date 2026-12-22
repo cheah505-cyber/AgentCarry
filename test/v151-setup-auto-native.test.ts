@@ -1593,56 +1593,59 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
     assert.equal(inspectTextMcpList("✓ agentcarry  connected\n", "ac"), "conflict");
     assert.equal(inspectTextMcpList("✓ agentcarry  custom-cmd mcp\n", "ac"), "conflict");
 
-    const fakeHome = mkdtempSync(join(tmpdir(), "ac-real-oc-home-"));
-    const fakeBin = mkdtempSync(join(tmpdir(), "ac-real-oc-bin-"));
-    try {
-      const ocDir = join(fakeHome, ".config", "opencode");
-      mkdirSync(ocDir, { recursive: true });
-      const ocJsonPath = join(ocDir, "opencode.json");
-      writeFileSync(
-        ocJsonPath,
-        `${JSON.stringify({ mcp: { servers: { agentcarry: { type: "local", command: ["ac", "mcp"] } } } }, null, 2)}\n`,
-        "utf8",
-      );
-      const fakeOc = join(fakeBin, "opencode");
-      writeFileSync(fakeOc, "#!/bin/sh\nprintf '✓ agentcarry  connected\\n'\n", "utf8");
-      chmodSync(fakeOc, 0o755);
+    // Fake POSIX `#!/bin/sh` binary probe runs on POSIX hosts; pure parser checks above still run on win32.
+    if (process.platform !== "win32") {
+      const fakeHome = mkdtempSync(join(tmpdir(), "ac-real-oc-home-"));
+      const fakeBin = mkdtempSync(join(tmpdir(), "ac-real-oc-bin-"));
+      try {
+        const ocDir = join(fakeHome, ".config", "opencode");
+        mkdirSync(ocDir, { recursive: true });
+        const ocJsonPath = join(ocDir, "opencode.json");
+        writeFileSync(
+          ocJsonPath,
+          `${JSON.stringify({ mcp: { servers: { agentcarry: { type: "local", command: ["ac", "mcp"] } } } }, null, 2)}\n`,
+          "utf8",
+        );
+        const fakeOc = join(fakeBin, "opencode");
+        writeFileSync(fakeOc, "#!/bin/sh\nprintf '✓ agentcarry  connected\\n'\n", "utf8");
+        chmodSync(fakeOc, 0o755);
 
-      const probeOk = probeNativeHostMcp({
-        hostId: "opencode",
-        binaryPath: fakeOc,
-        homeDir: fakeHome,
-        command: "ac",
-        env: createIsolatedTestEnv(fakeHome, fakeBin),
-      });
-      assert.equal(probeOk.state, "already_configured");
+        const probeOk = probeNativeHostMcp({
+          hostId: "opencode",
+          binaryPath: fakeOc,
+          homeDir: fakeHome,
+          command: "ac",
+          env: createIsolatedTestEnv(fakeHome, fakeBin),
+        });
+        assert.equal(probeOk.state, "already_configured");
 
-      // Contradictory dual OpenCode definitions (both mcp.servers.agentcarry and mcp.agentcarry) must conflict.
-      writeFileSync(
-        ocJsonPath,
-        `${JSON.stringify(
-          {
-            mcp: {
-              agentcarry: { type: "local", command: ["other", "mcp"] },
-              servers: { agentcarry: { type: "local", command: ["ac", "mcp"] } },
+        // Contradictory dual OpenCode definitions (both mcp.servers.agentcarry and mcp.agentcarry) must conflict.
+        writeFileSync(
+          ocJsonPath,
+          `${JSON.stringify(
+            {
+              mcp: {
+                agentcarry: { type: "local", command: ["other", "mcp"] },
+                servers: { agentcarry: { type: "local", command: ["ac", "mcp"] } },
+              },
             },
-          },
-          null,
-          2,
-        )}\n`,
-        "utf8",
-      );
-      const probeDual = probeNativeHostMcp({
-        hostId: "opencode",
-        binaryPath: fakeOc,
-        homeDir: fakeHome,
-        command: "ac",
-        env: createIsolatedTestEnv(fakeHome, fakeBin),
-      });
-      assert.equal(probeDual.state, "conflict");
-    } finally {
-      rmSync(fakeHome, { recursive: true, force: true });
-      rmSync(fakeBin, { recursive: true, force: true });
+            null,
+            2,
+          )}\n`,
+          "utf8",
+        );
+        const probeDual = probeNativeHostMcp({
+          hostId: "opencode",
+          binaryPath: fakeOc,
+          homeDir: fakeHome,
+          command: "ac",
+          env: createIsolatedTestEnv(fakeHome, fakeBin),
+        });
+        assert.equal(probeDual.state, "conflict");
+      } finally {
+        rmSync(fakeHome, { recursive: true, force: true });
+        rmSync(fakeBin, { recursive: true, force: true });
+      }
     }
   });
 

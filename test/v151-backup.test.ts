@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -159,7 +160,7 @@ test("ac backup creates a single-file WAL-consistent snapshot with manifest, 060
 });
 
 test("ac backup refuses Git working tree outputs, existing files, symlinks, tampering, and cross-project mismatch", async () => {
-  const sandbox = mkdtempSync(join(tmpdir(), "ac-backup-guard-"));
+  const sandbox = realpathSync.native(mkdtempSync(join(tmpdir(), "ac-backup-guard-")));
   try {
     const repoA = join(sandbox, "repo-a");
     const repoB = join(sandbox, "repo-b");
