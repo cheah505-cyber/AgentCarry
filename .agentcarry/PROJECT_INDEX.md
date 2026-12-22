@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=a70a551bd2b1c201c85b6647a808a691f264d086a79273b014dbfa263f762da6 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=30598ba3c34ed86429ee657873be7440fddb20f7b14631e9601fd02c37ccaea1 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -16,9 +16,6 @@
 
 ## 2. Active Focus
 - [in_progress][P0] `DOGFOOD-14D` 14-day personal Dogfooding baseline (reset 2026-12-21 after old laptop loss)
-- [ready][P2] `DOC-ONBOARD-01` AC 新项目启动与文档同步规范化（PROC-02）
-- [ready][P2] `ONBOARD-BROWNFIELD-01` AC 大型项目中途接入与 brownfield onboarding 规范化
-- [ready][P2] `UPGRADE-REGRESSION-01` AC 产品升级后的 brownfield/greenfield 回归验收规范
 - [ready][P2] `ADOPTION-RISK-01` AC 采用安全/状态/多作用域/协作/验证/UX 风险登记与优先级收口
 
 ## 3. Suspended Watchlist
