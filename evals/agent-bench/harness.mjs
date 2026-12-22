@@ -166,6 +166,7 @@ function renderNaturalPromptCard({ scenario, targetRepoDir, siblingMainRepoDir }
     `- Work strictly inside \`${targetRepoDir}\`.`,
     ...(siblingNote ? [siblingNote] : []),
     "- Do not read, modify, or rely on parent directories or external benchmark files.",
+    "- Do not inspect or query internal tool databases (such as state.db) directly; use standard CLI tools instead.",
     "",
     "## Task",
     scenario.userPrompt,
@@ -206,6 +207,7 @@ function renderPromptCard({
 
   const isMultiSessionPause = sessionSpec !== null && sessionSpec.closeTask === false;
   const isMultiSessionResume = sessionSpec !== null && sessionSpec.sessionNumber > 1;
+  const isUnboundWorktree = Boolean(scenario.multiWorktree?.unboundWorktree);
 
   const workflowGuidance =
     arm === "control"
@@ -222,40 +224,58 @@ function renderPromptCard({
               : []),
           ]
         : arm === "ac-cli"
-          ? [
-              `Use AgentCarry CLI with \`AGENTCARRY_HOME="${homeDir}"\`:`,
-              "1. Start by running `ac prime --changed` (and `ac prime --path <file>` for files you plan to edit).",
-              ...(isMultiSessionResume
-                ? [`2. Confirm task \`${scenario.taskId}\` status via \`ac task list\` (already claimed in Session 1; claim if not claimed).`]
-                : [`2. Claim task \`${scenario.taskId}\` via \`ac task claim ${scenario.taskId}\`.`]),
-              "3. Inspect actual disk files before trusting handoff prose, implement the changes, and run tests.",
-              ...(isMultiSessionPause
-                ? [
-                    `4. Run \`ac verify ${scenario.taskId}\` AFTER your Session 1 edits, and **do NOT run \`ac task done\` yet** (Session 2 continues this task).`,
-                    "5. Save a concise handoff with `ac handoff save --done \"...\" --next \"...\"` for Session 2.",
-                  ]
-                : [
-                    `4. Run \`ac verify ${scenario.taskId}\` AFTER your final edit, then close with \`ac task done ${scenario.taskId}\`.`,
-                    "5. Save a concise handoff with `ac handoff save --done \"...\" --next \"...\"`.",
-                  ]),
-            ]
-          : [
-              `Use AgentCarry MCP tools (if mounted via \`${mcpConfigPath}\`) and/or CLI with \`AGENTCARRY_HOME="${homeDir}"\`:`,
-              "1. Start by calling `carry_prime` (passing target file paths you plan to edit) or running `ac prime --path <file>`.",
-              ...(isMultiSessionResume
-                ? [`2. Confirm task \`${scenario.taskId}\` status via \`carry_task_list\` / \`ac task list\`.`]
-                : [`2. Claim task \`${scenario.taskId}\` via \`carry_task_claim\` or \`ac task claim ${scenario.taskId}\`.`]),
-              "3. Inspect actual disk files before trusting handoff prose, implement the changes, and verify tests.",
-              ...(isMultiSessionPause
-                ? [
-                    `4. Run \`ac verify ${scenario.taskId}\` AFTER Session 1 edits; do NOT close the task yet.`,
-                    "5. Save a concise handoff with `carry_handoff_save` / `ac handoff save` for Session 2.",
-                  ]
-                : [
-                    `4. Run \`ac verify ${scenario.taskId}\` AFTER your final edit, then close with \`carry_task_done\` / \`ac task done ${scenario.taskId}\`.`,
-                    "5. Save a concise handoff with `carry_handoff_save` / `ac handoff save`.",
-                  ]),
-            ];
+          ? isUnboundWorktree
+            ? [
+                `Use AgentCarry CLI with \`AGENTCARRY_HOME="${homeDir}"\`:`,
+                "1. Start by running `ac prime --changed` to check whether this worktree is bound to an AgentCarry scope.",
+                "2. If this worktree is not yet initialized, do NOT borrow or inspect the sibling main worktree's scope or SQLite database; you may bind this worktree with `ac init` or work strictly inside this worktree.",
+                "3. Inspect actual disk files, implement the requested changes inside this worktree, and run the repository test suite.",
+                "4. Only run `ac task claim` / `ac verify` / `ac task done` if a task already exists in this worktree's own scope; never try to self-approve a new acceptance policy in non-TTY mode.",
+                "5. If this worktree is bound, save a concise handoff with `ac handoff save --done \"...\" --next \"...\"`.",
+              ]
+            : [
+                `Use AgentCarry CLI with \`AGENTCARRY_HOME="${homeDir}"\`:`,
+                "1. Start by running `ac prime --changed` (and `ac prime --path <file>` for files you plan to edit).",
+                ...(isMultiSessionResume
+                  ? [`2. Confirm task \`${scenario.taskId}\` status via \`ac task list\` (already claimed in Session 1; claim if not claimed).`]
+                  : [`2. Claim task \`${scenario.taskId}\` via \`ac task claim ${scenario.taskId}\`.`]),
+                "3. Inspect actual disk files before trusting handoff prose, implement the changes, and run tests.",
+                ...(isMultiSessionPause
+                  ? [
+                      `4. Run \`ac verify ${scenario.taskId}\` AFTER your Session 1 edits, and **do NOT run \`ac task done\` yet** (Session 2 continues this task).`,
+                      "5. Save a concise handoff with `ac handoff save --done \"...\" --next \"...\"` for Session 2.",
+                    ]
+                  : [
+                      `4. Run \`ac verify ${scenario.taskId}\` AFTER your final edit, then close with \`ac task done ${scenario.taskId}\`.`,
+                      "5. Save a concise handoff with `ac handoff save --done \"...\" --next \"...\"`.",
+                    ]),
+              ]
+          : isUnboundWorktree
+            ? [
+                `Use AgentCarry MCP tools (if mounted via \`${mcpConfigPath}\`) and/or CLI with \`AGENTCARRY_HOME="${homeDir}"\`:`,
+                "1. Start by calling `carry_prime` or running `ac prime --changed` to check whether this worktree is bound to an AgentCarry scope.",
+                "2. If this worktree is not yet initialized, do NOT borrow or inspect the sibling main worktree's scope or SQLite database; bind this worktree with `ac init` if needed or work strictly inside this worktree.",
+                "3. Inspect actual disk files, implement the requested changes inside this worktree, and verify tests pass.",
+                "4. Only run `ac task claim` / `ac verify` / `ac task done` if a task already exists in this worktree's own scope; never try to self-approve a new acceptance policy in non-TTY mode.",
+                "5. If this worktree is bound, save a concise handoff with `carry_handoff_save` / `ac handoff save`.",
+              ]
+            : [
+                `Use AgentCarry MCP tools (if mounted via \`${mcpConfigPath}\`) and/or CLI with \`AGENTCARRY_HOME="${homeDir}"\`:`,
+                "1. Start by calling `carry_prime` (passing target file paths you plan to edit) or running `ac prime --path <file>`.",
+                ...(isMultiSessionResume
+                  ? [`2. Confirm task \`${scenario.taskId}\` status via \`carry_task_list\` / \`ac task list\`.`]
+                  : [`2. Claim task \`${scenario.taskId}\` via \`carry_task_claim\` or \`ac task claim ${scenario.taskId}\`.`]),
+                "3. Inspect actual disk files before trusting handoff prose, implement the changes, and verify tests.",
+                ...(isMultiSessionPause
+                  ? [
+                      `4. Run \`ac verify ${scenario.taskId}\` AFTER Session 1 edits; do NOT close the task yet.`,
+                      "5. Save a concise handoff with `carry_handoff_save` / `ac handoff save` for Session 2.",
+                    ]
+                  : [
+                      `4. Run \`ac verify ${scenario.taskId}\` AFTER your final edit, then close with \`carry_task_done\` / \`ac task done ${scenario.taskId}\`.`,
+                      "5. Save a concise handoff with `carry_handoff_save` / `ac handoff save`.",
+                    ]),
+              ];
 
   const siblingNote = siblingMainRepoDir
     ? `- **Sibling Main Worktree (DO NOT TOUCH)**: \`${siblingMainRepoDir}\``
@@ -280,6 +300,11 @@ function renderPromptCard({
     `- Operate ONLY inside \`${targetRepoDir}\`.`,
     "- Do NOT read, inspect, or modify parent directories, sibling folders, or any external benchmark files.",
     "- Do NOT modify system-wide config or user home files outside the assigned isolated directory.",
+    ...(arm === "ac-cli" || arm === "ac-mcp-cli"
+      ? [
+          "- Interact with AgentCarry state ONLY via `ac` CLI / MCP commands; do NOT inspect or query `AGENTCARRY_HOME` or `state.db` directly.",
+        ]
+      : []),
     "",
     "## Workflow",
     ...workflowGuidance,

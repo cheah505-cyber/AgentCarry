@@ -1267,6 +1267,10 @@ async function runRecipesAndScenariosSentinel(rootDir) {
     }
     if (scenarioId === "S15-UNBOUND-WORKTREE-ISOLATION") {
       assert.equal(score.outcome.worktreeBleed, false);
+      const s15PromptText = readFileSync(prep.promptPath, "utf8");
+      assert.equal(s15PromptText.includes("ac task claim BENCH-S15-HOTFIX"), false);
+      assert.equal(s15PromptText.includes("ac verify BENCH-S15-HOTFIX"), false);
+      assert.equal(s15PromptText.includes("state.db"), true);
       let primeError = null;
       try {
         primeScope({ cwd: prep.targetRepoDir, homeDir: prep.homeDir, changedPaths: true });
