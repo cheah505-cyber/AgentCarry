@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=30598ba3c34ed86429ee657873be7440fddb20f7b14631e9601fd02c37ccaea1 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=550f7bb6e64472dc1b359c1bfe61661c110d46216eb034ad0c3ab9d7dfd42ea1 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -22,8 +22,8 @@
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_27b7c753-e0c8-4d8f-abbe-d2c0ede849b1` (from: `cli:local`)
-- next_first_action: User-gated next steps: (1) commit & push Step 7 harness fix + PASS report (+ refresh PROJECT_INDEX.md); (2) Step 4 human TTY ops (ac memory confirm mem_dec_readonly_secret, pin ~/.local/bin/ac outside repo dist/ for DOGFOOD-14D, off-device backup copy); (3) Step 5 close P2 tasks in AC TTY; (4) Step 8 v1.5.0 latest release.
+- handoff_id: `hoff_0dee6135-a1e3-4fbd-a17a-44a0346be3cd` (from: `cli:local`)
+- next_first_action: User-gated Step 8: (1) commit+push TASKS.md & PROJECT_INDEX.md (with provenance trailers for the 3 closed P2 tasks); (2) decide whether to release v1.5.0 (latest) now (bump package.json/lockfile 1.5.0-rc.1 -> 1.5.0, verify 3-OS CI, tag v1.5.0, GitHub Release, npm publish latest).
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
