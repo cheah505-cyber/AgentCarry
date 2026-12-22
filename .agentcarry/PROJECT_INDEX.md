@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=b6be50bda4b217ac1c951f62f00f8177bf06f6862a30ecc34e62aafee1f6e509 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=f73ed76b97b38b0dc58926d317a60e6ef9a89038ad1e04e7fb6d59fdd405f2ec -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -25,8 +25,9 @@
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_0d1296d0-4c0d-49b0-b24a-0b74f1b5e0ff` (from: `cli:local`)
-- next_first_action: Step 1-2 before any Phase B build: (1) human TTY setup for AC Phase B task, 4 P2 acceptance commands/titles, and DOGFOOD-14D maxVerifyAttempts; (2) pin current equivalent ac build + Dogfood collector outside repo (unlink npm link) and copy ~/.agentcarry/backups/ off-device; (3) start Step 3 in an isolated git worktree.
+- handoff_id: `hoff_b4d0faf2-ceb2-45ac-adcd-695c9b6d2c48` (from: `cli:local`)
+- next_first_action: Prepare Step 6 v1.5.0-rc.1 in isolated worktree (bump package.json/package-lock.json to 1.5.0-rc.1, capture staticPrefixSha256, verify npm pack & prepublishOnly), then request explicit git push authorization for 3-OS CI.
+- blockers: Windows/macOS 3-OS CI UNVERIFIED until authorized push; DOGFOOD-14D window active 2026-12-21..2027-01-03 (preserve main dist/).
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
