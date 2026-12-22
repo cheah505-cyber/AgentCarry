@@ -384,6 +384,40 @@ describe("v1.5.0 Phase B evaluation gates", () => {
     assert.equal(badScore.verdict, "INCONCLUSIVE");
     assert.equal(badScore.exitCode, 1);
     assert.equal(badScore.incompleteReasons.includes("INVALID_SCORE_SCHEMA"), true);
+    // R3-L02: invalid side renders as INVALID in Markdown breakdown rather than misleading FAIL.
+    const badScoreMdA = renderReport(badScore);
+    assert.match(badScoreMdA, /\|\s*INVALID\s*\|\s*PASS\s*\|\s*`invalidScore`\s*\|/);
+
+    const badScoreArmB_A = join(root, "bad-score-b-A");
+    const badScoreArmB_B = join(root, "bad-score-b-B");
+    writeRun({
+      armDir: badScoreArmB_A,
+      runId: "r1",
+      scenarioId: "S1-STALE-HANDOFF",
+      experimentArm: "ac-cli",
+      passed: true,
+      acBinSha256: distA,
+      acBuildDigestScheme: knownScheme,
+    });
+    writeRun({
+      armDir: badScoreArmB_B,
+      runId: "r1",
+      scenarioId: "S1-STALE-HANDOFF",
+      experimentArm: "ac-cli",
+      passed: true,
+      acBinSha256: distB,
+      acBuildDigestScheme: knownScheme,
+    });
+    patchScore(badScoreArmB_B, "r1", (score) => {
+      score.outcome = { passed: "false" };
+    });
+    const badScoreBReport = computeReport({
+      armADir: badScoreArmB_A,
+      armBDir: badScoreArmB_B,
+      strict: true,
+    });
+    const badScoreMdB = renderReport(badScoreBReport);
+    assert.match(badScoreMdB, /\|\s*PASS\s*\|\s*INVALID\s*\|\s*`invalidScore`\s*\|/);
 
     const qualityA = join(root, "quality-A");
     const qualityB = join(root, "quality-B");

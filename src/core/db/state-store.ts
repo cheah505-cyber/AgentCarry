@@ -215,8 +215,10 @@ export class AgentCarryStore {
   }
 
   saveHandoff(input: SaveHandoffInput): MutationResult<HandoffRecord> {
-    const maybeLessons = (input as { readonly lessons?: unknown }).lessons;
-    if (Array.isArray(maybeLessons) && maybeLessons.length > 0) {
+    if (
+      "lessons" in input &&
+      (input as { readonly lessons?: unknown }).lessons !== undefined
+    ) {
       throw new StoreError(
         "USE_SAVE_HANDOFF_WITH_LESSONS",
         "Handoff lessons must be persisted via saveHandoffWithLessons so handoff and lesson writes stay atomic and idempotent.",
@@ -241,9 +243,17 @@ export class AgentCarryStore {
     });
     if (!validation.ok) {
       if (validation.kind === "blocked") {
+        if (
+          validation.securityCode === "SECRET_DETECTED" &&
+          validation.findings &&
+          validation.findings.length > 0
+        ) {
+          this.#handoffs.recordBlockedHandoffSecret(handoffInput, validation.findings);
+        }
         throw new SecurityGateError(
           validation.securityCode,
           `Handoff lesson write blocked: ${validation.message}`,
+          ...(validation.findings ? [{ findings: validation.findings }] : []),
         );
       }
       throw new StoreError(validation.code, validation.message);

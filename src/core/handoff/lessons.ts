@@ -1,6 +1,7 @@
 import {
   scanFieldsForMemoryPoisoning,
   scanFieldsForSecrets,
+  type SecretFinding,
   type SecurityGateErrorCode,
 } from "../../security/index.js";
 import { estimateBilingualTokens } from "../db/store-helpers.js";
@@ -59,6 +60,7 @@ export type HandoffLessonValidationResult =
       readonly kind: "blocked";
       readonly securityCode: SecurityGateErrorCode;
       readonly message: string;
+      readonly findings?: readonly SecretFinding[];
     };
 
 /**
@@ -120,6 +122,7 @@ export function validateHandoffLessons(input: {
         kind: "blocked",
         securityCode: "SECRET_DETECTED",
         message: `high-confidence secret pattern detected in --lesson (${secretFindings.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never stored.`,
+        findings: secretFindings,
       };
     }
     const poisonFindings = scanFieldsForMemoryPoisoning(scanFields);

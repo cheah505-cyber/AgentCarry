@@ -360,13 +360,18 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
     });
     if (!lessonValidation.ok) {
       if (lessonValidation.kind === "blocked") {
-        io.stderr(`ac handoff save blocked: ${lessonValidation.message}\n`);
-        return 1;
+        if (lessonValidation.securityCode !== "SECRET_DETECTED") {
+          io.stderr(`ac handoff save blocked: ${lessonValidation.message}\n`);
+          return 1;
+        }
+        // Let SECRET_DETECTED flow through saveScopedHandoffWithLessons so the
+        // secret-blocked audit event (handoff.write_blocked_secret) is persisted.
+      } else {
+        io.stderr(`ac handoff save failed: ${lessonValidation.message}\n`);
+        return 2;
       }
-      io.stderr(`ac handoff save failed: ${lessonValidation.message}\n`);
-      return 2;
     }
-    const lessons = lessonValidation.lessons;
+    const lessons = lessonValidation.ok ? lessonValidation.lessons : rawLessons;
 
     const actor = buildCliActor({
       io,

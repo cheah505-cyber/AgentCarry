@@ -138,7 +138,7 @@ function loadArmRuns(armLabel, rootDir) {
       modelTag,
       repeat,
       key,
-      passed: outcomeSchemaValid ? rawOutcomePassed : false,
+      passed: outcomeSchemaValid ? rawOutcomePassed : null,
       outcomeSchemaValid,
       outcomePassedType: rawOutcomePassed === null ? "null" : typeof rawOutcomePassed,
       infraError,
@@ -666,6 +666,8 @@ export function renderFourCellMarkdown(report) {
       `| ${ka || "—"} | ${ka ? report.acVersions.armA[ka] : 0} | ${kb || "—"} | ${kb ? report.acVersions.armB[kb] : 0} |`,
     );
   }
+  const formatOutcomeCell = (passed) =>
+    passed === true ? "PASS" : passed === false ? "FAIL" : "INVALID";
   lines.push(
     "",
     "## Pair Breakdown",
@@ -674,7 +676,7 @@ export function renderFourCellMarkdown(report) {
     "| :--- | :--- | :--- | :--- | :--- | :---: | :---: | :---: | :--- |",
     ...report.pairs.map(
       (p) =>
-        `| \`${p.scenarioId}\` | ${p.experimentArm} | ${p.variant} | ${p.hostMode} | ${p.modelTag ?? "null"} | ${p.repeat} | ${p.armAPassed ? "PASS" : "FAIL"} | ${p.armBPassed ? "PASS" : "FAIL"} | \`${p.cell}\` |`,
+        `| \`${p.scenarioId}\` | ${p.experimentArm} | ${p.variant} | ${p.hostMode} | ${p.modelTag ?? "null"} | ${p.repeat} | ${formatOutcomeCell(p.armAPassed)} | ${formatOutcomeCell(p.armBPassed)} | \`${p.cell}\` |`,
     ),
     "",
   );

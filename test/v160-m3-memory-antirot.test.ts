@@ -1157,17 +1157,32 @@ describe("v1.6 M3: event-based memory anti-rot, review lifecycle, and handoff le
       ]);
       assert.equal(blocked.code, 1);
     }
+    // R3-NEW-L01: secret present ONLY in --lesson must also persist handoff.write_blocked_secret
+    // via both CLI and core store API, with zero business writes and zero plaintext leakage.
+    const lessonOnlyBlocked = runCliCapture(fixture, [
+      "handoff",
+      "save",
+      "--done",
+      "Safe handoff done summary",
+      "--next",
+      "Safe handoff next action",
+      "--lesson",
+      `Never commit ${fakeSecret}`,
+      "--json",
+    ]);
+    assert.equal(lessonOnlyBlocked.code, 1);
+    assert.match(lessonOnlyBlocked.stderr, /blocked/);
     const afterSecretBlocks = countDbRows(fixture);
     assert.equal(afterSecretBlocks.handoffs, before.handoffs);
     assert.equal(afterSecretBlocks.memories, before.memories);
-    assert.equal(afterSecretBlocks.auditEvents, before.auditEvents + 2);
+    assert.equal(afterSecretBlocks.auditEvents, before.auditEvents + 3);
     const dbCheck = openNodeSqliteAdapter(fixture.scope.dbPath, { readOnly: true });
     try {
       const storeCheck = new AgentCarryStore(dbCheck);
       const blockedEvents = storeCheck
         .listScopeAuditEvents(fixture.scope.projectId, fixture.scope.scopeId)
         .filter((e) => e.eventType === "handoff.write_blocked_secret");
-      assert.equal(blockedEvents.length, 2);
+      assert.equal(blockedEvents.length, 3);
       assert.equal(JSON.stringify(blockedEvents).includes(fakeSecret), false);
     } finally {
       dbCheck.close();
@@ -1177,19 +1192,45 @@ describe("v1.6 M3: event-based memory anti-rot, review lifecycle, and handoff le
     try {
       const store = new AgentCarryStore(db);
 
-      // M2: public saveHandoff refuses lessons so callers cannot split fingerprint vs persistence.
+      // R3-NEW-L01 core path: saveHandoffWithLessons with secret-only lesson records audit event.
+      const beforeCoreLessonSecret = countDbRows(fixture);
       assert.throws(
         () =>
-          store.saveHandoff({
+          store.saveHandoffWithLessons({
             projectId: fixture.scope.projectId,
             scopeId: fixture.scope.scopeId,
-            doneSummary: "done",
-            nextFirstAction: "next",
+            doneSummary: "Safe done",
+            nextFirstAction: "Safe next",
+            lessons: [`Leaked ${fakeSecret}`],
             actor: AGENT_ACTOR,
-            ...({ lessons: ["Lesson via wrong entry"] } as Record<string, unknown>),
           }),
-        /saveHandoffWithLessons/,
+        (err: unknown) => err instanceof SecurityGateError && err.code === "SECRET_DETECTED",
       );
+      const afterCoreLessonSecret = countDbRows(fixture);
+      assert.equal(afterCoreLessonSecret.handoffs, beforeCoreLessonSecret.handoffs);
+      assert.equal(afterCoreLessonSecret.memories, beforeCoreLessonSecret.memories);
+      assert.equal(afterCoreLessonSecret.auditEvents, beforeCoreLessonSecret.auditEvents + 1);
+      const coreBlockedEvents = store
+        .listScopeAuditEvents(fixture.scope.projectId, fixture.scope.scopeId)
+        .filter((e) => e.eventType === "handoff.write_blocked_secret");
+      assert.equal(coreBlockedEvents.length, 4);
+      assert.equal(JSON.stringify(coreBlockedEvents).includes(fakeSecret), false);
+
+      // M2 + R3-L01: public saveHandoff refuses any explicit lessons !== undefined (incl. []).
+      for (const badLessons of [["Lesson via wrong entry"], [], "not-an-array"] as const) {
+        assert.throws(
+          () =>
+            store.saveHandoff({
+              projectId: fixture.scope.projectId,
+              scopeId: fixture.scope.scopeId,
+              doneSummary: "done",
+              nextFirstAction: "next",
+              actor: AGENT_ACTOR,
+              ...({ lessons: badLessons } as Record<string, unknown>),
+            }),
+          /saveHandoffWithLessons/,
+        );
+      }
 
       // M1: long custom handoffId causes actual combined tokens > 1200 -> full rollback.
       const beforeM1 = countDbRows(fixture);
