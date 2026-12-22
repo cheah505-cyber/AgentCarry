@@ -188,6 +188,12 @@ describe("AC-010: lightweight local Web governance console (ac ui)", () => {
         const htmlBody = await htmlRes.text();
         assert.ok(htmlBody.includes("AgentCarry"));
         assert.equal(htmlBody.includes(handle.approvalSecret!), false);
+        // M1: no browser-native dialogs; approvals use the inline secret bar + confirm modal + queue.
+        assert.equal(htmlBody.includes("prompt("), false);
+        assert.equal(htmlBody.includes("alert("), false);
+        assert.ok(htmlBody.includes("Unlock Session"));
+        assert.ok(htmlBody.includes("Pending Approvals Queue"));
+        assert.ok(htmlBody.includes("Approve & Execute"));
 
         // 2. Multi-project overview lists both real projects and safely skips symlinked proj_sym.
         const listRes = await fetch(`${handle.url}api/projects`);
@@ -201,6 +207,12 @@ describe("AC-010: lightweight local Web governance console (ac ui)", () => {
         assert.equal(alphaSummary?.slug, "alpha-ui");
         assert.equal(alphaSummary?.proposedMemoryCount, 1);
         assert.equal(betaSummary?.slug, "beta-ui");
+
+        // 2b. Detail exposes the (empty) pending approval queue read-only.
+        const detailJson = (await (
+          await fetch(`${handle.url}api/projects/${encodeURIComponent(initA.projectId)}`)
+        ).json()) as { pendingApprovals: unknown[] };
+        assert.deepEqual(detailJson.pendingApprovals, []);
 
         // 3. Malformed URL encoding returns 400 cleanly without crashing or hanging.
         const badUrlRes = await rawHttpRequest({
@@ -230,6 +242,7 @@ describe("AC-010: lightweight local Web governance console (ac ui)", () => {
         const promoteUrl = `${handle.url}api/projects/${encodeURIComponent(initA.projectId)}/memory/promote`;
         const validHeaders = {
           "Content-Type": "application/json",
+          Origin: `http://127.0.0.1:${handle.port}`,
           "X-AgentCarry-Token": handle.sessionToken,
           "X-AgentCarry-Approval-Secret": handle.approvalSecret!,
         };
@@ -239,6 +252,7 @@ describe("AC-010: lightweight local Web governance console (ac ui)", () => {
           method: "POST",
           headers: {
             "Content-Type": "application/json",
+            Origin: `http://127.0.0.1:${handle.port}`,
             "X-AgentCarry-Token": handle.sessionToken,
           },
           body: JSON.stringify({
@@ -255,6 +269,7 @@ describe("AC-010: lightweight local Web governance console (ac ui)", () => {
           method: "POST",
           headers: {
             "Content-Type": "text/plain",
+            Origin: `http://127.0.0.1:${handle.port}`,
             "X-AgentCarry-Token": handle.sessionToken,
             "X-AgentCarry-Approval-Secret": handle.approvalSecret!,
           },

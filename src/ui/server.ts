@@ -9,6 +9,7 @@ import {
   EntityNotFoundError,
   RevisionConflictError,
   StoreError,
+  approvalRecordContainsSecret,
   computeScopedStatsInReadTx,
   deriveScopeId,
   estimatePrimeBaseOverheadTokens,
@@ -16,12 +17,16 @@ import {
   openNodeSqliteAdapter,
   readExistingManifest,
   readLocalInstanceIdentity,
+  redactApprovalRecordForRead,
   resolveAgentCarryHome,
+  resolveBoundScope,
   resolveGitContext,
   resolveProjectDbPath,
   runDoctor,
   runMigrations,
   type ActorContext,
+  type ApprovalResolutionResult,
+  type ApprovalRequestRecord,
   type AuditEventRecord,
   type BoundScopeResolution,
   type CapsuleRecord,
@@ -31,7 +36,7 @@ import {
   type ScopedStatsSummary,
   type TaskRecord,
 } from "../core/index.js";
-import { SecurityGateError } from "../security/index.js";
+import { SecurityGateError, scanTextForSecrets } from "../security/index.js";
 import { renderLocalUiHtml } from "./html.js";
 
 export const DEFAULT_UI_PORT = 47890;
@@ -68,6 +73,11 @@ export interface UiProjectSummary {
   readonly latestCapsuleState: CapsuleRecord["state"] | null;
 }
 
+export type UiApprovalRequestRecord = ApprovalRequestRecord & {
+  /** True when secret-like content was detected and display/metadata fields were redacted. */
+  readonly secretRedacted: boolean;
+};
+
 export interface UiProjectDetail {
   readonly project: ProjectRecord;
   readonly scopes: readonly ScopeRecord[];
@@ -75,6 +85,8 @@ export interface UiProjectDetail {
   readonly memories: readonly MemoryEntryRecord[];
   readonly capsules: readonly CapsuleRecord[];
   readonly auditEvents: readonly AuditEventRecord[];
+  /** Read-only projection of the pending approval queue (empty on pre-v9 databases). */
+  readonly pendingApprovals: readonly UiApprovalRequestRecord[];
   readonly stats: ScopedStatsSummary | null;
 }
 
@@ -148,12 +160,16 @@ function isAllowedHostHeader(hostHeader: string | undefined, port: number): bool
   return normalized === `127.0.0.1:${port}` || normalized === `localhost:${port}`;
 }
 
-function isAllowedOriginHeader(originHeader: string | undefined, port: number): boolean {
-  if (!originHeader) {
-    return true;
+function isAllowedOriginHeader(
+  originHeader: string | undefined,
+  hostHeader: string | undefined,
+): boolean {
+  if (!originHeader || !hostHeader) {
+    return false;
   }
-  const normalized = originHeader.trim().toLowerCase();
-  return normalized === `http://127.0.0.1:${port}` || normalized === `http://localhost:${port}`;
+  const normalizedHost = hostHeader.trim().toLowerCase();
+  const normalizedOrigin = originHeader.trim().toLowerCase();
+  return normalizedOrigin === `http://${normalizedHost}`;
 }
 
 function getSingleHeaderValue(value: string | string[] | undefined): string | undefined {
@@ -173,6 +189,144 @@ function tokensEqualConstantTime(provided: string | undefined, expected: string)
     return false;
   }
   return timingSafeEqual(a, b);
+}
+
+/**
+ * Shared gate for every opt-in POST approval route (DEC-04): mode flag, JSON content type,
+ * exact Origin, per-session CSRF token, and the out-of-band approval secret. Order is fixed
+ * so each rejection has one deterministic status code.
+ */
+function checkApprovalPostGate(args: {
+  readonly approvalsEnabled: boolean;
+  readonly approvalSecret: string | null;
+  readonly req: IncomingMessage;
+  readonly boundPort: number;
+  readonly sessionToken: string;
+}): { readonly ok: true } | { readonly ok: false; readonly status: number; readonly error: string } {
+  if (!args.approvalsEnabled || !args.approvalSecret) {
+    return {
+      ok: false,
+      status: 403,
+      error:
+        'Web UI is running in read-only mode. Restart with "ac ui --enable-approvals" or use interactive CLI "ac memory promote/quarantine --human-approved-policy".',
+    };
+  }
+  const contentType = getSingleHeaderValue(args.req.headers["content-type"]) ?? "";
+  const mediaType = contentType.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (mediaType !== "application/json") {
+    return { ok: false, status: 415, error: "Content-Type must be application/json" };
+  }
+  if (
+    !isAllowedOriginHeader(
+      getSingleHeaderValue(args.req.headers.origin),
+      getSingleHeaderValue(args.req.headers.host),
+    )
+  ) {
+    return { ok: false, status: 403, error: "Forbidden Origin header" };
+  }
+  const providedToken = getSingleHeaderValue(args.req.headers["x-agentcarry-token"]);
+  if (!tokensEqualConstantTime(providedToken, args.sessionToken)) {
+    return { ok: false, status: 403, error: "Missing or invalid X-AgentCarry-Token" };
+  }
+  const providedSecret = getSingleHeaderValue(args.req.headers["x-agentcarry-approval-secret"]);
+  if (!tokensEqualConstantTime(providedSecret, args.approvalSecret)) {
+    return {
+      ok: false,
+      status: 403,
+      error: "Missing or invalid X-AgentCarry-Approval-Secret (out-of-band human secret required)",
+    };
+  }
+  return { ok: true };
+}
+
+/**
+ * Tri-state PROJECT_INDEX.md refresh restricted to the target bound worktree:
+ * `false` never writes; `true` always exports; `undefined` only refreshes an existing index.
+ */
+function reexportProjectIndexForTarget(
+  targetScope: ScopeRecord | undefined,
+  homeDir: string | undefined,
+  reexportIndex: boolean | undefined,
+  expectedProjectId: string,
+): { readonly reexportedWorktrees: string[]; readonly skippedReexports: Array<{ worktreePath: string; reason: string }> } {
+  if (reexportIndex === false) {
+    return { reexportedWorktrees: [], skippedReexports: [] };
+  }
+  if (!targetScope || !existsSync(targetScope.worktreePath)) {
+    return {
+      reexportedWorktrees: [],
+      skippedReexports: targetScope
+        ? [{ worktreePath: targetScope.worktreePath, reason: "worktree_not_found" }]
+        : [{ worktreePath: "", reason: "scope_not_found" }],
+    };
+  }
+  let liveBound: BoundScopeResolution;
+  try {
+    liveBound = resolveBoundScope({
+      cwd: targetScope.worktreePath,
+      ...(homeDir !== undefined ? { homeDir } : {}),
+    });
+    if (liveBound.projectId !== expectedProjectId || liveBound.scopeId !== targetScope.scopeId) {
+      return {
+        reexportedWorktrees: [],
+        skippedReexports: [{ worktreePath: targetScope.worktreePath, reason: "scope_binding_drifted" }],
+      };
+    }
+  } catch {
+    // Worktree exists on disk, but live scope resolution failed (e.g., checked out an
+    // unregistered branch, detached HEAD, or different repo binding).
+    return {
+      reexportedWorktrees: [],
+      skippedReexports: [{ worktreePath: targetScope.worktreePath, reason: "scope_binding_drifted" }],
+    };
+  }
+  const indexPath = join(targetScope.worktreePath, ".agentcarry", "PROJECT_INDEX.md");
+  if (reexportIndex !== true && !existsSync(indexPath)) {
+    return { reexportedWorktrees: [], skippedReexports: [{ worktreePath: targetScope.worktreePath, reason: "index_not_present" }] };
+  }
+  try {
+    // Reuse the verified liveBound snapshot directly so exportProjectIndex does not re-resolve.
+    exportProjectIndex({ boundScope: liveBound });
+    return { reexportedWorktrees: [targetScope.worktreePath], skippedReexports: [] };
+  } catch (reErr) {
+    return {
+      reexportedWorktrees: [],
+      skippedReexports: [{
+        worktreePath: targetScope.worktreePath,
+        reason: reErr instanceof Error ? reErr.message : String(reErr),
+      }],
+    };
+  }
+}
+
+function resolveTargetScope(args: {
+  readonly scopes: readonly ScopeRecord[];
+  readonly preferredScopeId: string | null | undefined;
+  readonly preferredWorktreePath?: string | undefined;
+}): ScopeRecord | undefined {
+  const { scopes, preferredScopeId, preferredWorktreePath } = args;
+  if (preferredScopeId) {
+    const exact = scopes.find((scope) => scope.scopeId === preferredScopeId);
+    if (exact) return exact;
+  }
+  if (preferredWorktreePath) {
+    const byPath = scopes.find((scope) => scope.worktreePath === preferredWorktreePath);
+    if (byPath) return byPath;
+  }
+  return undefined;
+}
+
+function parseTicketReexportIndex(record: ApprovalRequestRecord): boolean | undefined {
+  try {
+    const parsed: unknown = JSON.parse(record.payloadJson);
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const raw = (parsed as Record<string, unknown>).reexportIndex;
+      if (typeof raw === "boolean") return raw;
+    }
+  } catch {
+    // Malformed payload falls back to default (undefined) behavior.
+  }
+  return undefined;
 }
 
 function safeDecodePathSegment(raw: string): string | null {
@@ -468,6 +622,17 @@ function loadProjectDetail(
     const memories = store.listMemoryEntries(projectId);
     const capsules = store.listCapsules(projectId);
     const auditEvents = store.listAuditEvents(projectId).slice(-50).reverse();
+    // Same single read snapshot; defensive secret redaction prevents corrupted DB rows from leaking.
+    const pendingApprovals: UiApprovalRequestRecord[] = store
+      .listApprovalRequests(projectId)
+      .filter((ticket) => ticket.effectiveState === "pending")
+      .map((ticket) => {
+        const secretRedacted = approvalRecordContainsSecret(ticket);
+        return {
+          ...redactApprovalRecordForRead(ticket),
+          secretRedacted,
+        };
+      });
 
     let stats: ScopedStatsSummary | null = null;
     try {
@@ -484,7 +649,7 @@ function loadProjectDetail(
       stats = null;
     }
 
-    return { project, scopes, tasks, memories, capsules, auditEvents, stats };
+    return { project, scopes, tasks, memories, capsules, auditEvents, pendingApprovals, stats };
   } finally {
     if (inReadTx) {
       try {
@@ -615,32 +780,9 @@ export async function startLocalUiServer(
 
         const actionMatch = /^\/api\/projects\/([^/]+)\/memory\/(promote|quarantine)$/.exec(pathname);
         if (method === "POST" && actionMatch) {
-          if (!approvalsEnabled || !approvalSecret) {
-            sendJson(res, 403, {
-              error:
-                'Web UI is running in read-only mode. Restart with "ac ui --enable-approvals" or use interactive CLI "ac memory promote/quarantine --human-approved-policy".',
-            });
-            return;
-          }
-          const contentType = getSingleHeaderValue(req.headers["content-type"]) ?? "";
-          if (!contentType.toLowerCase().startsWith("application/json")) {
-            sendJson(res, 415, { error: "Content-Type must be application/json" });
-            return;
-          }
-          if (!isAllowedOriginHeader(getSingleHeaderValue(req.headers.origin), boundPort)) {
-            sendJson(res, 403, { error: "Forbidden Origin header" });
-            return;
-          }
-          const providedToken = getSingleHeaderValue(req.headers["x-agentcarry-token"]);
-          if (!tokensEqualConstantTime(providedToken, sessionToken)) {
-            sendJson(res, 403, { error: "Missing or invalid X-AgentCarry-Token" });
-            return;
-          }
-          const providedSecret = getSingleHeaderValue(req.headers["x-agentcarry-approval-secret"]);
-          if (!tokensEqualConstantTime(providedSecret, approvalSecret)) {
-            sendJson(res, 403, {
-              error: "Missing or invalid X-AgentCarry-Approval-Secret (out-of-band human secret required)",
-            });
+          const gate = checkApprovalPostGate({ approvalsEnabled, approvalSecret, req, boundPort, sessionToken });
+          if (!gate.ok) {
+            sendJson(res, gate.status, { error: gate.error });
             return;
           }
 
@@ -674,9 +816,11 @@ export async function startLocalUiServer(
             return;
           }
 
-          if (body.confirmPhrase !== "APPROVE") {
+          // `confirmed: true` is emitted by the inline approval dialog (M1); the legacy exact
+          // phrase stays accepted so older clients and tests keep working. Anything else is refused.
+          if (body.confirmed !== true && body.confirmPhrase !== "APPROVE") {
             sendJson(res, 403, {
-              error: 'Human confirmation required: confirmPhrase must equal exact word "APPROVE".',
+              error: "Human confirmation required: confirm the inline dialog (confirmed: true).",
             });
             return;
           }
@@ -752,34 +896,21 @@ export async function startLocalUiServer(
                 reason,
                 actor: humanUiActor,
               });
-              // Re-export existing managed PROJECT_INDEX.md files safely so quarantined L1 rules
-              // are purged from disk snapshots without ever overwriting manual edits.
-              const reexportedWorktrees: string[] = [];
-              const skippedReexports: Array<{ worktreePath: string; reason: string }> = [];
-              const seenPaths = new Set<string>();
-              for (const s of scopes) {
-                if (seenPaths.has(s.worktreePath) || !existsSync(s.worktreePath)) {
-                  continue;
-                }
-                seenPaths.add(s.worktreePath);
-                const indexPath = join(s.worktreePath, ".agentcarry", "PROJECT_INDEX.md");
-                if (!existsSync(indexPath)) {
-                  continue;
-                }
-                try {
-                  exportProjectIndex({
-                    cwd: s.worktreePath,
-                    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
-                  });
-                  reexportedWorktrees.push(s.worktreePath);
-                } catch (reErr) {
-                  skippedReexports.push({
-                    worktreePath: s.worktreePath,
-                    reason: reErr instanceof Error ? reErr.message : String(reErr),
-                  });
-                }
-              }
-              sendJson(res, 200, { ...result, reexportedWorktrees, skippedReexports });
+              // Re-export only the target bound worktree, honoring tri-state reexportIndex semantics.
+              const targetScope = resolveTargetScope({
+                scopes,
+                preferredScopeId: result.record.scopeId,
+                preferredWorktreePath: effectiveCwd,
+              });
+              const reexportIndex =
+                typeof body.reexportIndex === "boolean" ? body.reexportIndex : undefined;
+              const reexport = reexportProjectIndexForTarget(
+                targetScope,
+                options.homeDir,
+                reexportIndex,
+                projectId,
+              );
+              sendJson(res, 200, { ...result, ...reexport });
             }
           } catch (error) {
             const msg = error instanceof Error ? error.message : String(error);
@@ -793,6 +924,138 @@ export async function startLocalUiServer(
                   ? `Scoped L2_WARM budget reached. Use CLI: ac memory promote ${entryId} --replace <oldEntryId> --human-approved-policy`
                   : msg;
               sendJson(res, 409, { error: userMessage });
+            } else {
+              sendJson(res, 500, { error: msg });
+            }
+          } finally {
+            db.close();
+          }
+          return;
+        }
+
+        // M1 ticket queue: approve (atomic execute) / reject a pending human-approval ticket.
+        const ticketMatch = /^\/api\/projects\/([^/]+)\/approvals\/([^/]+)\/(approve|reject)$/.exec(pathname);
+        if (method === "POST" && ticketMatch) {
+          const gate = checkApprovalPostGate({ approvalsEnabled, approvalSecret, req, boundPort, sessionToken });
+          if (!gate.ok) {
+            sendJson(res, gate.status, { error: gate.error });
+            return;
+          }
+          const projectId = safeDecodePathSegment(ticketMatch[1]!);
+          const requestId = safeDecodePathSegment(ticketMatch[2]!);
+          if (
+            !projectId ||
+            !SAFE_PROJECT_ID_RE.test(projectId) ||
+            !requestId ||
+            requestId.length === 0 ||
+            requestId.length > 128
+          ) {
+            sendJson(res, 400, { error: "Invalid or malformed projectId / requestId" });
+            return;
+          }
+          const decision = ticketMatch[3] as "approve" | "reject";
+          let dbPath: string;
+          try {
+            dbPath = resolveProjectDbPath(projectId, options.homeDir);
+          } catch {
+            sendJson(res, 400, { error: "Unsafe project DB path" });
+            return;
+          }
+          if (!existsSync(dbPath)) {
+            sendJson(res, 404, { error: `Project not found: ${projectId}` });
+            return;
+          }
+
+          let body: Record<string, unknown>;
+          try {
+            body = await readJsonBody(req);
+          } catch (error) {
+            if (error instanceof PayloadTooLargeError) {
+              sendJson(res, 413, { error: error.message });
+              return;
+            }
+            sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+            return;
+          }
+
+          const expectedRevision =
+            typeof body.expectedRevision === "number" &&
+            Number.isInteger(body.expectedRevision) &&
+            body.expectedRevision >= 1
+              ? body.expectedRevision
+              : NaN;
+          const actionHash = typeof body.actionHash === "string" ? body.actionHash.trim() : "";
+          const reason =
+            typeof body.reason === "string" && body.reason.trim().length > 0
+              ? body.reason.trim()
+              : undefined;
+          if (!Number.isFinite(expectedRevision) || !actionHash) {
+            sendJson(res, 400, { error: "integer expectedRevision and actionHash are required" });
+            return;
+          }
+          if (body.confirmed !== true) {
+            sendJson(res, 403, {
+              error: `Human confirmation required: confirmed must be true (${decision}).`,
+            });
+            return;
+          }
+
+          const db = openNodeSqliteAdapter(dbPath);
+          try {
+            runMigrations(db);
+            const store = new AgentCarryStore(db);
+            const result: ApprovalResolutionResult = store.resolveApprovalRequest({
+              projectId,
+              idOrShortCode: requestId,
+              expectedRevision,
+              actionHash,
+              decision,
+              actor: humanUiActor,
+              resolvedVia: "web_ui:local",
+              ...(reason !== undefined ? { note: reason } : {}),
+            });
+            const safeRecord = redactApprovalRecordForRead(result.record);
+            const response: Record<string, unknown> = {
+              ticket: {
+                ...safeRecord,
+                secretRedacted: approvalRecordContainsSecret(result.record),
+              },
+              result: { decision: result.decision, execution: result.execution ?? null, eventId: result.eventId },
+            };
+            if (
+              result.execution?.kind === "memory" &&
+              (result.record.action === "memory.quarantine.l1_active" ||
+                result.record.action === "memory.retire.active")
+            ) {
+              const targetScope = resolveTargetScope({
+                scopes: store.listScopes(projectId),
+                preferredScopeId: result.record.scopeId,
+              });
+              Object.assign(
+                response,
+                reexportProjectIndexForTarget(
+                  targetScope,
+                  options.homeDir,
+                  parseTicketReexportIndex(result.record),
+                  projectId,
+                ),
+              );
+            }
+            sendJson(res, 200, response);
+          } catch (error) {
+            const rawMsg = error instanceof Error ? error.message : String(error);
+            const msg =
+              scanTextForSecrets(rawMsg).length > 0
+                ? "[REDACTED: error details contained secret-like content]"
+                : rawMsg;
+            const code = (error as { code?: unknown } | null)?.code;
+            if (error instanceof EntityNotFoundError) {
+              sendJson(res, 404, { error: msg });
+            } else if (code === "APPROVAL_HASH_MISMATCH" || error instanceof SecurityGateError) {
+              sendJson(res, 403, { error: msg, code: typeof code === "string" ? code : "FORBIDDEN" });
+            } else if (error instanceof RevisionConflictError || error instanceof StoreError) {
+              // Covers APPROVAL_EXPIRED, replay after resolve, and concurrent approval races.
+              sendJson(res, 409, { error: msg, code: typeof code === "string" ? code : "REVISION_CONFLICT" });
             } else {
               sendJson(res, 500, { error: msg });
             }

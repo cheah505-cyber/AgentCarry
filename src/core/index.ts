@@ -60,6 +60,9 @@ export {
 } from "./db/migrations.js";
 export {
   AgentCarryStore,
+  APPROVAL_ACTIONS,
+  DEFAULT_APPROVAL_TTL_MS,
+  MAX_APPROVAL_TTL_MS,
   DEFAULT_MAX_L1_MEMORY_SLOTS,
   DEFAULT_MAX_L1_MEMORY_TOKENS,
   DEFAULT_PRIME_BASE_OVERHEAD_TOKENS,
@@ -82,6 +85,13 @@ export {
   sha256Hex,
   type ActorContext,
   type ActorType,
+  type ApprovalAction,
+  type ApprovalExecutionResult,
+  type ApprovalRequestRecord,
+  type ApprovalResolutionResult,
+  type ApprovalState,
+  type CreateApprovalRequestInput,
+  type ResolveApprovalRequestInput,
   type AuditEventRecord,
   type CapsuleRecord,
   type CapsuleState,
@@ -120,6 +130,19 @@ export {
   type WakeProjectInput,
   type WakeProjectRecord,
 } from "./db/state-store.js";
+export {
+  approvalRecordContainsSecret,
+  buildCanonicalApprovalDetails,
+  computeApprovalActionHash,
+  escapeVisibleControlChars,
+  isApprovalAction,
+  isShortApprovalCode,
+  redactApprovalRecordForRead,
+  scanRawPayloadForSecrets,
+  stripControlAndBidiChars,
+  validateApprovalPayloadForAction,
+  type ApprovalPayloadLookup,
+} from "./db/approval-repo.js";
 export {
   PathEscapeError,
   UnsafeFileError,
@@ -350,6 +373,7 @@ export {
   showScopedTask,
   suspendScopedTask,
   updateScopedTask,
+  validateAdrRefUnderWorktree,
   verifyScopedTask,
   type AddScopedTaskOptions,
   type ClaimScopedTaskOptions,
@@ -382,6 +406,7 @@ export {
 export {
   addScopedMemory,
   confirmScopedMemory,
+  estimateReservedPrimeBaseTokens,
   listScopedMemories,
   searchScopedMemories,
   promoteScopedMemory,

@@ -147,9 +147,9 @@ describe("AC-007: L1 memory_entries, structured evidence anchors, zero-sum repla
         assert.equal(beforeEvents.length, 1);
 
         const res4 = runMigrations(db);
-        assert.deepEqual(res4.appliedVersions, [4, 5, 6, 7, 8]);
+        assert.deepEqual(res4.appliedVersions, [4, 5, 6, 7, 8, 9]);
         assert.equal(res4.currentVersion, SCHEMA_VERSION);
-        assert.equal(SCHEMA_VERSION, 8);
+        assert.equal(SCHEMA_VERSION, 9);
 
         const afterEvents = store.listAuditEvents("proj_upgrade");
         assert.equal(afterEvents.length, 1);
@@ -715,11 +715,23 @@ describe("AC-007: L1 memory_entries, structured evidence anchors, zero-sum repla
         {
           stdout: (t) => noCallbackOut.push(t),
           stderr: (t) => noCallbackErr.push(t),
+          isInteractiveTty: false,
         },
       );
-      if (!process.stdin.isTTY || !process.stderr.isTTY) {
-        assert.equal(nonTtyCode, 1);
-        assert.match(noCallbackErr.join(""), /HUMAN_APPROVAL_REQUIRES_TTY/);
+      // M1: non-TTY requests are parked as pending tickets (never executed) unconditionally.
+      assert.equal(nonTtyCode, 1);
+      assert.match(
+        noCallbackErr.join(""),
+        /PENDING_HUMAN_APPROVAL \(code=[ABCDEFGHJKLMNPQRSTUVWXYZ23456789]{6}, expires=5m\)/,
+      );
+      const roDb = openNodeSqliteAdapter(initRes.dbPath, { readOnly: true });
+      try {
+        assert.equal(
+          new AgentCarryStore(roDb).listMemoryEntries(initRes.projectId).length,
+          0,
+        );
+      } finally {
+        roDb.close();
       }
 
       // 2. Unprivileged agent proposes an L1 rule -> staged as proposed (NOT in prime).

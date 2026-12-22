@@ -1053,26 +1053,50 @@ export class TaskRepository {
     const rawBaselineGitHeadSha = input.baselineGitHeadSha;
     const rawAllowedProtectedPaths = input.allowedProtectedPaths;
 
-    const fingerprint = sha256Hex({
-      op: "setTaskAcceptancePolicy",
-      projectId: input.projectId,
-      scopeId: input.scopeId,
-      taskId: input.taskId,
-      expectedRevision: input.expectedRevision,
-      acceptanceCommand: rawAcceptanceCommand,
-      ...(rawMaxVerifyAttempts !== undefined ? { maxVerifyAttempts: rawMaxVerifyAttempts } : {}),
-      ...(rawBaselineGitHeadSha !== undefined ? { baselineGitHeadSha: rawBaselineGitHeadSha } : {}),
-      ...(rawAllowedProtectedPaths !== undefined
-        ? { allowedProtectedPaths: [...rawAllowedProtectedPaths] }
-        : {}),
-      actor: actorFingerprint(input.actor),
-    });
+    const buildFingerprint = (expectedRevision: number): string =>
+      sha256Hex({
+        op: "setTaskAcceptancePolicy",
+        projectId: input.projectId,
+        scopeId: input.scopeId,
+        taskId: input.taskId,
+        expectedRevision,
+        acceptanceCommand: rawAcceptanceCommand,
+        ...(rawMaxVerifyAttempts !== undefined ? { maxVerifyAttempts: rawMaxVerifyAttempts } : {}),
+        ...(rawBaselineGitHeadSha !== undefined ? { baselineGitHeadSha: rawBaselineGitHeadSha } : {}),
+        ...(rawAllowedProtectedPaths !== undefined
+          ? { allowedProtectedPaths: [...rawAllowedProtectedPaths] }
+          : {}),
+        actor: actorFingerprint(input.actor),
+      });
 
     type PolicyUpdateOutcome =
       | { readonly kind: "result"; readonly value: MutationResult<TaskRecord> }
       | { readonly kind: "throw"; readonly error: Error };
 
     const outcome: PolicyUpdateOutcome = this.#core.db.transaction(() => {
+      // Mirror the synchronous workflow's idempotent replay semantics ONLY when the caller
+      // did not supply an explicit expectedRevision (never swallow explicit version conflicts).
+      let effectiveExpectedRevision = input.expectedRevision;
+      if (idempotencyKey && input.explicitExpectedRevision === false) {
+        const priorRow = this.#core.db.get<{ before_json: string | null }>(
+          `SELECT before_json FROM audit_events
+           WHERE idempotency_key = ? AND project_id = ? AND scope_id = ?
+             AND entity_type = 'task' AND entity_id = ? AND event_type = 'task.acceptance_policy_updated'
+           ORDER BY seq ASC LIMIT 1`,
+          [idempotencyKey, input.projectId, input.scopeId, input.taskId],
+        );
+        if (priorRow?.before_json) {
+          try {
+            const priorBefore = JSON.parse(priorRow.before_json) as { revision?: unknown } | null;
+            if (priorBefore && typeof priorBefore.revision === "number") {
+              effectiveExpectedRevision = priorBefore.revision;
+            }
+          } catch {
+            // Fall back to the caller's expectedRevision.
+          }
+        }
+      }
+      const fingerprint = buildFingerprint(effectiveExpectedRevision);
       const replay = this.#core.findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
       if (replay) {
         return { kind: "result", value: normalizeReplayedTaskRecord(replay) };
@@ -1085,8 +1109,8 @@ export class TaskRepository {
           `Task ${before.taskId} is in terminal state "${before.status}" and cannot change acceptance policy`,
         );
       }
-      if (before.revision !== input.expectedRevision) {
-        throw new RevisionConflictError(before.taskId, input.expectedRevision, before.revision);
+      if (before.revision !== effectiveExpectedRevision) {
+        throw new RevisionConflictError(before.taskId, effectiveExpectedRevision, before.revision);
       }
       if (input.approvalRevision !== undefined && before.revision !== input.approvalRevision) {
         throw new RevisionConflictError(before.taskId, input.approvalRevision, before.revision);
@@ -1209,13 +1233,13 @@ export class TaskRepository {
           before.taskId,
           before.projectId,
           before.scopeId,
-          input.expectedRevision,
+          effectiveExpectedRevision,
         ],
       );
 
       if (updated.changes !== 1) {
         const latest = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
-        throw new RevisionConflictError(latest.taskId, input.expectedRevision, latest.revision);
+        throw new RevisionConflictError(latest.taskId, effectiveExpectedRevision, latest.revision);
       }
 
       const after = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);

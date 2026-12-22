@@ -4,6 +4,7 @@ import type { VerificationGateErrorCode } from "../verify/policy.js";
 import { buildHandoffLessonFields, validateHandoffLessons } from "../handoff/lessons.js";
 import { MAX_HANDOFF_LESSONS_TOTAL_TOKENS } from "./types.js";
 import { StoreCore } from "./audit-repo.js";
+import { ApprovalRepository, executeApprovalAction } from "./approval-repo.js";
 import { CapsuleRepository } from "./capsule-repo.js";
 import { StoreError } from "./errors.js";
 import { HandoffRepository } from "./handoff-repo.js";
@@ -13,12 +14,15 @@ import { TaskRepository } from "./task-repo.js";
 import { normalizeIdempotencyKey } from "./store-helpers.js";
 import type {
   ActorContext,
+  ApprovalRequestRecord,
+  ApprovalResolutionResult,
   AuditEventRecord,
   CapsuleRecord,
   ClaimTaskInput,
   CancelTaskInput,
   CompleteTaskInput,
   ConfirmMemoryEntryInput,
+  CreateApprovalRequestInput,
   CreateMemoryEntryInput,
   CreateTaskInput,
   HandoffLessonCaptureResult,
@@ -38,6 +42,7 @@ import type {
   ReviseMemoryEntryInput,
   ReviseMemoryEntryResult,
   RegisterScopeInput,
+  ResolveApprovalRequestInput,
   SaveHandoffInput,
   SaveHandoffWithLessonsInput,
   ScopeRecord,
@@ -49,6 +54,9 @@ import type {
 } from "./types.js";
 
 export {
+  APPROVAL_ACTIONS,
+  DEFAULT_APPROVAL_TTL_MS,
+  MAX_APPROVAL_TTL_MS,
   DEFAULT_MAX_SCOPED_L2_MEMORY_SLOTS,
   DEFAULT_SCOPED_L2_PRIME_BUDGET,
   MAX_SINGLE_SCOPED_L2_MEMORY_TOKENS,
@@ -82,6 +90,11 @@ export {
   MAX_SINGLE_L1_MEMORY_TOKENS,
   type ActorContext,
   type ActorType,
+  type ApprovalAction,
+  type ApprovalExecutionResult,
+  type ApprovalRequestRecord,
+  type ApprovalResolutionResult,
+  type ApprovalState,
   type AuditEventRecord,
   type CapsuleRecord,
   type CapsuleState,
@@ -89,6 +102,7 @@ export {
   type CancelTaskInput,
   type CompleteTaskInput,
   type ConfirmMemoryEntryInput,
+  type CreateApprovalRequestInput,
   type CreateMemoryEntryInput,
   type CreateTaskInput,
   type HandoffLessonCaptureResult,
@@ -110,6 +124,7 @@ export {
   type RecordTaskVerificationInput,
   type RegisterProjectInput,
   type RegisterScopeInput,
+  type ResolveApprovalRequestInput,
   type RetireMemoryEntryInput,
   type ReviseMemoryEntryInput,
   type ReviseMemoryEntryResult,
@@ -137,6 +152,7 @@ export class AgentCarryStore {
   readonly #handoffs: HandoffRepository;
   readonly #memories: MemoryRepository;
   readonly #capsules: CapsuleRepository;
+  readonly #approvals: ApprovalRepository;
 
   constructor(db: DbAdapter) {
     this.#core = new StoreCore(db);
@@ -145,6 +161,7 @@ export class AgentCarryStore {
     this.#handoffs = new HandoffRepository(this.#core);
     this.#memories = new MemoryRepository(this.#core);
     this.#capsules = new CapsuleRepository(this.#core);
+    this.#approvals = new ApprovalRepository(this.#core);
   }
 
   registerProject(input: RegisterProjectInput): MutationResult<ProjectRecord> {
@@ -425,5 +442,41 @@ export class AgentCarryStore {
     entityType?: AuditEventRecord["entityType"],
   ): AuditEventRecord[] {
     return this.#core.listAuditEvents(projectId, entityId, entityType);
+  }
+
+  /** Parks a non-TTY `--human-approved-policy` request as a 5-minute pending ticket (M1). */
+  createApprovalRequest(input: CreateApprovalRequestInput): MutationResult<ApprovalRequestRecord> {
+    return this.#approvals.createApprovalRequest(input);
+  }
+
+  /** Strictly read-only; returns `[]` on pre-v9 databases that lack the queue table. */
+  listApprovalRequests(
+    projectId: string,
+    options: { readonly all?: boolean; readonly now?: Date } = {},
+  ): ApprovalRequestRecord[] {
+    return this.#approvals.listApprovalRequests(projectId, options);
+  }
+
+  getApprovalRequest(
+    projectId: string,
+    idOrShortCode: string,
+    now: Date = new Date(),
+  ): ApprovalRequestRecord | undefined {
+    return this.#approvals.getApprovalRequest(projectId, idOrShortCode, now);
+  }
+
+  /**
+   * Resolves a ticket atomically: CAS on `(state, revision, action_hash, expiry)`, then the
+   * business side effect via the existing repositories, then `consumed` + audit. Any throw
+   * from the business method rolls back the CAS so the ticket stays `pending`.
+   */
+  resolveApprovalRequest(input: ResolveApprovalRequestInput): ApprovalResolutionResult {
+    return this.#approvals.resolveApprovalRequest(input, (record, actor) =>
+      executeApprovalAction(
+        { core: this.#core, tasks: this.#tasks, memories: this.#memories },
+        record,
+        actor,
+      ),
+    );
   }
 }

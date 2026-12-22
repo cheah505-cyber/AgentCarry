@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import {
   addScopedMemory,
   confirmScopedMemory,
+  estimateReservedPrimeBaseTokens,
   getScopedMemoryHistory,
   lintScopedMemories,
   listScopedMemories,
@@ -10,9 +11,11 @@ import {
   searchScopedMemories,
   promoteScopedMemory,
   quarantineScopedMemory,
+  resolveBoundScope,
   retireScopedMemory,
   sha256Hex,
   showScopedMemory,
+  type BoundScopeResolution,
   type MemoryCategory,
   type MemoryEntryRecord,
   type MemoryState,
@@ -98,6 +101,28 @@ const VALID_MEMORY_STATES = new Set<MemoryState>([
   "superseded",
   "archived",
 ]);
+
+/**
+ * Scope binding every memory ticket carries so the approver executes against the same
+ * scope/worktree the requester saw. The prime-overhead reserve is only computed (read-only)
+ * when a human-approved L1 activation actually needs it.
+ */
+function pendingMemoryScopeFields(args: {
+  readonly boundScope: BoundScopeResolution;
+  readonly needsReservedPrimeBaseTokens: boolean;
+}): Record<string, unknown> {
+  const fields: Record<string, unknown> = {
+    scopeId: args.boundScope.scopeId,
+    worktreePath: args.boundScope.worktreePath,
+  };
+  if (args.needsReservedPrimeBaseTokens) {
+    const reserved = estimateReservedPrimeBaseTokens({ boundScope: args.boundScope });
+    if (reserved !== undefined) {
+      fields.reservedPrimeBaseTokens = reserved;
+    }
+  }
+  return fields;
+}
 
 export function handleMemoryCommand(args: readonly string[], io: CliIo): number {
   const [sub, ...rest] = args;
@@ -281,7 +306,18 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
         entryId,
       });
       if (parsed.values.json) {
-        io.stdout(`${JSON.stringify(result, null, 2)}\n`);
+        // Project only public fields; never leak internal boundScope (local DB path / instance IDs).
+        io.stdout(
+          `${JSON.stringify(
+            {
+              projectId: result.projectId,
+              scopeId: result.scopeId,
+              entry: result.entry,
+            },
+            null,
+            2,
+          )}\n`,
+        );
       } else {
         const e = result.entry;
         io.stdout(
@@ -514,12 +550,15 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
     }
 
     let preloadedEntry: MemoryEntryRecord;
+    let preloadedScope: BoundScopeResolution;
     try {
-      preloadedEntry = showScopedMemory({
+      const preloaded = showScopedMemory({
         ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
         ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
         entryId,
-      }).entry;
+      });
+      preloadedEntry = preloaded.entry;
+      preloadedScope = preloaded.boundScope;
     } catch (error) {
       io.stderr(`ac memory revise failed: ${(error as Error).message}\n`);
       return 1;
@@ -566,11 +605,40 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
           ...(anchors.length > 0 ? [`new_anchors=${anchors.join(", ")}`] : []),
           ...(pathGlobs.length > 0 ? [`new_path_globs=${pathGlobs.join(", ")}`] : []),
         ],
+        pendingPayload: {
+          ...pendingMemoryScopeFields({
+            boundScope: preloadedScope,
+            needsReservedPrimeBaseTokens:
+              activateReplacement &&
+              preloadedEntry.tier === "L1_HOT" &&
+              preloadedEntry.pathGlobs.length === 0,
+          }),
+          entryId,
+          expectedRevision: lockedRevision,
+          expectedContentHash: lockedContentHash,
+          ...(typeof parsed.values.title === "string" ? { title: parsed.values.title } : {}),
+          ...(typeof parsed.values.body === "string" ? { body: parsed.values.body } : {}),
+          ...(typeof parsed.values["origin-why"] === "string"
+            ? { originWhy: parsed.values["origin-why"] }
+            : {}),
+          ...(parsed.values.anchor !== undefined ? { extraAnchors: anchors } : {}),
+          ...(typeof parsed.values["trigger-cond"] === "string"
+            ? { triggerCond: parsed.values["trigger-cond"] }
+            : {}),
+          ...(categoryRaw !== undefined ? { category: categoryRaw } : {}),
+          ...(parsed.values["path-glob"] !== undefined ? { pathGlobs } : {}),
+          ...(typeof parsed.values["idempotency-key"] === "string"
+            ? { idempotencyKey: parsed.values["idempotency-key"] }
+            : {}),
+        },
       },
       ...(typeof parsed.values["actor-id"] === "string"
         ? { actorId: parsed.values["actor-id"] }
         : {}),
       sourceOrigin: "cli:memory:revise",
+      pendingBoundScope: preloadedScope,
+      ...(typeof parsed.values.cwd === "string" ? { pendingCwd: parsed.values.cwd } : {}),
+      ...(typeof parsed.values.home === "string" ? { pendingHomeDir: parsed.values.home } : {}),
     });
     if (!actor) {
       return 1;
@@ -670,12 +738,15 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
       expectedRevision = val;
     }
     let preloadedEntry: MemoryEntryRecord;
+    let preloadedScope: BoundScopeResolution;
     try {
-      preloadedEntry = showScopedMemory({
+      const preloaded = showScopedMemory({
         ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
         ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
         entryId,
-      }).entry;
+      });
+      preloadedEntry = preloaded.entry;
+      preloadedScope = preloaded.boundScope;
     } catch (error) {
       io.stderr(`ac memory confirm failed: ${(error as Error).message}\n`);
       return 1;
@@ -704,11 +775,27 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
           `anchors=${preloadedEntry.evidenceAnchors.map((a) => a.raw).join(", ") || "(none)"}`,
           ...(note ? [`note=${note}`] : []),
         ],
+        pendingPayload: {
+          ...pendingMemoryScopeFields({
+            boundScope: preloadedScope,
+            needsReservedPrimeBaseTokens: false,
+          }),
+          entryId,
+          expectedRevision: lockedRevision,
+          expectedContentHash: lockedContentHash,
+          ...(note ? { note } : {}),
+          ...(typeof parsed.values["idempotency-key"] === "string"
+            ? { idempotencyKey: parsed.values["idempotency-key"] }
+            : {}),
+        },
       },
       ...(typeof parsed.values["actor-id"] === "string"
         ? { actorId: parsed.values["actor-id"] }
         : {}),
       sourceOrigin: "cli:memory:confirm",
+      pendingBoundScope: preloadedScope,
+      ...(typeof parsed.values.cwd === "string" ? { pendingCwd: parsed.values.cwd } : {}),
+      ...(typeof parsed.values.home === "string" ? { pendingHomeDir: parsed.values.home } : {}),
     });
     if (!actor) {
       return 1;
@@ -797,18 +884,27 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
       expectedRevision = val;
     }
     let preloadedEntry: MemoryEntryRecord;
+    let preloadedScope: BoundScopeResolution;
     try {
-      preloadedEntry = showScopedMemory({
+      const preloaded = showScopedMemory({
         ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
         ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
         entryId,
-      }).entry;
+      });
+      preloadedEntry = preloaded.entry;
+      preloadedScope = preloaded.boundScope;
     } catch (error) {
       io.stderr(`ac memory retire failed: ${(error as Error).message}\n`);
       return 1;
     }
     const lockedRevision = expectedRevision ?? preloadedEntry.revision;
     const lockedContentHash = preloadedEntry.contentHash;
+    const reexportIndex =
+      parsed.values["no-reexport"] === true
+        ? false
+        : parsed.values.reexport === true
+          ? true
+          : undefined;
     const actor = buildCliActor({
       io,
       humanApprovedPolicy: parsed.values["human-approved-policy"] === true,
@@ -825,21 +921,32 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
           `anchors=${preloadedEntry.evidenceAnchors.map((a) => a.raw).join(", ") || "(none)"}`,
           `reason=${reason}`,
         ],
+        pendingPayload: {
+          ...pendingMemoryScopeFields({
+            boundScope: preloadedScope,
+            needsReservedPrimeBaseTokens: false,
+          }),
+          entryId,
+          expectedRevision: lockedRevision,
+          expectedContentHash: lockedContentHash,
+          reason,
+          ...(reexportIndex !== undefined ? { reexportIndex } : {}),
+          ...(typeof parsed.values["idempotency-key"] === "string"
+            ? { idempotencyKey: parsed.values["idempotency-key"] }
+            : {}),
+        },
       },
       ...(typeof parsed.values["actor-id"] === "string"
         ? { actorId: parsed.values["actor-id"] }
         : {}),
       sourceOrigin: "cli:memory:retire",
+      pendingBoundScope: preloadedScope,
+      ...(typeof parsed.values.cwd === "string" ? { pendingCwd: parsed.values.cwd } : {}),
+      ...(typeof parsed.values.home === "string" ? { pendingHomeDir: parsed.values.home } : {}),
     });
     if (!actor) {
       return 1;
     }
-    const reexportIndex =
-      parsed.values["no-reexport"] === true
-        ? false
-        : parsed.values.reexport === true
-          ? true
-          : undefined;
     try {
       const result = retireScopedMemory({
         ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
@@ -974,6 +1081,20 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
       replaceIds,
     });
 
+    let pendingScope: BoundScopeResolution | undefined;
+    if (parsed.values["human-approved-policy"] === true) {
+      try {
+        const bound = resolveBoundScope({
+          ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+          ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+        });
+        pendingScope = bound;
+      } catch (error) {
+        io.stderr(`ac memory add failed: ${(error as Error).message}\n`);
+        return 1;
+      }
+    }
+
     const actor = buildCliActor({
       io,
       humanApprovedPolicy: parsed.values["human-approved-policy"] === true,
@@ -992,11 +1113,36 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
           `trigger_cond=${triggerCond}`,
           ...(replaceIds.length > 0 ? [`replace=${replaceIds.join(", ")}`] : []),
         ],
+        pendingPayload: {
+          ...(pendingScope
+            ? pendingMemoryScopeFields({
+                boundScope: pendingScope,
+                needsReservedPrimeBaseTokens: tierRaw === "L1_HOT",
+              })
+            : {}),
+          ...(typeof parsed.values.id === "string" ? { entryId: parsed.values.id } : {}),
+          tier: tierRaw,
+          category: categoryRaw,
+          title,
+          body,
+          originWhy,
+          ...(anchors.length > 0 ? { extraAnchors: anchors } : {}),
+          ...(pathGlobs.length > 0 ? { pathGlobs } : {}),
+          triggerCond,
+          ...(parsed.values.propose === true ? { proposeOnly: true } : {}),
+          ...(replaceIds.length > 0 ? { replaceEntryIds: replaceIds } : {}),
+          ...(typeof parsed.values["idempotency-key"] === "string"
+            ? { idempotencyKey: parsed.values["idempotency-key"] }
+            : {}),
+        },
       },
       ...(typeof parsed.values["actor-id"] === "string"
         ? { actorId: parsed.values["actor-id"] }
         : {}),
       sourceOrigin,
+      ...(pendingScope !== undefined ? { pendingBoundScope: pendingScope } : {}),
+      ...(typeof parsed.values.cwd === "string" ? { pendingCwd: parsed.values.cwd } : {}),
+      ...(typeof parsed.values.home === "string" ? { pendingHomeDir: parsed.values.home } : {}),
     });
     if (!actor) {
       return 1;
@@ -1106,12 +1252,15 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
     // Preload exact target snapshot BEFORE human approval so approval displays actual content
     // and binds revision + content_hash against TOCTOU mutation during review (Codex H5).
     let preloadedEntry: MemoryEntryRecord;
+    let preloadedScope: BoundScopeResolution;
     try {
-      preloadedEntry = showScopedMemory({
+      const preloaded = showScopedMemory({
         ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
         ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
         entryId,
-      }).entry;
+      });
+      preloadedEntry = preloaded.entry;
+      preloadedScope = preloaded.boundScope;
     } catch (error) {
       io.stderr(`ac memory promote failed: ${(error as Error).message}\n`);
       return 1;
@@ -1152,11 +1301,37 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
             : []),
           ...(replaceIds.length > 0 ? [`replace=${replaceIds.join(", ")}`] : []),
         ],
+        pendingPayload: {
+          ...pendingMemoryScopeFields({
+            boundScope: preloadedScope,
+            needsReservedPrimeBaseTokens: preloadedEntry.pathGlobs.length === 0,
+          }),
+          entryId,
+          expectedRevision: lockedRevision,
+          expectedContentHash: lockedContentHash,
+          ...(typeof parsed.values["origin-why"] === "string"
+            ? { originWhy: parsed.values["origin-why"] }
+            : {}),
+          ...(anchors.length > 0 ? { extraAnchors: anchors } : {}),
+          ...(typeof parsed.values["trigger-cond"] === "string"
+            ? { triggerCond: parsed.values["trigger-cond"] }
+            : {}),
+          ...(replaceIds.length > 0 ? { replaceEntryIds: replaceIds } : {}),
+          ...(parsed.values["allow-from-quarantine"] === true
+            ? { allowFromQuarantine: true }
+            : {}),
+          ...(typeof parsed.values["idempotency-key"] === "string"
+            ? { idempotencyKey: parsed.values["idempotency-key"] }
+            : {}),
+        },
       },
       ...(typeof parsed.values["actor-id"] === "string"
         ? { actorId: parsed.values["actor-id"] }
         : {}),
       sourceOrigin: "cli:memory:promote",
+      pendingBoundScope: preloadedScope,
+      ...(typeof parsed.values.cwd === "string" ? { pendingCwd: parsed.values.cwd } : {}),
+      ...(typeof parsed.values.home === "string" ? { pendingHomeDir: parsed.values.home } : {}),
     });
     if (!actor) {
       return 1;
@@ -1252,18 +1427,27 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
     }
 
     let preloadedEntry: MemoryEntryRecord;
+    let preloadedScope: BoundScopeResolution;
     try {
-      preloadedEntry = showScopedMemory({
+      const preloaded = showScopedMemory({
         ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
         ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
         entryId,
-      }).entry;
+      });
+      preloadedEntry = preloaded.entry;
+      preloadedScope = preloaded.boundScope;
     } catch (error) {
       io.stderr(`ac memory quarantine failed: ${(error as Error).message}\n`);
       return 1;
     }
     const lockedRevision = expectedRevision ?? preloadedEntry.revision;
     const lockedContentHash = preloadedEntry.contentHash;
+    const reexportIndex =
+      parsed.values["no-reexport"] === true
+        ? false
+        : parsed.values.reexport === true
+          ? true
+          : undefined;
 
     const actor = buildCliActor({
       io,
@@ -1282,22 +1466,32 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
           `trigger_cond=${preloadedEntry.triggerCond}`,
           `reason=${reason}`,
         ],
+        pendingPayload: {
+          ...pendingMemoryScopeFields({
+            boundScope: preloadedScope,
+            needsReservedPrimeBaseTokens: false,
+          }),
+          entryId,
+          expectedRevision: lockedRevision,
+          expectedContentHash: lockedContentHash,
+          reason,
+          ...(reexportIndex !== undefined ? { reexportIndex } : {}),
+          ...(typeof parsed.values["idempotency-key"] === "string"
+            ? { idempotencyKey: parsed.values["idempotency-key"] }
+            : {}),
+        },
       },
       ...(typeof parsed.values["actor-id"] === "string"
         ? { actorId: parsed.values["actor-id"] }
         : {}),
       sourceOrigin: "cli:memory:quarantine",
+      pendingBoundScope: preloadedScope,
+      ...(typeof parsed.values.cwd === "string" ? { pendingCwd: parsed.values.cwd } : {}),
+      ...(typeof parsed.values.home === "string" ? { pendingHomeDir: parsed.values.home } : {}),
     });
     if (!actor) {
       return 1;
     }
-
-    const reexportIndex =
-      parsed.values["no-reexport"] === true
-        ? false
-        : parsed.values.reexport === true
-          ? true
-          : undefined;
 
     try {
       const result = quarantineScopedMemory({

@@ -481,7 +481,7 @@ it("enforces human-only ac task set-policy, pre-approval safety/TOCTOU/idempoten
       2,
     );
 
-    // 2. Non-TTY approval rejected cleanly with HUMAN_APPROVAL_REQUIRES_TTY
+    // 2. Non-TTY approval never self-elevates: since M1 the request is parked as a pending ticket (exit 1).
     const noTty = f.cli([
       "task",
       "set-policy",
@@ -491,7 +491,8 @@ it("enforces human-only ac task set-policy, pre-approval safety/TOCTOU/idempoten
       "--human-approved-policy",
     ]);
     assert.equal(noTty.code, 1);
-    assert.match(noTty.stderr, /HUMAN_APPROVAL_REQUIRES_TTY/);
+    assert.match(noTty.stderr, /PENDING_HUMAN_APPROVAL \(code=[A-Z2-9]{6}, expires=5m\)/);
+    assert.equal(showScopedTask({ cwd: f.repo, homeDir: f.home, taskId: "T_OPS" }).task.acceptanceCommand, null);
 
     // 3. Programmatic unverified actor rejected in task-repo
     assert.throws(

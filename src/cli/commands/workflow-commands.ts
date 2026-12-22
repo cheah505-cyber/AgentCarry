@@ -25,6 +25,7 @@ import {
   readLiveGitHeadSha,
   validateHandoffLessons,
   validateAcceptanceCommand,
+  validateAdrRefUnderWorktree,
   validateAllowedProtectedPaths,
   verifyScopedTask,
   type BoundScopeResolution,
@@ -761,6 +762,7 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
 
     let preloadedAddScope: BoundScopeResolution | undefined;
     let addBaselineHead: string | undefined;
+    let validatedAdrRef: string | undefined;
     if (parsed.values["human-approved-policy"] === true) {
       const addPreSecrets = scanFieldsForSecrets({
         title,
@@ -808,6 +810,13 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
         if (typeof parsed.values.acceptance === "string") {
           addBaselineHead = readLiveGitHeadSha(preloadedAddScope.worktreePath);
         }
+        if (typeof parsed.values["adr-ref"] === "string") {
+          // Validate now so a parked ticket can never create an ADR ref the direct path would reject.
+          validatedAdrRef = validateAdrRefUnderWorktree(
+            preloadedAddScope.worktreePath,
+            parsed.values["adr-ref"],
+          );
+        }
       } catch (error) {
         io.stderr(`ac task add failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
         return 1;
@@ -831,12 +840,39 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
             : []),
           ...(addBaselineHead !== undefined ? [`baseline_git_head=${addBaselineHead}`] : []),
           ...(typeof parsed.values.id === "string" ? [`task_id=${sanitizeTerminalInline(parsed.values.id)}`] : []),
+          ...(validatedAdrRef !== undefined ? [`adr_ref=${sanitizeTerminalInline(validatedAdrRef)}`] : []),
         ],
+        // Non-TTY callers park exactly these parameters; nothing is re-derived at approval time.
+        pendingPayload: {
+          title,
+          ...(typeof parsed.values.id === "string" ? { taskId: parsed.values.id } : {}),
+          ...(priority !== undefined ? { priority } : {}),
+          ...(typeof parsed.values.acceptance === "string"
+            ? { acceptanceCommand: parsed.values.acceptance }
+            : {}),
+          ...(maxVerifyAttempts !== undefined ? { maxVerifyAttempts } : {}),
+          ...(addBaselineHead !== undefined ? { defaultBaselineGitHeadSha: addBaselineHead } : {}),
+          ...(validatedAllowedProtectedPaths !== undefined
+            ? { allowedProtectedPaths: validatedAllowedProtectedPaths }
+            : rawAllowedProtectedPaths.length > 0
+              ? { allowedProtectedPaths: rawAllowedProtectedPaths }
+              : {}),
+          ...(typeof parsed.values["discovered-from"] === "string"
+            ? { discoveredFromTaskId: parsed.values["discovered-from"] }
+            : {}),
+          ...(validatedAdrRef !== undefined ? { adrRef: validatedAdrRef } : {}),
+          ...(typeof parsed.values["idempotency-key"] === "string"
+            ? { idempotencyKey: parsed.values["idempotency-key"] }
+            : {}),
+        },
       },
       ...(typeof parsed.values["actor-id"] === "string"
         ? { actorId: parsed.values["actor-id"] }
         : {}),
       sourceOrigin: "cli:task:add",
+      ...(preloadedAddScope !== undefined ? { pendingBoundScope: preloadedAddScope } : {}),
+      ...(typeof parsed.values.cwd === "string" ? { pendingCwd: parsed.values.cwd } : {}),
+      ...(typeof parsed.values.home === "string" ? { pendingHomeDir: parsed.values.home } : {}),
     });
     if (!actor) {
       return 1;
@@ -1270,11 +1306,32 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
                   ]
                 : []),
         ],
+        // Non-TTY callers park exactly these parameters; nothing is re-derived at approval time.
+        pendingPayload: {
+          taskId: preloadedTask.taskId,
+          approvalRevision: preloadedTask.revision,
+          ...(expectedRevision !== undefined ? { expectedRevision } : {}),
+          acceptanceCommand: validatedAcceptance,
+          ...(maxVerifyAttempts !== undefined ? { maxVerifyAttempts } : {}),
+          ...(validatedPolicyAllowedPaths !== undefined
+            ? { allowedProtectedPaths: validatedPolicyAllowedPaths }
+            : {}),
+          ...(refreshBaseline && liveHeadForPrompt !== undefined
+            ? { baselineGitHeadSha: liveHeadForPrompt }
+            : {}),
+          ...(shouldAutoAnchorBaseline && liveHeadForPrompt !== undefined
+            ? { defaultBaselineGitHeadSha: liveHeadForPrompt }
+            : {}),
+          ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
+        },
       },
       ...(typeof parsed.values["actor-id"] === "string"
         ? { actorId: parsed.values["actor-id"] }
         : {}),
       sourceOrigin: "cli:task:set-policy",
+      pendingBoundScope: preloadedScope,
+      ...(typeof parsed.values.cwd === "string" ? { pendingCwd: parsed.values.cwd } : {}),
+      ...(typeof parsed.values.home === "string" ? { pendingHomeDir: parsed.values.home } : {}),
     });
     if (!actor) {
       return 1;

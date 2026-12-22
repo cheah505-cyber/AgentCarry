@@ -58,6 +58,22 @@ function computeReservedPrimeBaseTokens(
   return estimatePrimeBaseOverheadTokens({ project, scope, staticRoutes });
 }
 
+/**
+ * Read-only variant used by the M1 approval queue so a parked L1 ticket carries the same
+ * prime-overhead reserve the direct workflow would compute (zero SQLite writes).
+ */
+export function estimateReservedPrimeBaseTokens(
+  options: ScopedMemoryBaseOptions,
+): number | undefined {
+  const bound = resolveMemoryBoundScope(options);
+  const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
+  try {
+    return computeReservedPrimeBaseTokens(new AgentCarryStore(db), bound);
+  } finally {
+    db.close();
+  }
+}
+
 export interface AddScopedMemoryOptions extends ScopedMemoryBaseOptions {
   readonly entryId?: string;
   readonly tier: MemoryTier;
@@ -223,7 +239,9 @@ export function listScopedMemories(options: ListScopedMemoriesOptions = {}): {
 export function showScopedMemory(options: ShowScopedMemoryOptions): {
   readonly projectId: string;
   readonly scopeId: string;
+  readonly worktreePath: string;
   readonly entry: MemoryEntryRecord;
+  readonly boundScope: BoundScopeResolution;
 } {
   const bound = resolveMemoryBoundScope(options);
 
@@ -240,7 +258,9 @@ export function showScopedMemory(options: ShowScopedMemoryOptions): {
     return {
       projectId: bound.projectId,
       scopeId: bound.scopeId,
+      worktreePath: bound.worktreePath,
       entry,
+      boundScope: bound,
     };
   } finally {
     db.close();

@@ -95,17 +95,15 @@ describe("AC-002 skeleton smoke tests", () => {
 
       const runPty = (reply: string): { exitCode: number; output: string } => {
         const pyScript = `
-import os, pty, select, subprocess, sys, time, json
-master, slave = pty.openpty()
-env = os.environ.copy()
-env["AGENTCARRY_HOME"] = sys.argv[3]
-proc = subprocess.Popen(
-    [sys.argv[1], sys.argv[2], "task", "add", "PTY task", "--id", sys.argv[5], "--acceptance", "npm test", "--human-approved-policy", "--cwd", sys.argv[4]],
-    stdin=slave, stdout=slave, stderr=slave, env=env, close_fds=True, start_new_session=True
-)
-os.close(slave)
+import os, pty, select, sys, time, json
+pid, master = pty.fork()
+if pid == 0:
+    env = os.environ.copy()
+    env["AGENTCARRY_HOME"] = sys.argv[3]
+    os.execvpe(sys.argv[1], [sys.argv[1], sys.argv[2], "task", "add", "PTY task", "--id", sys.argv[5], "--acceptance", "npm test", "--human-approved-policy", "--cwd", sys.argv[4]], env)
 buf = bytearray()
 sent = False
+status = None
 deadline = time.time() + 10
 while time.time() < deadline:
     r, _, _ = select.select([master], [], [], 0.05)
@@ -116,16 +114,32 @@ while time.time() < deadline:
                 break
             buf.extend(chunk)
         except OSError:
-            break
+            pass
     if not sent and b'Type exact word "APPROVE"' in buf:
         time.sleep(0.35)
         os.write(master, (sys.argv[6] + "\\n").encode("utf-8"))
         sent = True
-    if proc.poll() is not None and not r:
+    done, raw_status = os.waitpid(pid, os.WNOHANG)
+    if done == pid:
+        status = raw_status
+        # Drain remaining PTY output before closing.
+        while True:
+            r, _, _ = select.select([master], [], [], 0.05)
+            if not r:
+                break
+            try:
+                chunk = os.read(master, 4096)
+                if not chunk:
+                    break
+                buf.extend(chunk)
+            except OSError:
+                break
         break
-proc.wait(timeout=5)
+if status is None:
+    os.kill(pid, 9)
+    _, status = os.waitpid(pid, 0)
 os.close(master)
-print(json.dumps({"exitCode": proc.returncode, "output": buf.decode("utf-8", "replace")}))
+print(json.dumps({"exitCode": os.waitstatus_to_exitcode(status), "output": buf.decode("utf-8", "replace")}))
 `;
         const raw = execFileSync(
           "python3",

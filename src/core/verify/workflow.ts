@@ -1,6 +1,3 @@
-import { lstatSync } from "node:fs";
-import { isAbsolute } from "node:path";
-
 import { SecurityGateError, scanFieldsForSecrets } from "../../security/index.js";
 import { runMigrations } from "../db/migrations.js";
 import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
@@ -18,12 +15,14 @@ import {
   type TaskStatus,
 } from "../db/state-store.js";
 import { resolveBoundScope, type BoundScopeResolution } from "../scope/init.js";
-import { assertNoSymlinkSegments } from "../scope/path-safety.js";
 import {
   VerificationGateError,
+  assertAdrFileExistsUnderWorktree,
   findUnexpectedDirtyProtectedPaths,
+  normalizeAdrRefString,
   normalizePosixRelPath,
   parseVerificationEvidenceStrict,
+  validateAdrRefUnderWorktree,
   validateVerifySeed,
   type VerificationEvidence,
 } from "./policy.js";
@@ -34,6 +33,8 @@ import {
   findUnexpectedCommittedProtectedPaths,
   readLiveGitHeadSha,
 } from "./verifier.js";
+
+export { validateAdrRefUnderWorktree } from "./policy.js";
 
 export interface ScopedCommandBaseOptions {
   readonly cwd?: string;
@@ -77,45 +78,6 @@ function openWritableStore(bound: BoundScopeResolution): {
     db.close();
     throw error;
   }
-}
-
-function normalizeAdrRefString(rawAdrRef: string): string {
-  const trimmed = rawAdrRef.trim();
-  if (trimmed.length === 0 || isAbsolute(trimmed)) {
-    throw new VerificationGateError(
-      "INVALID_ADR_REF",
-      "ADR reference must be a non-empty repository-relative file path",
-    );
-  }
-  return normalizePosixRelPath(trimmed);
-}
-
-function assertAdrFileExistsUnderWorktree(worktreePath: string, normalized: string): void {
-  const checkedAbs = assertNoSymlinkSegments(worktreePath, normalized);
-  let stat;
-  try {
-    stat = lstatSync(checkedAbs);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
-      throw new VerificationGateError(
-        "INVALID_ADR_REF",
-        `Referenced ADR file does not exist in worktree: "${normalized}"`,
-      );
-    }
-    throw error;
-  }
-  if (!stat.isFile()) {
-    throw new VerificationGateError(
-      "INVALID_ADR_REF",
-      `Referenced ADR path is not a regular file: "${normalized}"`,
-    );
-  }
-}
-
-function validateAdrRefUnderWorktree(worktreePath: string, rawAdrRef: string): string {
-  const normalized = normalizeAdrRefString(rawAdrRef);
-  assertAdrFileExistsUnderWorktree(worktreePath, normalized);
-  return normalized;
 }
 
 export interface SaveScopedHandoffOptions extends ScopedCommandBaseOptions {

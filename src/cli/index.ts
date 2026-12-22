@@ -28,6 +28,7 @@ import {
   handleDoctorCommand,
   handleImportCommand,
 } from "./commands/governance-commands.js";
+import { handleApproveCommand, handleApprovalsCommand } from "./commands/approval-commands.js";
 import { handleMemoryCommand } from "./commands/memory-command.js";
 import { handleProvenanceCommand } from "./commands/provenance-command.js";
 import { handleSetupCommand } from "./commands/setup-command.js";
@@ -73,6 +74,8 @@ Commands:
   ui               Start local-only Web governance console on 127.0.0.1 (overview, approvals, audit)
   handoff          Save or inspect scoped <=500-token handoff (save --lesson | show | list --all)
   memory           Manage L1/L2 memory entries with write-gate, revisions, review, retirement, and anti-rot lint (add | list | show | history | search | promote | quarantine | revise | confirm | retire | lint)
+  approve           Resolve a pending human-approval ticket from a real interactive terminal (ac approve <code>)
+  approvals         Inspect and resolve the shared pending-approval queue (list | show | approve | reject | watch [--dialog])
   task             Manage scoped tasks and version-bound verification (add | list | show | log | update | set-policy | cancel | claim | suspend | resume | verify | done)
   scope            List registered clone/worktree/branch scopes with current-worktree visibility (list)
   events           Read-only sanitized audit event history (--jsonl | --all-scopes)
@@ -140,6 +143,14 @@ export function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): number 
 
   if (first === "memory") {
     return handleMemoryCommand(rest, io);
+  }
+
+  if (first === "approve") {
+    return handleApproveCommand(rest, io);
+  }
+
+  if (first === "approvals") {
+    return handleApprovalsCommand(rest, io);
   }
 
   if (first === "task") {

@@ -10,6 +10,30 @@ export type MemoryTier = "L1_HOT" | "L2_WARM" | "L3_COLD";
 export type MemoryCategory = "overview" | "convention" | "friction" | "module_map" | "decision";
 export type MemoryState = "active" | "proposed" | "quarantined" | "superseded" | "archived";
 export type CapsuleState = "active" | "woken" | "superseded";
+export type ApprovalState = "pending" | "approved" | "rejected" | "expired" | "consumed";
+
+/**
+ * Closed whitelist of human-approved-policy actions that may be parked in the async
+ * approval queue. Deliberately excludes `task.verify.allow_dirty_protected_paths` and
+ * `setup.*.global` (those stay synchronous interactive-TTY only; DEC-04).
+ */
+export const APPROVAL_ACTIONS = [
+  "task.add.acceptance_command",
+  "task.set_policy.acceptance_command",
+  "memory.add.l1_active",
+  "memory.promote.l1_active",
+  "memory.promote.l2_scoped_active",
+  "memory.quarantine.l1_active",
+  "memory.revise.l1_active",
+  "memory.revise.l2_scoped_active",
+  "memory.confirm.review",
+  "memory.retire.active",
+] as const;
+export type ApprovalAction = (typeof APPROVAL_ACTIONS)[number];
+
+export const DEFAULT_APPROVAL_TTL_MS = 300_000;
+/** Hard ceiling so a ticket can never be parked indefinitely (5 min default, 15 min max). */
+export const MAX_APPROVAL_TTL_MS = 900_000;
 
 export const MAX_HANDOFF_TOKENS = 500;
 export const MAX_HANDOFF_BYTES = 16 * 1024;
@@ -146,7 +170,7 @@ export interface AuditEventRecord {
   readonly workspaceId: string;
   readonly projectId: string;
   readonly scopeId: string | null;
-  readonly entityType: "project" | "scope" | "task" | "handoff" | "memory" | "capsule";
+  readonly entityType: "project" | "scope" | "task" | "handoff" | "memory" | "capsule" | "approval";
   readonly entityId: string;
   readonly entityRevision: number;
   readonly eventType: string;
@@ -167,6 +191,88 @@ export interface MutationResult<T> {
   readonly record: T;
   readonly eventId: string;
   readonly replayed: boolean;
+}
+
+export interface ApprovalRequestRecord {
+  readonly requestId: string;
+  /** 6-char unambiguous code (no I/O/0/1) unique among a project's pending tickets. */
+  readonly shortCode: string;
+  readonly workspaceId: string;
+  readonly projectId: string;
+  /** Null only for project-level memory actions; task actions always carry the requesting scope. */
+  readonly scopeId: string | null;
+  readonly action: ApprovalAction;
+  readonly summary: string;
+  /** Redacted display lines; never raw secrets. */
+  readonly details: readonly string[];
+  /** Canonical (`stableJson`) structured execution parameters. Never an assembled shell string. */
+  readonly payloadJson: string;
+  /** SHA-256 over canonical `{ projectId, scopeId, action, payloadJson }`; binds approval to exact content. */
+  readonly actionHash: string;
+  readonly state: ApprovalState;
+  /** Read-only projection: `expired` when `state === "pending"` and `now >= expiresAt`. Never persisted by reads. */
+  readonly effectiveState: ApprovalState;
+  readonly revision: number;
+  readonly schemaVersion: number;
+  readonly contentHash: string;
+  readonly requestedByActorType: ActorType;
+  readonly requestedByActorId: string;
+  readonly sourceOrigin: string;
+  readonly resolvedByActorType: ActorType | null;
+  readonly resolvedByActorId: string | null;
+  readonly resolvedVia: string | null;
+  readonly resolutionNote: string | null;
+  readonly createdAt: string;
+  readonly expiresAt: string;
+  readonly resolvedAt: string | null;
+  readonly updatedAt: string;
+}
+
+export interface CreateApprovalRequestInput {
+  readonly requestId?: string;
+  readonly workspaceId?: string;
+  readonly projectId: string;
+  readonly scopeId?: string | null;
+  readonly action: ApprovalAction;
+  readonly summary: string;
+  readonly details: readonly string[];
+  readonly payload: Readonly<Record<string, unknown>>;
+  /** Defaults to 5 minutes; must be a positive safe integer no greater than 15 minutes. */
+  readonly ttlMs?: number;
+  readonly actor: ActorContext;
+  readonly now?: Date;
+}
+
+export type ApprovalResolutionDecision = "approve" | "reject";
+
+export interface ResolveApprovalRequestInput {
+  readonly projectId: string;
+  /** Full `apr_<uuid>` request ID or the 6-char short code. */
+  readonly idOrShortCode: string;
+  /** Optimistic lock: must equal the ticket revision the approver observed. */
+  readonly expectedRevision: number;
+  /** Content lock: must equal the ticket `actionHash` the approver observed. */
+  readonly actionHash: string;
+  readonly decision: ApprovalResolutionDecision;
+  /** Must be a `human` actor; constructed only by interactive TTY / out-of-band Web UI paths. */
+  readonly actor: ActorContext;
+  readonly resolvedVia: string;
+  readonly note?: string;
+  readonly now?: Date;
+  /** Optional deterministic clock evaluated inside the transaction after acquiring the write lock. */
+  readonly clock?: () => Date;
+}
+
+export interface ApprovalExecutionResult {
+  readonly kind: "task" | "task_policy" | "memory";
+  readonly entityId: string;
+  readonly revision: number;
+}
+
+export interface ApprovalResolutionResult extends MutationResult<ApprovalRequestRecord> {
+  readonly decision: ApprovalResolutionDecision;
+  /** Present only for `approve` after the business side effect committed in the same transaction. */
+  readonly execution?: ApprovalExecutionResult;
 }
 
 export interface MemoryMutationResult extends MutationResult<MemoryEntryRecord> {
@@ -293,6 +399,11 @@ export interface SetTaskAcceptancePolicyInput {
   readonly scopeId: string;
   readonly taskId: string;
   readonly expectedRevision: number;
+  /**
+   * When explicitly false (caller omitted `--expected-revision`), idempotency replay may
+   * backfill the pre-update revision from the prior event; explicit conflicts are never swallowed.
+   */
+  readonly explicitExpectedRevision?: boolean;
   /**
    * Optional revision observed before interactive human approval.
    * Not included in the idempotency fingerprint so historical replays succeed,

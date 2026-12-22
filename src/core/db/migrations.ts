@@ -18,7 +18,7 @@ export interface MigrationRunResult {
   readonly currentVersion: number;
 }
 
-export const SCHEMA_VERSION = 8;
+export const SCHEMA_VERSION = 9;
 
 function runV2Upgrade(db: DbAdapter): void {
   const scopeCols = db.all<{ name: string }>("PRAGMA table_info(scopes)");
@@ -332,6 +332,114 @@ function runV5Upgrade(db: DbAdapter): void {
 }
 
 /**
+ * v9 (`v16_approval_requests_queue`): 12-step rebuild of `audit_events` to admit the
+ * `approval` entity type, then creates the `approval_requests` ticket queue. Follows the
+ * exact v5 pattern (triggers dropped/restored, FKs off + `foreign_key_check` by runner).
+ */
+function runV9Upgrade(db: DbAdapter): void {
+  db.exec(`
+    DROP TRIGGER IF EXISTS trg_audit_events_no_update;
+    DROP TRIGGER IF EXISTS trg_audit_events_no_delete;
+
+    CREATE TABLE audit_events_v9 (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_id TEXT NOT NULL UNIQUE,
+      workspace_id TEXT NOT NULL DEFAULT 'local-default',
+      project_id TEXT NOT NULL,
+      scope_id TEXT,
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('project', 'scope', 'task', 'handoff', 'memory', 'capsule', 'approval')),
+      entity_id TEXT NOT NULL,
+      entity_revision INTEGER NOT NULL CHECK (entity_revision >= 1),
+      event_type TEXT NOT NULL,
+      actor_type TEXT NOT NULL CHECK (actor_type IN ('human', 'agent', 'system_hook', 'cli_unverified')),
+      actor_id TEXT NOT NULL,
+      source_origin TEXT NOT NULL,
+      idempotency_key TEXT UNIQUE,
+      request_fingerprint TEXT,
+      schema_version INTEGER NOT NULL DEFAULT 9,
+      before_json TEXT,
+      after_json TEXT,
+      payload_json TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    INSERT INTO audit_events_v9 (
+      seq, event_id, workspace_id, project_id, scope_id, entity_type, entity_id,
+      entity_revision, event_type, actor_type, actor_id, source_origin,
+      idempotency_key, request_fingerprint, schema_version,
+      before_json, after_json, payload_json, content_hash, created_at
+    )
+    SELECT
+      seq, event_id, workspace_id, project_id, scope_id, entity_type, entity_id,
+      entity_revision, event_type, actor_type, actor_id, source_origin,
+      idempotency_key, request_fingerprint, schema_version,
+      before_json, after_json, payload_json, content_hash, created_at
+    FROM audit_events;
+
+    DROP TABLE audit_events;
+    ALTER TABLE audit_events_v9 RENAME TO audit_events;
+
+    CREATE INDEX idx_audit_events_entity
+      ON audit_events(project_id, entity_type, entity_id, seq);
+
+    CREATE TRIGGER trg_audit_events_no_update
+    BEFORE UPDATE ON audit_events
+    BEGIN
+      SELECT RAISE(ABORT, 'audit_events is append-only');
+    END;
+
+    CREATE TRIGGER trg_audit_events_no_delete
+    BEFORE DELETE ON audit_events
+    BEGIN
+      SELECT RAISE(ABORT, 'audit_events is append-only');
+    END;
+
+    CREATE TABLE IF NOT EXISTS approval_requests (
+      request_id TEXT PRIMARY KEY,
+      short_code TEXT NOT NULL,
+      workspace_id TEXT NOT NULL DEFAULT 'local-default',
+      project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE RESTRICT,
+      scope_id TEXT,
+      action TEXT NOT NULL CHECK (action IN (
+        'task.add.acceptance_command',
+        'task.set_policy.acceptance_command',
+        'memory.add.l1_active',
+        'memory.promote.l1_active',
+        'memory.promote.l2_scoped_active',
+        'memory.quarantine.l1_active',
+        'memory.revise.l1_active',
+        'memory.revise.l2_scoped_active',
+        'memory.confirm.review',
+        'memory.retire.active'
+      )),
+      summary TEXT NOT NULL,
+      details_json TEXT NOT NULL,
+      payload_json TEXT NOT NULL,
+      action_hash TEXT NOT NULL,
+      state TEXT NOT NULL CHECK (state IN ('pending', 'approved', 'rejected', 'expired', 'consumed')),
+      revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+      schema_version INTEGER NOT NULL DEFAULT 9,
+      content_hash TEXT NOT NULL,
+      requested_by_actor_type TEXT NOT NULL,
+      requested_by_actor_id TEXT NOT NULL,
+      source_origin TEXT NOT NULL,
+      resolved_by_actor_type TEXT,
+      resolved_by_actor_id TEXT,
+      resolved_via TEXT,
+      resolution_note TEXT,
+      created_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      resolved_at TEXT,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_approval_requests_project_state
+      ON approval_requests(project_id, state, expires_at);
+  `);
+}
+
+/**
  * Append-only versioned migrations (never mutate an already-issued migration version):
  * - v1: initial v0.1a core tables
  * - v2: upgrades both path-only v1 DBs (marking legacy scopes `legacy_unbound_<id>` so
@@ -571,6 +679,12 @@ export const CORE_MIGRATIONS: readonly Migration[] = [
     version: 8,
     name: "v15_task_protected_path_policy",
     up: runV8Upgrade,
+  },
+  {
+    version: 9,
+    name: "v16_approval_requests_queue",
+    requiresForeignKeysOff: true,
+    up: runV9Upgrade,
   },
 ];
 

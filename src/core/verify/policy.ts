@@ -1,3 +1,8 @@
+import { lstatSync } from "node:fs";
+import { isAbsolute } from "node:path";
+
+import { assertNoSymlinkSegments } from "../scope/path-safety.js";
+
 export const MAX_ACCEPTANCE_COMMAND_LENGTH = 512;
 export const MAX_VERIFY_SEED_LENGTH = 128;
 export const MAX_VERIFY_ATTEMPTS_LIMIT = 1000;
@@ -679,4 +684,43 @@ export function validateAllowedProtectedPaths(rawPaths: readonly string[]): stri
     normalizedSet.add(norm);
   }
   return [...normalizedSet].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+export function normalizeAdrRefString(rawAdrRef: string): string {
+  const trimmed = rawAdrRef.trim();
+  if (trimmed.length === 0 || isAbsolute(trimmed)) {
+    throw new VerificationGateError(
+      "INVALID_ADR_REF",
+      "ADR reference must be a non-empty repository-relative file path",
+    );
+  }
+  return normalizePosixRelPath(trimmed);
+}
+
+export function assertAdrFileExistsUnderWorktree(worktreePath: string, normalized: string): void {
+  const checkedAbs = assertNoSymlinkSegments(worktreePath, normalized);
+  let stat;
+  try {
+    stat = lstatSync(checkedAbs);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+      throw new VerificationGateError(
+        "INVALID_ADR_REF",
+        `Referenced ADR file does not exist in worktree: "${normalized}"`,
+      );
+    }
+    throw error;
+  }
+  if (!stat.isFile()) {
+    throw new VerificationGateError(
+      "INVALID_ADR_REF",
+      `Referenced ADR path is not a regular file: "${normalized}"`,
+    );
+  }
+}
+
+export function validateAdrRefUnderWorktree(worktreePath: string, rawAdrRef: string): string {
+  const normalized = normalizeAdrRefString(rawAdrRef);
+  assertAdrFileExistsUnderWorktree(worktreePath, normalized);
+  return normalized;
 }

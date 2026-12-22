@@ -179,7 +179,8 @@ describe("AC-006 scoped handoff, task state machine, and content-bound ac verify
     assert.match(untrustedAdd.stderr, /Only human-verified policy may set acceptanceCommand/);
 
     // 1b. Passing --human-approved-policy in non-TTY environment (no interactive confirmation)
-    //     MUST fail closed without recording a forged human audit event (Codex Blocker 1 + GLM B2).
+    //     never self-elevates: since M1 the request is parked as a pending ticket (exit 1, no task
+    //     created, no human audit event) for a human to approve out-of-band (Codex Blocker 1 + GLM B2).
     const nonTtySelfElevate = captureCli([
       "task",
       "add",
@@ -193,7 +194,8 @@ describe("AC-006 scoped handoff, task state machine, and content-bound ac verify
       "--human-approved-policy",
     ]);
     assert.equal(nonTtySelfElevate.code, 1);
-    assert.match(nonTtySelfElevate.stderr, /HUMAN_APPROVAL_REQUIRES_TTY/);
+    assert.match(nonTtySelfElevate.stderr, /PENDING_HUMAN_APPROVAL \(code=[A-Z2-9]{6}, expires=5m\)/);
+    assert.equal(core.listScopedTasks({ cwd: repoDir, homeDir }).tasks.length, 0);
 
     // 1c. Unverified CLI caller cannot spoof reserved "human:" --actor-id prefix (GLM L3)
     const spoofActor = captureCli([

@@ -4,11 +4,18 @@ import { isatty } from "node:tty";
 import {
   MAX_TOKEN_BUDGET,
   MIN_TOKEN_BUDGET,
+  buildCanonicalApprovalDetails,
+  escapeVisibleControlChars,
+  isApprovalAction,
+  scanRawPayloadForSecrets,
   type ActorContext,
+  type BoundScopeResolution,
 } from "../core/index.js";
 import { sanitizeSafeErrorMessage, sanitizeTerminalInline } from "../security/index.js";
 
 import { PACKAGE_VERSION } from "../version.js";
+import { enqueuePendingApproval } from "./pending-approval.js";
+import type { DialogEnvironment, DialogRunner } from "./approval-dialog.js";
 
 export const CLI_VERSION = PACKAGE_VERSION;
 
@@ -59,6 +66,12 @@ export interface HumanApprovalRequest {
     | "setup.uninstall.global";
   readonly summary: string;
   readonly details: readonly string[];
+  /**
+   * Structured execution parameters for queueable actions (M1). Present only when the
+   * caller can re-execute the exact operation later; a non-TTY caller then parks a pending
+   * ticket instead of being dropped. Never an assembled shell string.
+   */
+  readonly pendingPayload?: Readonly<Record<string, unknown>>;
 }
 
 export interface CliIo {
@@ -75,6 +88,16 @@ export interface CliIo {
   readonly isInteractiveTty?: boolean;
   /** Optional interactive line-reader callback for deterministic setup [y/N] tests. */
   readonly promptInteractiveLine?: (prompt: string) => string;
+  /** Optional test double for the Linux desktop approval dialog (never uses a shell). */
+  readonly dialogRunner?: DialogRunner;
+  /** Optional test override for desktop session detection (platform/DISPLAY/WAYLAND_DISPLAY/PATH). */
+  readonly dialogEnvironment?: DialogEnvironment;
+  /** Optional test-only cap on `ac approvals watch` poll iterations (default: run until interrupted). */
+  readonly watchPollLimit?: number;
+  /** Optional test-only replacement for the synchronous sleep between watch polls. */
+  readonly watchSleep?: (ms: number) => void;
+  /** Optional test-only sink for the out-of-band UI approval secret (never routed to stdout). */
+  readonly writeApprovalSecret?: (secret: string) => void;
 }
 
 export const DEFAULT_IO: CliIo = {
@@ -82,11 +105,58 @@ export const DEFAULT_IO: CliIo = {
   stderr: (text) => process.stderr.write(text),
 };
 
+/**
+ * Verifies a real controlling terminal exists. POSIX requires BOTH tty fds AND a readable
+ * `/dev/tty`; a failed open never silently falls back to fd 0. Test-injected
+ * `io.isInteractiveTty` always takes precedence for deterministic tests.
+ */
+export function hasControllingTty(io: Pick<CliIo, "isInteractiveTty"> = {}): boolean {
+  if (io.isInteractiveTty !== undefined) {
+    return io.isInteractiveTty;
+  }
+  if (!isatty(0) || !isatty(2)) {
+    return false;
+  }
+  if (process.platform === "win32") {
+    return true;
+  }
+  let fd: number | null = null;
+  try {
+    fd = openSync("/dev/tty", "r");
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (fd !== null) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close errors on controlling tty handle.
+      }
+    }
+  }
+}
+
 export function defaultConfirmHumanApproval(request: HumanApprovalRequest, io: CliIo): boolean {
   // Use tty.isatty(fd) instead of process.stdin.isTTY so libuv does not switch fd 0 to O_NONBLOCK.
-  if (!isatty(0) || !isatty(2)) {
+  if (!hasControllingTty(io)) {
     io.stderr(
       `HUMAN_APPROVAL_REQUIRES_TTY: --human-approved-policy requires an interactive TTY confirmation (${request.action}). Non-interactive callers cannot self-elevate to actorType="human".\n`,
+    );
+    return false;
+  }
+
+  // Pre-display secret scan (DEC-04 / DS L-6): never echo plaintext secrets in interactive prompts.
+  const preFindings = [
+    ...scanRawPayloadForSecrets(request.summary, "summary"),
+    ...scanRawPayloadForSecrets(request.details, "details"),
+    ...(request.pendingPayload ? scanRawPayloadForSecrets(request.pendingPayload, "payload") : []),
+  ];
+  if (preFindings.length > 0) {
+    io.stderr(
+      `SECRET_DETECTED: approval prompt blocked for ${request.action} (${preFindings
+        .map((f) => `${f.ruleId}@${f.field}`)
+        .join(", ")}). Plaintext secrets are never displayed or stored.\n`,
     );
     return false;
   }
@@ -94,8 +164,8 @@ export function defaultConfirmHumanApproval(request: HumanApprovalRequest, io: C
   io.stderr(
     [
       "",
-      `[AgentCarry RED APPROVAL] ${sanitizeTerminalInline(request.summary)}`,
-      ...request.details.map((line) => `  - ${sanitizeTerminalInline(line)}`),
+      `[AgentCarry RED APPROVAL] ${escapeVisibleControlChars(request.summary)}`,
+      ...request.details.map((line) => `  - ${escapeVisibleControlChars(line)}`),
       'Type exact word "APPROVE" and press Enter to confirm (anything else cancels): ',
     ].join("\n"),
   );
@@ -107,7 +177,10 @@ export function defaultConfirmHumanApproval(request: HumanApprovalRequest, io: C
       readFd = openSync("/dev/tty", "r");
       openedControllingTty = true;
     } catch {
-      readFd = 0;
+      io.stderr(
+        `Human policy approval aborted for ${request.action}: unable to open controlling terminal /dev/tty.\n`,
+      );
+      return false;
     }
   }
 
@@ -162,8 +235,7 @@ export function defaultConfirmHumanApproval(request: HumanApprovalRequest, io: C
  * Uses `/dev/tty` on POSIX so fd 0 is never switched to non-blocking mode.
  */
 export function readInteractiveTtyLine(prompt: string, io: CliIo): string | null {
-  const interactive = io.isInteractiveTty ?? (isatty(0) && isatty(2));
-  if (!interactive) {
+  if (!hasControllingTty(io)) {
     return null;
   }
   if (io.promptInteractiveLine) {
@@ -178,7 +250,7 @@ export function readInteractiveTtyLine(prompt: string, io: CliIo): string | null
       readFd = openSync("/dev/tty", "r");
       openedControllingTty = true;
     } catch {
-      readFd = 0;
+      return null;
     }
   }
 
@@ -273,6 +345,11 @@ export function buildCliActor(args: {
   readonly io: CliIo;
   readonly actorId?: string;
   readonly sourceOrigin: string;
+  /** Scope resolution inputs for parking a pending ticket on non-TTY callers. */
+  readonly pendingCwd?: string;
+  readonly pendingHomeDir?: string;
+  /** Preloaded bound scope reused by the queue to avoid cwd drift/TOCTOU re-resolution. */
+  readonly pendingBoundScope?: BoundScopeResolution;
 }): ActorContext | null {
   const requestedId = args.actorId?.trim();
   if (!args.humanApprovedPolicy) {
@@ -289,18 +366,55 @@ export function buildCliActor(args: {
     };
   }
 
-  const request: HumanApprovalRequest = args.approvalRequest ?? {
+  let request: HumanApprovalRequest = args.approvalRequest ?? {
     action: "task.add.acceptance_command",
     summary: "Approve privileged local policy change",
     details: [`source=${args.sourceOrigin}`],
   };
-  const approved = args.io.confirmHumanApproval
-    ? args.io.confirmHumanApproval(request)
-    : defaultConfirmHumanApproval(request, args.io);
-  if (!approved) {
-    if (args.io.confirmHumanApproval) {
+  if (
+    request.pendingPayload &&
+    args.pendingBoundScope !== undefined &&
+    isApprovalAction(request.action)
+  ) {
+    const canonical = buildCanonicalApprovalDetails(
+      request.action,
+      {
+        scopeId: args.pendingBoundScope.scopeId,
+        worktreePath: args.pendingBoundScope.worktreePath,
+      },
+      request.pendingPayload,
+    );
+    const extra = request.details.filter(
+      (line) => !canonical.includes(sanitizeTerminalInline(line)),
+    );
+    request = { ...request, details: [...canonical, ...extra] };
+  }
+  let approved: boolean;
+  if (args.io.confirmHumanApproval) {
+    approved = args.io.confirmHumanApproval(request);
+    if (!approved) {
       args.io.stderr(`Human policy approval declined for ${request.action}.\n`);
     }
+  } else if (!hasControllingTty(args.io)) {
+    // Non-interactive callers can never self-elevate (DEC-04). Whitelisted actions are parked
+    // as a short-code ticket for a human to approve elsewhere; anything else fails closed.
+    if (request.pendingPayload && isApprovalAction(request.action)) {
+      enqueuePendingApproval({
+        request,
+        io: args.io,
+        sourceOrigin: args.sourceOrigin,
+        ...(requestedId ? { requestedActorId: requestedId } : {}),
+        ...(args.pendingBoundScope !== undefined ? { boundScope: args.pendingBoundScope } : {}),
+        ...(args.pendingCwd !== undefined ? { cwd: args.pendingCwd } : {}),
+        ...(args.pendingHomeDir !== undefined ? { homeDir: args.pendingHomeDir } : {}),
+      });
+      return null;
+    }
+    approved = defaultConfirmHumanApproval(request, args.io);
+  } else {
+    approved = defaultConfirmHumanApproval(request, args.io);
+  }
+  if (!approved) {
     return null;
   }
 
@@ -313,7 +427,7 @@ export function buildCliActor(args: {
 
 const SLEEP_SAB = new Int32Array(new SharedArrayBuffer(4));
 
-function sleepSyncMs(ms: number): void {
+export function sleepSyncMs(ms: number): void {
   Atomics.wait(SLEEP_SAB, 0, 0, ms);
 }
 

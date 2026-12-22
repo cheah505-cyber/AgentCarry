@@ -91,9 +91,9 @@ describe("AC-009: project hibernate/wake cold-start capsules, stale cross-worktr
         assert.deepEqual(v4Res.appliedVersions, [1, 2, 3, 4]);
 
         const v5Res = runMigrations(db);
-        assert.deepEqual(v5Res.appliedVersions, [5, 6, 7, 8]);
+        assert.deepEqual(v5Res.appliedVersions, [5, 6, 7, 8, 9]);
         assert.equal(v5Res.currentVersion, SCHEMA_VERSION);
-        assert.equal(SCHEMA_VERSION, 8);
+        assert.equal(SCHEMA_VERSION, 9);
 
         const store = new AgentCarryStore(db);
         store.registerProject({

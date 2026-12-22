@@ -49,6 +49,17 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
     .stat-val { font-size: 15px; font-weight: 600; margin-top: 4px; }
     select { background: #21262d; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 4px 8px; font-size: 12px; }
     @media (max-width: 900px) { main { grid-template-columns: 1fr; } .grid2 { grid-template-columns: 1fr; } .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+    #secretBar input[type=password] { background: #090c10; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 12px; min-width: 260px; }
+    #statusLine { padding: 6px 20px; border-bottom: 1px solid var(--border); background: var(--panel); min-height: 28px; }
+    .status-ok { color: var(--ok); } .status-err { color: var(--err); }
+    .modal-overlay { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.65); display: flex; align-items: center; justify-content: center; z-index: 50; padding: 16px; }
+    .modal-card { background: var(--panel); border: 1px solid var(--border); border-radius: 10px; padding: 16px 18px; width: min(760px, 94vw); max-height: 86vh; overflow-y: auto; }
+    .modal-card h3 { margin: 0 0 10px; font-size: 15px; }
+    .modal-body .mono { margin: 3px 0; white-space: pre-wrap; word-break: break-word; }
+    .modal-actions { justify-content: flex-end; margin-top: 14px; }
+    .modal-actions button:disabled { opacity: 0.45; cursor: not-allowed; border-color: var(--border); }
+    .reason-input { width: 100%; margin-top: 10px; background: #090c10; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px; font-size: 12px; }
+    .queue-card { border-left: 3px solid var(--warn); }
   </style>
 </head>
 <body>
@@ -59,7 +70,13 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
       <span id="modeBadge" class="badge ro"></span>
       <button id="refreshBtn">Refresh</button>
     </div>
+    <div id="secretBar" class="row" style="display:none; flex-basis:100%;">
+      <input id="secretInput" type="password" placeholder="Approval Secret (from your ac ui terminal)" autocomplete="off" spellcheck="false" aria-label="Approval Secret" />
+      <button id="unlockBtn">Unlock Session</button>
+      <span id="secretState" class="pill">locked</span>
+    </div>
   </header>
+  <div id="statusLine" class="mono" role="status" aria-live="polite"></div>
   <main>
     <aside>
       <h2>Registered Projects</h2>
@@ -79,6 +96,76 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
     let detailRequestSeq = 0;
 
     document.getElementById("modeBadge").textContent = APPROVALS_ENABLED ? "Approvals Enabled (Out-of-Band Secret)" : "Read-Only Mode";
+    const MODAL_ARM_DELAY_MS = 400;
+
+    function setStatus(message, isError) {
+      const line = document.getElementById("statusLine");
+      line.textContent = message;
+      line.className = "mono " + (isError ? "status-err" : "status-ok");
+    }
+
+    // The approval secret lives only in page memory; it is never part of the served HTML.
+    function lockSession() {
+      cachedApprovalSecret = "";
+      const state = document.getElementById("secretState");
+      if (state) { state.textContent = "locked"; state.className = "pill"; }
+    }
+
+    function unlockSession() {
+      const input = document.getElementById("secretInput");
+      const value = input.value.trim();
+      if (!value) { setStatus("Approval secret required to unlock approvals", true); return; }
+      cachedApprovalSecret = value;
+      input.value = "";
+      const state = document.getElementById("secretState");
+      state.textContent = "unlocked";
+      state.className = "pill ok";
+      setStatus("Session unlocked for approvals", false);
+      if (selectedProjectId) loadProjectDetail(selectedProjectId);
+    }
+
+    function formatCountdown(iso) {
+      const msLeft = Date.parse(iso) - Date.now();
+      if (!(msLeft > 0)) return "expired";
+      const s = Math.ceil(msLeft / 1000);
+      return "in " + Math.floor(s / 60) + "m " + (s % 60) + "s";
+    }
+
+    function tickCountdowns() {
+      for (const node of document.querySelectorAll("[data-expires-at]")) {
+        node.textContent = "expires " + formatCountdown(node.getAttribute("data-expires-at"));
+      }
+    }
+
+    /**
+     * In-page confirmation dialog (replaces every browser-native dialog call).
+     * Default focus lands on the safe button, so Enter/Escape/double-click can never approve;
+     * the confirm button arms only after a short delay to defeat accidental double clicks.
+     */
+    function openConfirmModal(opts) {
+      return new Promise((resolve) => {
+        const overlay = el("div", { className: "modal-overlay" });
+        const reasonInput = opts.withReason
+          ? el("input", { type: "text", className: "reason-input", placeholder: opts.reasonPlaceholder || "", maxLength: "500", autocomplete: "off" })
+          : null;
+        const cancelBtn = el("button", { className: "danger", text: opts.cancelLabel });
+        const confirmBtn = el("button", { className: opts.danger ? "danger" : "approve", text: opts.confirmLabel, disabled: "disabled" });
+        const card = el("div", { className: "modal-card", role: "dialog", "aria-modal": "true" },
+          el("h3", { text: opts.title }),
+          el("div", { className: "modal-body" }, ...opts.lines.map((line) => el("div", { className: "mono", text: line }))),
+          ...(reasonInput ? [el("label", { className: "mono", text: "Reason" }), reasonInput] : []),
+          el("div", { className: "row modal-actions" }, cancelBtn, confirmBtn));
+        overlay.append(card);
+        overlay.addEventListener("click", (e) => { if (e.target === overlay) finish({ confirmed: false }); });
+        overlay.addEventListener("keydown", (e) => { if (e.key === "Escape") { e.preventDefault(); finish({ confirmed: false }); } });
+        cancelBtn.addEventListener("click", () => finish({ confirmed: false }));
+        confirmBtn.addEventListener("click", () => finish({ confirmed: true, reason: reasonInput ? reasonInput.value.trim() : "" }));
+        document.body.append(overlay);
+        cancelBtn.focus();
+        setTimeout(() => { if (document.body.contains(confirmBtn)) confirmBtn.removeAttribute("disabled"); }, MODAL_ARM_DELAY_MS);
+        function finish(result) { overlay.remove(); resolve(result); }
+      });
+    }
 
     function el(tag, props = {}, ...children) {
       const node = document.createElement(tag);
@@ -109,30 +196,21 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
       return res.json();
     }
 
-    function ensureApprovalSecret() {
-      if (cachedApprovalSecret) return cachedApprovalSecret;
-      const entered = prompt("Paste the out-of-band Approval Secret printed in your ac ui terminal:");
-      if (!entered || !entered.trim()) return "";
-      cachedApprovalSecret = entered.trim();
-      return cachedApprovalSecret;
-    }
-
     async function apiPost(path, body) {
-      const secret = ensureApprovalSecret();
-      if (!secret) throw new Error("Approval secret required");
+      if (!cachedApprovalSecret) throw new Error("Unlock the session with the Approval Secret first");
       const res = await fetch(path, {
         method: "POST",
         credentials: "same-origin",
         headers: {
           "Content-Type": "application/json",
           "X-AgentCarry-Token": SESSION_TOKEN,
-          "X-AgentCarry-Approval-Secret": secret
+          "X-AgentCarry-Approval-Secret": cachedApprovalSecret
         },
         body: JSON.stringify(body)
       });
       const data = await res.json();
       if (!res.ok) {
-        if (res.status === 403) cachedApprovalSecret = "";
+        if (res.status === 403) lockSession();
         throw new Error(data.error || ("HTTP " + res.status));
       }
       return data;
@@ -183,51 +261,124 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
     }
 
     async function handlePromote(projectId, entry) {
-      const previewBody = String(entry.body || "").slice(0, 200);
+      const previewBody = String(entry.body || "");
       const globs = Array.isArray(entry.pathGlobs) ? entry.pathGlobs : [];
       const targetTier = globs.length > 0 ? "L2_WARM" : "L1_HOT";
-      const globLine = globs.length > 0 ? "\\nPaths: " + globs.join(", ") : "\\nPaths: (global L1_HOT)";
-      const phrase = prompt(
-        "Approve promoting proposal (" + entry.tier + " -> " + targetTier + ")\\n\\nTitle: " + entry.title +
-        globLine +
-        "\\nOrigin: " + entry.originWhy +
-        "\\nBody: " + previewBody +
-        "\\nRevision: " + entry.revision +
-        "\\nHash: " + entry.contentHash.slice(0, 16) + "..." +
-        "\\n\\nType exact word APPROVE to confirm:"
-      );
-      if (phrase !== "APPROVE") return;
+      const decision = await openConfirmModal({
+        title: "Approve promoting proposal (" + entry.tier + " -> " + targetTier + ")",
+        lines: [
+          "Title: " + entry.title,
+          "Paths: " + (globs.length > 0 ? globs.join(", ") : "(global L1_HOT)"),
+          "Origin: " + entry.originWhy,
+          "Body: " + previewBody,
+          "Revision: " + entry.revision,
+          "Hash: " + entry.contentHash.slice(0, 16) + "...",
+          "",
+          "Promoting activates this rule as L4_HUMAN_VERIFIED."
+        ],
+        confirmLabel: "Approve & Promote",
+        cancelLabel: "Cancel"
+      });
+      if (!decision.confirmed) return;
       try {
         await apiPost("/api/projects/" + encodeURIComponent(projectId) + "/memory/promote", {
           entryId: entry.entryId,
           expectedRevision: entry.revision,
           expectedContentHash: entry.contentHash,
-          confirmPhrase: phrase
+          confirmed: true
         });
+        setStatus("Promoted " + entry.entryId, false);
         await loadProjects();
         await loadProjectDetail(projectId);
       } catch (e) {
-        alert("Promote failed: " + e.message);
+        setStatus("Promote failed: " + e.message, true);
       }
     }
 
     async function handleQuarantine(projectId, entry) {
-      const reason = prompt("Reason for quarantining " + entry.entryId + ":", "Manual rollback via Web UI");
-      if (!reason) return;
-      const phrase = prompt("Type exact word APPROVE to quarantine " + entry.entryId + " (" + entry.title + "):");
-      if (phrase !== "APPROVE") return;
+      const decision = await openConfirmModal({
+        title: "Quarantine " + entry.entryId + " (" + entry.title + ")",
+        lines: [
+          "State: " + entry.state + " | Tier: " + entry.tier + " | Revision: " + entry.revision,
+          "Hash: " + entry.contentHash.slice(0, 16) + "...",
+          "",
+          "Quarantining removes this rule from prime and exported snapshots."
+        ],
+        confirmLabel: "Quarantine",
+        cancelLabel: "Cancel",
+        danger: true,
+        withReason: true,
+        reasonPlaceholder: "Reason (required)"
+      });
+      if (!decision.confirmed) return;
+      if (!decision.reason) { setStatus("Quarantine requires a reason", true); return; }
       try {
         await apiPost("/api/projects/" + encodeURIComponent(projectId) + "/memory/quarantine", {
           entryId: entry.entryId,
           expectedRevision: entry.revision,
           expectedContentHash: entry.contentHash,
-          reason,
-          confirmPhrase: phrase
+          reason: decision.reason,
+          confirmed: true
         });
+        setStatus("Quarantined " + entry.entryId, false);
         await loadProjects();
         await loadProjectDetail(projectId);
       } catch (e) {
-        alert("Quarantine failed: " + e.message);
+        setStatus("Quarantine failed: " + e.message, true);
+      }
+    }
+
+    async function handleApproveTicket(projectId, ticket) {
+      if (ticket.secretRedacted === true) {
+        setStatus("Approve blocked: ticket contains redacted secret-like content; reject it instead.", true);
+        return;
+      }
+      const decision = await openConfirmModal({
+        title: "Approve & Execute ticket " + ticket.shortCode,
+        lines: [ticket.action, ticket.summary]
+          .concat(Array.isArray(ticket.details) ? ticket.details : [])
+          .concat(["", "action_hash=" + ticket.actionHash.slice(0, 12) + "  revision=" + ticket.revision, "This executes exactly the bound request shown above."]),
+        confirmLabel: "Approve & Execute",
+        cancelLabel: "Cancel"
+      });
+      if (!decision.confirmed) return;
+      try {
+        await apiPost("/api/projects/" + encodeURIComponent(projectId) + "/approvals/" + encodeURIComponent(ticket.requestId) + "/approve", {
+          expectedRevision: ticket.revision,
+          actionHash: ticket.actionHash,
+          confirmed: true
+        });
+        setStatus("Approved " + ticket.shortCode, false);
+        await loadProjects();
+        await loadProjectDetail(projectId);
+      } catch (e) {
+        setStatus("Approve failed: " + e.message, true);
+      }
+    }
+
+    async function handleRejectTicket(projectId, ticket) {
+      const decision = await openConfirmModal({
+        title: "Reject ticket " + ticket.shortCode,
+        lines: [ticket.action, ticket.summary].concat(Array.isArray(ticket.details) ? ticket.details : []),
+        confirmLabel: "Reject",
+        cancelLabel: "Cancel",
+        danger: true,
+        withReason: true,
+        reasonPlaceholder: "Reason (optional)"
+      });
+      if (!decision.confirmed) return;
+      try {
+        await apiPost("/api/projects/" + encodeURIComponent(projectId) + "/approvals/" + encodeURIComponent(ticket.requestId) + "/reject", {
+          expectedRevision: ticket.revision,
+          actionHash: ticket.actionHash,
+          confirmed: true,
+          ...(decision.reason ? { reason: decision.reason } : {})
+        });
+        setStatus("Rejected " + ticket.shortCode, false);
+        await loadProjects();
+        await loadProjectDetail(projectId);
+      } catch (e) {
+        setStatus("Reject failed: " + e.message, true);
       }
     }
 
@@ -360,6 +511,39 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
       );
       statsHost.append(renderStatsCard(d.stats));
 
+      // Pending Approvals Queue: tickets parked by non-interactive "--human-approved-policy" callers.
+      const pendingApprovals = Array.isArray(d.pendingApprovals) ? d.pendingApprovals : [];
+      pane.append(el("h2", { text: "Pending Approvals Queue (" + pendingApprovals.length + ")" }));
+      if (!pendingApprovals.length) {
+        pane.append(el("div", { className: "card mono", text: "No pending approvals. Non-interactive \\"--human-approved-policy\\" requests appear here for approval." }));
+      }
+      for (const a of pendingApprovals) {
+        const isRedacted = a.secretRedacted === true;
+        const actions = el("div", { className: "row" });
+        if (APPROVALS_ENABLED && a.effectiveState === "pending") {
+          actions.append(
+            el("button", { className: "danger", text: "Reject", onClick: () => handleRejectTicket(projectId, a) })
+          );
+          if (!isRedacted) {
+            actions.append(
+              el("button", { className: "approve", text: "Approve & Execute", onClick: () => handleApproveTicket(projectId, a) })
+            );
+          }
+        }
+        pane.append(el("div", { className: "card queue-card" },
+          el("div", { className: "row" },
+            el("strong", { text: "[" + a.shortCode + "] " + a.action }),
+            el("span", { className: "pill " + (isRedacted ? "err" : (a.effectiveState === "pending" ? "warn" : "err")), text: isRedacted ? "redacted" : a.effectiveState }),
+            el("span", { className: "mono", "data-expires-at": a.expiresAt, text: "expires " + formatCountdown(a.expiresAt) }),
+            actions
+          ),
+          el("div", { text: a.summary }),
+          el("div", { className: "mono", text: "requested_by=" + a.requestedByActorId + " | rev=" + a.revision + " | action_hash=" + a.actionHash.slice(0, 12) }),
+          el("pre", { text: (Array.isArray(a.details) ? a.details : []).join("\\n") })
+        ));
+      }
+      tickCountdowns();
+
       pane.append(el("h2", { text: "Memory Proposals & L1 Governance (" + d.memories.length + ")" }));
       if (!d.memories.length) {
         pane.append(el("div", { className: "card mono", text: "No memory entries in this project." }));
@@ -406,6 +590,14 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
       loadDoctor();
       if (selectedProjectId) loadProjectDetail(selectedProjectId);
     });
+    if (APPROVALS_ENABLED) {
+      document.getElementById("secretBar").style.display = "";
+      document.getElementById("unlockBtn").addEventListener("click", unlockSession);
+      document.getElementById("secretInput").addEventListener("keydown", (e) => {
+        if (e.key === "Enter") { e.preventDefault(); unlockSession(); }
+      });
+      setInterval(tickCountdowns, 1000);
+    }
 
     loadProjects();
     loadDoctor();
