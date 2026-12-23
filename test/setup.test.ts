@@ -183,9 +183,15 @@ describe("AC-015: ac setup read-only detection and safe onboarding apply", () =>
       assert.match(mergedAgents, /<!-- agentcarry:bridge:start -->/);
       const mergedClaude = JSON.parse(
         readFileSync(join(repo, ".claude", "settings.local.json"), "utf8"),
-      ) as { hooks: { Stop: unknown[]; SessionStart: unknown[] } };
-      assert.deepEqual(mergedClaude.hooks.Stop, []);
+      ) as { hooks: { Stop: unknown[]; SessionStart: unknown[]; PreCompact: unknown[]; SessionEnd: unknown[] } };
+      // M2: the user's original "Stop": [] group had no entries, so AgentCarry's checkpoint
+      // hook becomes the only Stop entry (user arrays are never reordered or dropped).
+      assert.deepEqual(mergedClaude.hooks.Stop, [
+        { hooks: [{ type: "command", command: "ac hook claude-checkpoint --event Stop" }] },
+      ]);
       assert.equal(mergedClaude.hooks.SessionStart.length, 1);
+      assert.equal(mergedClaude.hooks.PreCompact.length, 1);
+      assert.equal(mergedClaude.hooks.SessionEnd.length, 1);
       assert.equal(
         readFileSync(join(fakeHome, ".agents", "skills", "agentcarry", "SKILL.md"), "utf8"),
         customSkill,

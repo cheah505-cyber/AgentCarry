@@ -1,3 +1,4 @@
+import { recordScopedRecoveryCheckpoint, RECOVERY_WORKFLOW_THROTTLE_MS } from "../capsule/checkpoint.js";
 import { SecurityGateError, scanFieldsForSecrets } from "../../security/index.js";
 import { runMigrations } from "../db/migrations.js";
 import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
@@ -14,6 +15,7 @@ import {
   type TaskRecord,
   type TaskStatus,
 } from "../db/state-store.js";
+import { sortTasksDeterministically } from "../prime/compiler.js";
 import { resolveBoundScope, type BoundScopeResolution } from "../scope/init.js";
 import {
   VerificationGateError,
@@ -357,6 +359,95 @@ export function showScopedTask(options: {
   }
 }
 
+export interface ProjectTaskRefGroup {
+  readonly scopeId: string;
+  readonly gitRef: string;
+  readonly worktreePath: string;
+  readonly isCurrentScope: boolean;
+  readonly tasks: readonly TaskRecord[];
+}
+
+export interface ProjectTasksAcrossRefsResult {
+  readonly scope: BoundScopeResolution;
+  readonly scopes: readonly ProjectTaskRefGroup[];
+  readonly tasks: readonly {
+    readonly task: TaskRecord;
+    readonly gitRef: string;
+    readonly worktreePath: string;
+    readonly isCurrentScope: boolean;
+  }[];
+}
+
+/**
+ * Read-only same-project cross-ref task aggregation (M2 Step 1c).
+ * Scope is re-bound from the caller's cwd; SQLite opens `{ readOnly: true }`
+ * (zero writes, zero migrations, zero cross-project leakage by INNER JOIN).
+ * Ordering: current scope first, then gitRef ASC, scopeId ASC, deterministic task order.
+ */
+export function listProjectTasksAcrossRefs(options: {
+  readonly cwd?: string;
+  readonly homeDir?: string;
+  readonly boundScope?: BoundScopeResolution;
+  readonly statuses?: readonly TaskStatus[];
+} = {}): ProjectTasksAcrossRefsResult {
+  const bound = resolveWorkflowBoundScope(options);
+  const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
+  try {
+    const store = new AgentCarryStore(db);
+    const joined = store.listProjectTasksWithScope(bound.projectId);
+    const grouped = new Map<
+      string,
+      { readonly scopeId: string; readonly gitRef: string; readonly worktreePath: string; tasks: TaskRecord[] }
+    >();
+    for (const row of joined) {
+      const bucket = grouped.get(row.scope.scopeId) ?? {
+        scopeId: row.scope.scopeId,
+        gitRef: row.scope.gitRef,
+        worktreePath: row.scope.worktreePath,
+        tasks: [],
+      };
+      bucket.tasks.push(row.task);
+      grouped.set(row.scope.scopeId, bucket);
+    }
+    const statuses = options.statuses;
+    const scopeGroups: ProjectTaskRefGroup[] = [...grouped.values()]
+      .map((bucket) => ({
+        scopeId: bucket.scopeId,
+        gitRef: bucket.gitRef,
+        worktreePath: bucket.worktreePath,
+        isCurrentScope: bucket.scopeId === bound.scopeId,
+        tasks: sortTasksDeterministically(
+          statuses === undefined ? bucket.tasks : bucket.tasks.filter((t) => statuses.includes(t.status)),
+        ),
+      }))
+      .filter((group) => group.tasks.length > 0)
+      .sort((a, b) => {
+        if (a.isCurrentScope !== b.isCurrentScope) {
+          return a.isCurrentScope ? -1 : 1;
+        }
+        const refDiff = a.gitRef < b.gitRef ? -1 : a.gitRef > b.gitRef ? 1 : 0;
+        if (refDiff !== 0) {
+          return refDiff;
+        }
+        return a.scopeId < b.scopeId ? -1 : a.scopeId > b.scopeId ? 1 : 0;
+      });
+    return {
+      scope: bound,
+      scopes: scopeGroups,
+      tasks: scopeGroups.flatMap((group) =>
+        group.tasks.map((task) => ({
+          task,
+          gitRef: group.gitRef,
+          worktreePath: group.worktreePath,
+          isCurrentScope: group.isCurrentScope,
+        })),
+      ),
+    };
+  } finally {
+    db.close();
+  }
+}
+
 export interface ClaimScopedTaskOptions extends ScopedCommandBaseOptions {
   readonly taskId: string;
   readonly expectedRevision?: number;
@@ -366,24 +457,40 @@ export function claimScopedTask(
   options: ClaimScopedTaskOptions,
 ): MutationResult<TaskRecord> & { readonly scope: BoundScopeResolution } {
   const bound = resolveWorkflowBoundScope(options);
+  const actor = options.actor ?? defaultCliActor("cli:task:claim");
+  let result: MutationResult<TaskRecord>;
   const { db, store } = openWritableStore(bound);
   try {
     const existing = store.getTask(bound.projectId, bound.scopeId, options.taskId);
     if (!existing) {
       throw new EntityNotFoundError("task", options.taskId);
     }
-    const result = store.claimTask({
+    result = store.claimTask({
       projectId: bound.projectId,
       scopeId: bound.scopeId,
       taskId: options.taskId,
       expectedRevision: options.expectedRevision ?? existing.revision,
-      actor: options.actor ?? defaultCliActor("cli:task:claim"),
+      actor,
       ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
     });
-    return { ...result, scope: bound };
   } finally {
     db.close();
   }
+  // M2 Step 2a: deterministic checkpoint AFTER closing primary DB handle on a fresh claim.
+  // A checkpoint failure/timeout must never affect or roll back the claim itself.
+  if (!result.replayed) {
+    try {
+      recordScopedRecoveryCheckpoint({
+        boundScope: bound,
+        triggerSource: "task_claim",
+        actor,
+        throttleMs: RECOVERY_WORKFLOW_THROTTLE_MS,
+      });
+    } catch {
+      // Checkpointing is best-effort observability; claim result is authoritative.
+    }
+  }
+  return { ...result, scope: bound };
 }
 
 export interface SuspendScopedTaskOptions extends ScopedCommandBaseOptions {
@@ -480,6 +587,7 @@ export interface VerifyScopedTaskResult extends MutationResult<TaskRecord> {
 export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScopedTaskResult {
   const bound = resolveWorkflowBoundScope(options);
   const { db, store } = openWritableStore(bound);
+  let dbClosed = false;
   try {
     const existing = store.getTask(bound.projectId, bound.scopeId, options.taskId);
     if (!existing) {
@@ -586,6 +694,22 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
       ? (JSON.parse(recorded.record.verificationEvidenceJson) as VerificationEvidence)
       : execRes.evidence;
 
+    // Close primary DB handle before recording best-effort checkpoint (avoids nested write handles)
+    // and record BEFORE post-verify gate throws so every committed verify attempt is checkpointed.
+    db.close();
+    dbClosed = true;
+
+    try {
+      recordScopedRecoveryCheckpoint({
+        boundScope: bound,
+        triggerSource: "task_verify",
+        actor,
+        throttleMs: RECOVERY_WORKFLOW_THROTTLE_MS,
+      });
+    } catch {
+      // Checkpointing is best-effort observability; verify result/exception is authoritative.
+    }
+
     if (recordedEvidence.unexpectedDirtyProtectedPaths.length > 0) {
       throw new VerificationGateError(
         "PROTECTED_PATH_DIRTY",
@@ -616,6 +740,7 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
         { evidence: recordedEvidence },
       );
     }
+
     if (
       existing.maxVerifyAttempts !== null &&
       typeof recordedEvidence.attempts === "number" &&
@@ -641,7 +766,9 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
       stderr: execRes.stderr,
     };
   } finally {
-    db.close();
+    if (!dbClosed) {
+      db.close();
+    }
   }
 }
 

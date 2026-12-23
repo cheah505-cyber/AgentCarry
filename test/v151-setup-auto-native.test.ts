@@ -226,10 +226,14 @@ describe("v1.5.1 ac setup lossless repo merge, mode preservation, uninstall, and
       assert.match(mergedAgents, /<!-- agentcarry:bridge:start -->/);
 
       const mergedClaude = JSON.parse(readFileSync(join(repo, ".claude", "settings.local.json"), "utf8")) as {
-        hooks: { SessionStart: unknown[]; Stop: unknown[] };
+        hooks: { SessionStart: unknown[]; Stop: unknown[]; PreCompact: unknown[]; SessionEnd: unknown[] };
       };
       assert.equal(mergedClaude.hooks.SessionStart.length, 2);
-      assert.equal(mergedClaude.hooks.Stop.length, 1);
+      // M2: user's own "echo stop" hook is preserved as group [0]; AgentCarry appends its Stop checkpoint hook.
+      assert.equal(mergedClaude.hooks.Stop.length, 2);
+      assert.equal(mergedClaude.hooks.PreCompact.length, 1);
+      assert.equal(mergedClaude.hooks.SessionEnd.length, 1);
+      assert.deepEqual(mergedClaude.hooks.Stop[0], { hooks: [{ type: "command", command: "echo stop" }] });
 
       const mergedCursor = JSON.parse(readFileSync(join(repo, ".cursor", "mcp.json"), "utf8")) as {
         mcpServers: Record<string, unknown>;

@@ -646,7 +646,7 @@ describe("v1.5 Schema v8: task baseline anchor & human-approved allowedProtected
       try {
         const maxVer = checkV8.get<{ v: number }>("SELECT MAX(version) AS v FROM schema_migrations");
         assert.equal(maxVer?.v, SCHEMA_VERSION);
-        assert.equal(SCHEMA_VERSION, 9);
+        assert.equal(SCHEMA_VERSION, 10);
       } finally {
         checkV8.close();
       }

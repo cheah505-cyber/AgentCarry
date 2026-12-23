@@ -6,6 +6,7 @@ import { MAX_HANDOFF_LESSONS_TOTAL_TOKENS } from "./types.js";
 import { StoreCore } from "./audit-repo.js";
 import { ApprovalRepository, executeApprovalAction } from "./approval-repo.js";
 import { CapsuleRepository } from "./capsule-repo.js";
+import { CheckpointRepository } from "./checkpoint-repo.js";
 import { StoreError } from "./errors.js";
 import { HandoffRepository } from "./handoff-repo.js";
 import { MemoryRepository } from "./memory-repo.js";
@@ -18,6 +19,9 @@ import type {
   ApprovalResolutionResult,
   AuditEventRecord,
   CapsuleRecord,
+  RecoveryCheckpointRecord,
+  SaveRecoveryCheckpointInput,
+  SaveRecoveryCheckpointResult,
   ClaimTaskInput,
   CancelTaskInput,
   CompleteTaskInput,
@@ -60,6 +64,7 @@ export {
   DEFAULT_MAX_SCOPED_L2_MEMORY_SLOTS,
   DEFAULT_SCOPED_L2_PRIME_BUDGET,
   MAX_SINGLE_SCOPED_L2_MEMORY_TOKENS,
+  HOOK_CHECKPOINT_TRIGGER_SOURCES,
 } from "./types.js";
 
 export {
@@ -98,6 +103,9 @@ export {
   type AuditEventRecord,
   type CapsuleRecord,
   type CapsuleState,
+  type CheckpointSkipReason,
+  type CheckpointTriggerSource,
+  type CheckpointVerifySummary,
   type ClaimTaskInput,
   type CancelTaskInput,
   type CompleteTaskInput,
@@ -122,6 +130,7 @@ export {
   type PromoteMemoryEntryInput,
   type QuarantineMemoryEntryInput,
   type RecordTaskVerificationInput,
+  type RecoveryCheckpointRecord,
   type RegisterProjectInput,
   type RegisterScopeInput,
   type ResolveApprovalRequestInput,
@@ -130,6 +139,8 @@ export {
   type ReviseMemoryEntryResult,
   type SaveHandoffInput,
   type SaveHandoffWithLessonsInput,
+  type SaveRecoveryCheckpointInput,
+  type SaveRecoveryCheckpointResult,
   type ScopeRecord,
   type SetTaskAcceptancePolicyInput,
   type TaskPriority,
@@ -153,6 +164,7 @@ export class AgentCarryStore {
   readonly #memories: MemoryRepository;
   readonly #capsules: CapsuleRepository;
   readonly #approvals: ApprovalRepository;
+  readonly #checkpoints: CheckpointRepository;
 
   constructor(db: DbAdapter) {
     this.#core = new StoreCore(db);
@@ -162,6 +174,7 @@ export class AgentCarryStore {
     this.#memories = new MemoryRepository(this.#core);
     this.#capsules = new CapsuleRepository(this.#core);
     this.#approvals = new ApprovalRepository(this.#core);
+    this.#checkpoints = new CheckpointRepository(this.#core);
   }
 
   registerProject(input: RegisterProjectInput): MutationResult<ProjectRecord> {
@@ -229,6 +242,14 @@ export class AgentCarryStore {
 
   listTasks(projectId: string, scopeId: string): TaskRecord[] {
     return this.#tasks.listTasks(projectId, scopeId);
+  }
+
+  /** Same-project cross-ref aggregation (read-only callers only). */
+  listProjectTasksWithScope(projectId: string): readonly {
+    readonly task: TaskRecord;
+    readonly scope: { readonly scopeId: string; readonly gitRef: string; readonly worktreePath: string };
+  }[] {
+    return this.#tasks.listProjectTasksWithScope(projectId);
   }
 
   saveHandoff(input: SaveHandoffInput): MutationResult<HandoffRecord> {
@@ -417,6 +438,21 @@ export class AgentCarryStore {
 
   getActiveCapsule(projectId: string): CapsuleRecord | undefined {
     return this.#capsules.getActiveCapsule(projectId);
+  }
+
+  getLatestScopeCapsule(projectId: string, scopeId: string): CapsuleRecord | undefined {
+    return this.#capsules.getLatestScopeCapsule(projectId, scopeId);
+  }
+
+  getRecoveryCheckpoint(
+    projectId: string,
+    scopeId: string,
+  ): RecoveryCheckpointRecord | undefined {
+    return this.#checkpoints.getRecoveryCheckpoint(projectId, scopeId);
+  }
+
+  saveRecoveryCheckpoint(input: SaveRecoveryCheckpointInput): SaveRecoveryCheckpointResult {
+    return this.#checkpoints.saveRecoveryCheckpoint(input);
   }
 
   getLatestCapsule(projectId: string): CapsuleRecord | undefined {

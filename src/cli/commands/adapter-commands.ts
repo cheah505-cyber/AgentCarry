@@ -1,10 +1,13 @@
 import { parseArgs } from "node:util";
 
 import {
+  CLAUDE_CHECKPOINT_EVENTS,
   DEFAULT_HOST_CAPABILITY_MATRIX,
   buildIncrementalDeltaReminder,
   buildScopedColdreadPrompt,
+  handleClaudeCheckpointHook,
   handleClaudeSessionStartHook,
+  parseClaudeCheckpointInput,
   parseClaudeSessionStartInput,
   renderAgentsRulesBridge,
   renderAntigravityMcpConfig,
@@ -41,9 +44,13 @@ Options:
 
 const HOOK_HELP_TEXT = `Usage:
   ac hook claude-session-start [--cwd <path>] [--home <path>] [--budget <tokens>]
+  ac hook claude-checkpoint [--event PreCompact|Stop|SessionEnd] [--cwd <path>] [--home <path>] [--throttle-sec <n>]
   ac hook delta [--cwd <path>] [--home <path>] [--last-fingerprint <sha>] [--json]
 
 Host hook and event-driven incremental delta entrypoints (never modifies global host configs).
+ac hook claude-checkpoint records a deterministic recovery checkpoint for PreCompact/Stop/SessionEnd,
+is strictly fail-open (always exit 0 + {"continue":true,"suppressOutput":true} on runtime failures),
+ignores stdin project_id/scope_id/transcript_path, and never overwrites handoffs or hibernates projects.
 `;
 
 const ADAPTER_HELP_TEXT = `Usage:
@@ -117,6 +124,69 @@ export function handleHookCommand(args: readonly string[], io: CliIo): number {
     } catch (error) {
       io.stderr(`ac hook claude-session-start failed: ${(error as Error).message}\n`);
       return 1;
+    }
+  }
+
+  if (sub === "claude-checkpoint") {
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: [...rest],
+        allowPositionals: false,
+        options: {
+          event: { type: "string" },
+          cwd: { type: "string" },
+          home: { type: "string" },
+          "throttle-sec": { type: "string" },
+          help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch (error) {
+      io.stderr(`Invalid arguments for "ac hook claude-checkpoint": ${(error as Error).message}\n`);
+      return 2;
+    }
+    if (parsed.values.help) {
+      io.stdout(HOOK_HELP_TEXT);
+      return 0;
+    }
+    if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "event", "throttle-sec"], io)) {
+      return 2;
+    }
+    const eventInput = typeof parsed.values.event === "string" ? parsed.values.event.trim() : undefined;
+    if (eventInput !== undefined && !(CLAUDE_CHECKPOINT_EVENTS as readonly string[]).includes(eventInput)) {
+      io.stderr(`Invalid --event for "ac hook claude-checkpoint": expected one of ${CLAUDE_CHECKPOINT_EVENTS.join("|")}\n`);
+      return 2;
+    }
+    let throttleMs: number | undefined;
+    if (typeof parsed.values["throttle-sec"] === "string") {
+      const rawSec = parsed.values["throttle-sec"].trim();
+      const seconds = Number(rawSec);
+      if (!/^\d+(?:\.\d+)?$/.test(rawSec) || !Number.isFinite(seconds) || seconds < 0 || seconds > 86400) {
+        io.stderr(
+          `Invalid --throttle-sec for "ac hook claude-checkpoint": expected a number in [0, 86400]\n`,
+        );
+        return 2;
+      }
+      throttleMs = Math.floor(seconds * 1000);
+    }
+
+    let stdinRaw = "";
+    try {
+      stdinRaw = readStdinUtf8Bounded(io);
+      const hookInput = parseClaudeCheckpointInput(stdinRaw);
+      const result = handleClaudeCheckpointHook(hookInput, {
+        ...(typeof parsed.values.cwd === "string" ? { cwdOverride: parsed.values.cwd } : {}),
+        ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+        ...(eventInput !== undefined ? { event: eventInput as (typeof CLAUDE_CHECKPOINT_EVENTS)[number] } : {}),
+        ...(throttleMs !== undefined ? { throttleMs } : {}),
+      });
+      io.stdout(`${JSON.stringify(result.protocolOutput)}\n`);
+      // Strict fail-open: recording failures never block the host hook protocol.
+      return 0;
+    } catch {
+      // Malformed stdin JSON still fails open (never blocks Claude Code host flow).
+      io.stdout(`${JSON.stringify({ continue: true, suppressOutput: true })}\n`);
+      return 0;
     }
   }
 

@@ -178,9 +178,17 @@ describe("MEM-COEXIST-01: Memory Boundary rule bridge, MCP hints, and DOC-07 rea
       const hookAfter = handleClaudeSessionStartHook({ cwd: repoDir }, { homeDir: acHome });
 
       assert.equal(primeAfter.staticPrefixSha256, primeBefore.staticPrefixSha256);
+      // M2: verify the exact 4-field Recovery Snapshot block occurs once in both outputs and
+      // only differs on its dynamic worktree probe fields (.mcp.json dirty flip).
+      const recoveryBlockRe =
+        /### Recovery Snapshot \(Read-Only\)\n- freshness: [^\n]+\n- previously_stated: [^\n]+\n- currently_provable: [^\n]+\n- unknown: [^\n]+\n/g;
+      const beforeCtx = hookBefore.protocolOutput.hookSpecificOutput?.additionalContext ?? "";
+      const afterCtx = hookAfter.protocolOutput.hookSpecificOutput?.additionalContext ?? "";
+      assert.equal(beforeCtx.match(recoveryBlockRe)?.length, 1);
+      assert.equal(afterCtx.match(recoveryBlockRe)?.length, 1);
       assert.equal(
-        hookAfter.protocolOutput.hookSpecificOutput?.additionalContext,
-        hookBefore.protocolOutput.hookSpecificOutput?.additionalContext,
+        afterCtx.replace(recoveryBlockRe, ""),
+        beforeCtx.replace(recoveryBlockRe, ""),
       );
 
       // Old bridge with "Memory Boundary" only inside a comment -> still manual_merge_required

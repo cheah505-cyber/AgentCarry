@@ -119,7 +119,7 @@ test("ac backup creates a single-file WAL-consistent snapshot with manifest, 060
     assert.equal(existsSync(`${backupRes.backupPath}-shm`), false);
     assert.equal(backupRes.manifest.projectId, init.projectId);
     assert.equal(backupRes.manifest.slug, "alpha");
-    assert.equal(backupRes.manifest.schemaVersion, 9);
+    assert.equal(backupRes.manifest.schemaVersion, 10);
     assert.equal(backupRes.manifest.scopeCount, 1);
     assert.equal(backupRes.manifest.integrityCheck, "ok");
     assert.match(backupRes.manifest.dbSha256, /^[a-f0-9]{64}$/);

@@ -639,19 +639,88 @@ function serializeJsonPreservingBomAndEol(
   return hasBom ? `\uFEFF${body}` : body;
 }
 
-function isManagedClaudeHookCommand(cmd: unknown, expectedCommand: string): boolean {
+/** Event names carrying AgentCarry checkpoint hooks (M2: SessionStart + 3 checkpoint events). */
+const CLAUDE_MANAGED_HOOK_EVENT_NAMES = [
+  "SessionStart",
+  "PreCompact",
+  "Stop",
+  "SessionEnd",
+] as const;
+
+type ClaudeManagedHookEventName = (typeof CLAUDE_MANAGED_HOOK_EVENT_NAMES)[number];
+
+function normalizeExpectedBin(expectedCommand: string): string {
+  const trimmed = expectedCommand.trim();
+  const match = /^(.+)\s+hook\s+claude-session-start$/.exec(trimmed);
+  return match ? match[1]!.trim() : trimmed || "ac";
+}
+
+function managedHookCommandForEvent(
+  eventName: ClaudeManagedHookEventName,
+  expectedCommand: string,
+): string {
+  const bin = normalizeExpectedBin(expectedCommand);
+  if (eventName === "SessionStart") {
+    return `${bin} hook claude-session-start`;
+  }
+  return `${bin} hook claude-checkpoint --event ${eventName}`;
+}
+
+function managedBinAliases(expectedCommand: string): readonly string[] {
+  const bin = normalizeExpectedBin(expectedCommand);
+  // Only treat standard `ac` and `agentcarry` aliases as interchangeable; custom binary
+  // paths must match strictly so mixed-version hook configs fail closed (closes R2-M04 / N-06).
+  if (bin === "ac" || bin === "agentcarry") {
+    return ["ac", "agentcarry"];
+  }
+  return [bin];
+}
+
+function isManagedClaudeHookCommandForEvent(
+  cmd: unknown,
+  expectedCommand: string,
+  eventName: ClaudeManagedHookEventName,
+): boolean {
   if (typeof cmd !== "string") {
     return false;
   }
   const trimmed = cmd.trim();
-  return (
-    trimmed === `${expectedCommand} hook claude-session-start` ||
-    trimmed === "ac hook claude-session-start" ||
-    trimmed === "agentcarry hook claude-session-start"
+  const bins = managedBinAliases(expectedCommand);
+  if (eventName === "SessionStart") {
+    return bins.some((bin) => trimmed === `${bin} hook claude-session-start`);
+  }
+  return bins.some((bin) => trimmed === `${bin} hook claude-checkpoint --event ${eventName}`);
+}
+
+/**
+ * Recognizes ANY AgentCarry Claude hook command (exact, custom binary path, wrong event,
+ * whitespace variant, or extra flags) so both merge and uninstall fail closed (closes R2-M04 / N-06).
+ */
+const ANY_AC_CLAUDE_HOOK_CMD_RE = /(?:^|\s)hook\s+claude-(?:session-start|checkpoint)(?:\s|$)/;
+
+function isAnyAgentCarryClaudeHookCommand(cmd: unknown, expectedCommand: string): boolean {
+  if (typeof cmd !== "string") {
+    return false;
+  }
+  const trimmed = cmd.trim();
+  if (ANY_AC_CLAUDE_HOOK_CMD_RE.test(trimmed)) {
+    return true;
+  }
+  const bins = managedBinAliases(expectedCommand);
+  return bins.some(
+    (bin) =>
+      trimmed === `${bin} hook claude-session-start` ||
+      trimmed.startsWith(`${bin} hook claude-session-start `) ||
+      trimmed === `${bin} hook claude-checkpoint` ||
+      trimmed.startsWith(`${bin} hook claude-checkpoint `),
   );
 }
 
-function isExactManagedHookObject(hook: unknown, expectedCommand: string): boolean {
+function isExactManagedHookObjectForEvent(
+  hook: unknown,
+  expectedCommand: string,
+  eventName: ClaudeManagedHookEventName,
+): boolean {
   if (!hook || typeof hook !== "object" || Array.isArray(hook)) {
     return false;
   }
@@ -660,27 +729,73 @@ function isExactManagedHookObject(hook: unknown, expectedCommand: string): boole
   if (keys.length !== 2 || !keys.includes("type") || !keys.includes("command")) {
     return false;
   }
-  return obj.type === "command" && isManagedClaudeHookCommand(obj.command, expectedCommand);
+  return (
+    obj.type === "command" &&
+    isManagedClaudeHookCommandForEvent(obj.command, expectedCommand, eventName)
+  );
 }
 
-function entryReferencesAgentCarryHook(entry: unknown, expectedCommand: string): boolean {
-  if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
-    return false;
+const DEFAULT_SESSION_START_MATCHERS: readonly string[] = ["", "startup|resume|compact|clear|fork"];
+
+function isDefaultManagedGroupShape(
+  obj: Record<string, unknown>,
+  eventName: ClaudeManagedHookEventName,
+): boolean {
+  const otherKeys = Object.keys(obj).filter((k) => k !== "hooks");
+  return (
+    otherKeys.length === 0 ||
+    (eventName === "SessionStart" &&
+      otherKeys.length === 1 &&
+      otherKeys[0] === "matcher" &&
+      typeof obj.matcher === "string" &&
+      DEFAULT_SESSION_START_MATCHERS.includes(obj.matcher))
+  );
+}
+
+/**
+ * Shared structured classifier for both merge and uninstall (closes H-05 / M-2):
+ * distinguishes `exact_managed` entries in default-shaped groups from `customized`
+ * AgentCarry entries (extra fields, custom flags, wrong event, or custom outer matcher).
+ */
+function inspectClaudeEventList(
+  eventList: readonly unknown[],
+  expectedCommand: string,
+  eventName: ClaudeManagedHookEventName,
+): { readonly hasExactManaged: boolean; readonly hasCustomized: boolean } {
+  let hasExactManaged = false;
+  let hasCustomized = false;
+  for (const entry of eventList) {
+    if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
+      continue;
+    }
+    const obj = entry as Record<string, unknown>;
+    if (Array.isArray(obj.hooks)) {
+      const groupDefault = isDefaultManagedGroupShape(obj, eventName);
+      for (const h of obj.hooks) {
+        if (isExactManagedHookObjectForEvent(h, expectedCommand, eventName)) {
+          if (groupDefault) {
+            hasExactManaged = true;
+          } else {
+            hasCustomized = true;
+          }
+          continue;
+        }
+        if (
+          h !== null &&
+          typeof h === "object" &&
+          !Array.isArray(h) &&
+          isAnyAgentCarryClaudeHookCommand((h as Record<string, unknown>).command, expectedCommand)
+        ) {
+          hasCustomized = true;
+        }
+      }
+      continue;
+    }
+    if (isAnyAgentCarryClaudeHookCommand(obj.command, expectedCommand)) {
+      hasCustomized = true;
+    }
   }
-  const obj = entry as Record<string, unknown>;
-  if (isManagedClaudeHookCommand(obj.command, expectedCommand)) {
-    return true;
-  }
-  if (Array.isArray(obj.hooks)) {
-    return obj.hooks.some(
-      (h) =>
-        h !== null &&
-        typeof h === "object" &&
-        !Array.isArray(h) &&
-        isManagedClaudeHookCommand((h as Record<string, unknown>).command, expectedCommand),
-    );
-  }
-  return false;
+  return { hasExactManaged, hasCustomized };
 }
 
 export function inspectClaudeHookJsonMerge(
@@ -705,29 +820,55 @@ export function inspectClaudeHookJsonMerge(
   }
 
   const hooksObj: Record<string, unknown> = hooksVal ? { ...(hooksVal as Record<string, unknown>) } : {};
-  const sessionStartVal = hooksObj.SessionStart;
-  if (sessionStartVal !== undefined && !Array.isArray(sessionStartVal)) {
-    return {
-      status: "manual_merge_required",
-      reason:
-        'Existing .claude/settings.local.json has non-array "hooks.SessionStart" field; merge manually.',
-    };
+
+  // Fail-closed: every managed event name present in user config must be an array
+  // and must not contain customized AgentCarry hooks (extra flags/fields/matchers).
+  const eventStates = new Map<
+    ClaudeManagedHookEventName,
+    { readonly hasExactManaged: boolean; readonly hasCustomized: boolean }
+  >();
+  for (const eventName of CLAUDE_MANAGED_HOOK_EVENT_NAMES) {
+    const eventVal = hooksObj[eventName];
+    if (eventVal !== undefined && !Array.isArray(eventVal)) {
+      return {
+        status: "manual_merge_required",
+        reason: `Existing .claude/settings.local.json has non-array "hooks.${eventName}" field; merge manually.`,
+      };
+    }
+    const state = inspectClaudeEventList(Array.isArray(eventVal) ? eventVal : [], command, eventName);
+    if (state.hasCustomized) {
+      return {
+        status: "manual_merge_required",
+        reason: `Existing .claude/settings.local.json has a customized AgentCarry hook under "hooks.${eventName}"; merge manually.`,
+      };
+    }
+    eventStates.set(eventName, state);
   }
 
-  const existingList: unknown[] = Array.isArray(sessionStartVal) ? [...sessionStartVal] : [];
-  if (existingList.some((entry) => entryReferencesAgentCarryHook(entry, command))) {
+  const addedAnyFlags: boolean[] = [];
+  const missingEvents: string[] = [];
+  for (const eventName of CLAUDE_MANAGED_HOOK_EVENT_NAMES) {
+    if (eventStates.get(eventName)?.hasExactManaged) {
+      continue;
+    }
+    const existingList: unknown[] = Array.isArray(hooksObj[eventName]) ? [...(hooksObj[eventName] as unknown[])] : [];
+    missingEvents.push(eventName);
+    addedAnyFlags.push(true);
+    existingList.push({
+      hooks: [
+        {
+          type: "command",
+          command: managedHookCommandForEvent(eventName, command),
+        },
+      ],
+    });
+    hooksObj[eventName] = existingList;
+  }
+
+  if (addedAnyFlags.length === 0) {
     return { status: "already_configured" };
   }
 
-  existingList.push({
-    hooks: [
-      {
-        type: "command",
-        command: `${command} hook claude-session-start`,
-      },
-    ],
-  });
-  hooksObj.SessionStart = existingList;
   const merged = {
     ...parsed,
     hooks: hooksObj,
@@ -736,8 +877,7 @@ export function inspectClaudeHookJsonMerge(
   return {
     status: "ready_to_merge",
     mergedContent: serializeJsonPreservingBomAndEol(merged, existingContent),
-    summary:
-      "Merge AgentCarry SessionStart hook into existing .claude/settings.local.json (preserves existing hooks).",
+    summary: `Merge AgentCarry hooks (${missingEvents.join(", ")}) into existing .claude/settings.local.json (preserves existing hooks).`,
   };
 }
 
@@ -757,80 +897,75 @@ export function inspectClaudeHookJsonUninstall(
     return { status: "not_present" };
   }
   const hooksObj = { ...(hooksVal as Record<string, unknown>) };
-  const sessionStart = hooksObj.SessionStart;
-  if (!Array.isArray(sessionStart)) {
-    return { status: "not_present" };
+
+  // Symmetric pre-scan: ANY customized AgentCarry hook (including mixed groups with custom
+  // matchers or extra fields/flags) fails closed to manual_required before mutating anything.
+  for (const eventName of CLAUDE_MANAGED_HOOK_EVENT_NAMES) {
+    const eventList = hooksObj[eventName];
+    if (!Array.isArray(eventList)) {
+      continue;
+    }
+    const state = inspectClaudeEventList(eventList, command, eventName);
+    if (state.hasCustomized) {
+      return {
+        status: "manual_required",
+        reason:
+          "AgentCarry hook in .claude/settings.local.json has custom fields; refusing automatic removal.",
+      };
+    }
   }
 
-  let removed = false;
-  let customizedFound = false;
-  const nextSessionStart: unknown[] = [];
-  for (const entry of sessionStart) {
-    if (entry && typeof entry === "object" && !Array.isArray(entry)) {
-      const obj = entry as Record<string, unknown>;
-      if (Array.isArray(obj.hooks)) {
-        const filteredHooks: unknown[] = [];
-        let removedFromThisEntry = false;
-        for (const h of obj.hooks) {
-          if (isExactManagedHookObject(h, command)) {
-            removed = true;
-            removedFromThisEntry = true;
+  let removedAny = false;
+
+  for (const eventName of CLAUDE_MANAGED_HOOK_EVENT_NAMES) {
+    const eventList = hooksObj[eventName];
+    if (!Array.isArray(eventList)) {
+      continue;
+    }
+    let removedFromThisEvent = false;
+    const nextList: unknown[] = [];
+    for (const entry of eventList) {
+      if (entry && typeof entry === "object" && !Array.isArray(entry)) {
+        const obj = entry as Record<string, unknown>;
+        if (Array.isArray(obj.hooks)) {
+          const filteredHooks: unknown[] = [];
+          let removedFromThisEntry = false;
+          for (const h of obj.hooks) {
+            if (isExactManagedHookObjectForEvent(h, command, eventName)) {
+              removedAny = true;
+              removedFromThisEvent = true;
+              removedFromThisEntry = true;
+              continue;
+            }
+            filteredHooks.push(h);
+          }
+          // Only modify or drop entries that actually contained our removed hook (closes R2-H3).
+          if (!removedFromThisEntry) {
+            nextList.push(entry);
             continue;
           }
-          if (
-            h !== null &&
-            typeof h === "object" &&
-            !Array.isArray(h) &&
-            isManagedClaudeHookCommand((h as Record<string, unknown>).command, command)
-          ) {
-            // Hook had extra user-added fields (H-07): preserve and flag manual_required.
-            customizedFound = true;
+          if (filteredHooks.length > 0) {
+            nextList.push({ ...obj, hooks: filteredHooks });
           }
-          filteredHooks.push(h);
-        }
-        // Only modify or drop entries that actually contained our removed hook (closes R2-H3).
-        if (!removedFromThisEntry) {
-          nextSessionStart.push(entry);
           continue;
         }
-        if (filteredHooks.length > 0) {
-          nextSessionStart.push({ ...obj, hooks: filteredHooks });
-          continue;
-        }
-        const otherKeys = Object.keys(obj).filter((k) => k !== "hooks");
-        const isDefaultManagedMatcher =
-          otherKeys.length === 0 ||
-          (otherKeys.length === 1 &&
-            otherKeys[0] === "matcher" &&
-            (obj.matcher === "" || obj.matcher === "startup|resume|compact|clear|fork"));
-        if (!isDefaultManagedMatcher) {
-          customizedFound = true;
-          nextSessionStart.push({ ...obj, hooks: filteredHooks });
-        }
-        continue;
       }
-      if (isManagedClaudeHookCommand(obj.command, command)) {
-        customizedFound = true;
-      }
+      nextList.push(entry);
     }
-    nextSessionStart.push(entry);
+
+    if (!removedFromThisEvent) {
+      // Nothing of ours in this event's list; leave user entries (including pre-existing []) untouched.
+      continue;
+    }
+    if (nextList.length === 0) {
+      delete hooksObj[eventName];
+    } else {
+      hooksObj[eventName] = nextList;
+    }
   }
 
-  if (customizedFound) {
-    return {
-      status: "manual_required",
-      reason:
-        "AgentCarry SessionStart hook in .claude/settings.local.json has custom fields; refusing automatic removal.",
-    };
-  }
-  if (!removed) {
+  if (!removedAny) {
     return { status: "not_present" };
-  }
-
-  if (nextSessionStart.length === 0) {
-    delete hooksObj.SessionStart;
-  } else {
-    hooksObj.SessionStart = nextSessionStart;
   }
 
   const nextRoot = { ...parsed };
@@ -845,7 +980,7 @@ export function inspectClaudeHookJsonUninstall(
     status: "ready_to_uninstall",
     nextContent: serializeJsonPreservingBomAndEol(nextRoot, existingContent),
     removeFile: isEmpty,
-    summary: "Remove AgentCarry SessionStart hook from .claude/settings.local.json.",
+    summary: "Remove AgentCarry SessionStart/checkpoint hooks from .claude/settings.local.json.",
   };
 }
 

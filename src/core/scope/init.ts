@@ -229,9 +229,14 @@ export interface BoundScopeResolution {
 export function resolveBoundScope(options: {
   readonly cwd?: string;
   readonly homeDir?: string;
+  readonly deadlineMs?: number;
+  readonly busyTimeoutMs?: number;
 } = {}): BoundScopeResolution {
   const cwd = options.cwd ?? process.cwd();
-  const git = resolveGitContext(cwd);
+  const git = resolveGitContext(
+    cwd,
+    options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : undefined,
+  );
   assertNoNestedManifestAmbiguity(git.canonicalCwd, git.worktreePath);
 
   const existing = readExistingManifest(git.worktreePath);
@@ -265,7 +270,24 @@ export function resolveBoundScope(options: {
     gitRef: git.gitRef,
   });
 
-  const db = openNodeSqliteAdapter(dbPath, { readOnly: true });
+  // Compute DB lock wait budget AFTER git context resolution so slow git calls never allow
+  // SQLite to overrun the caller's end-to-end deadline (closes A:H-04 / B:H-04).
+  let effectiveBusyTimeoutMs = options.busyTimeoutMs;
+  if (options.deadlineMs !== undefined) {
+    const remaining = Math.floor(options.deadlineMs - performance.now());
+    if (remaining < 50) {
+      throw new Error("SCOPE_DEADLINE_EXCEEDED: deadline exhausted before scope DB lookup");
+    }
+    effectiveBusyTimeoutMs =
+      effectiveBusyTimeoutMs !== undefined
+        ? Math.min(effectiveBusyTimeoutMs, remaining)
+        : remaining;
+  }
+
+  const db = openNodeSqliteAdapter(dbPath, {
+    readOnly: true,
+    ...(effectiveBusyTimeoutMs !== undefined ? { busyTimeoutMs: effectiveBusyTimeoutMs } : {}),
+  });
   try {
     const scopeRow = db.get<{ scope_id: string }>(
       `SELECT scope_id

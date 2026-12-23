@@ -23,11 +23,13 @@ import {
   compileScopedL2RulesPage,
   discoverStaticRoutePointers,
   estimateBilingualTokens,
+  evaluateRecoverySnapshot,
   getScopedStats,
   initProject,
   openNodeSqliteAdapter,
   primeScope,
   primeScopedL2RulesPage,
+  probeWorktreeRecoveryFingerprint,
   promoteScopedMemory,
   quarantineScopedMemory,
   resolveBoundScope,
@@ -1319,6 +1321,15 @@ describe("v1.5 M2 FIRST-EDIT-L2 delivery closure", () => {
       const activeHandoff = store.getActiveHandoff(legacyBound.projectId, legacyBound.scopeId) ?? null;
       const activeL1Memories = store.listActiveL1Memories(legacyBound.projectId);
       const staticRoutes = discoverStaticRoutePointers(legacyBound.worktreePath);
+      const legacyProbe = probeWorktreeRecoveryFingerprint(legacyBound.worktreePath, scope.gitRef);
+      const legacyRecovery = evaluateRecoverySnapshot({
+        scope,
+        tasks,
+        activeHandoff,
+        checkpoint: null,
+        latestScopeCapsule: null,
+        liveProbe: legacyProbe,
+      });
       const payload = {
         projectId: project.projectId,
         projectRevision: project.revision,
@@ -1337,6 +1348,23 @@ describe("v1.5 M2 FIRST-EDIT-L2 delivery closure", () => {
           rev: m.revision,
         })),
         staticRoutes,
+        // M2 Step 1b: recovery freshness + live fingerprint + delivered content digest joined the
+        // digest payload (probe is deterministic, so the golden stays stable on an untouched tree).
+        recoveryFreshness: legacyRecovery.freshness,
+        recoveryLiveFingerprint: legacyProbe.worktreeFingerprint,
+        recoveryContentDigest: createHash("sha256")
+          .update(
+            JSON.stringify({
+              freshness: legacyRecovery.freshness,
+              unknownReason: legacyRecovery.unknownReason ?? null,
+              staleReasons: legacyRecovery.staleReasons,
+              previouslyStated: legacyRecovery.previouslyStated,
+              currentlyProvable: legacyRecovery.currentlyProvable,
+              unknown: legacyRecovery.unknown,
+            }),
+            "utf8",
+          )
+          .digest("hex"),
       };
       const expectedLegacy = createHash("sha256")
         .update(JSON.stringify(payload), "utf8")
@@ -1600,8 +1628,8 @@ describe("v1.5 M2 FIRST-EDIT-L2 delivery closure", () => {
     assert.ok(baseline.staticPrefix.includes("| why:"));
   });
 
-  it("11. stays read-only and zero-migration across legacy v3/v4/v5/v6/v7/v8 databases", () => {
-    for (const schemaVersion of [3, 4, 5, 6, 7, 8]) {
+  it("11. stays read-only and zero-migration across legacy v3..v9 databases", () => {
+    for (const schemaVersion of [3, 4, 5, 6, 7, 8, 9]) {
       const fixture = makeFixture(`m2-legacy-v${schemaVersion}-`);
       const { init, repoDir, homeDir } = fixture;
       for (const suffix of ["", "-wal", "-shm"]) {

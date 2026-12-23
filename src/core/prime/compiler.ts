@@ -26,6 +26,11 @@ import {
   normalizeTargetRelPath,
 } from "../memory/path-glob.js";
 import { collectChangedWorktreePaths } from "../scope/git-scope.js";
+import {
+  evaluateRecoverySnapshot,
+  probeWorktreeRecoveryFingerprint,
+  type PrimeRecoverySnapshot,
+} from "./recovery.js";
 import { resolveBoundScope, type BoundScopeResolution } from "../scope/init.js";
 import { validateTokenBudget } from "../scope/manifest.js";
 import { assertNoSymlinkSegments } from "../scope/path-safety.js";
@@ -97,6 +102,7 @@ export type DynamicSectionKind =
   | "active_handoff"
   | "in_progress_task"
   | "ready_task"
+  | "recovery_snapshot"
   | "scoped_l2_rule"
   | "suspended_task";
 
@@ -131,6 +137,7 @@ export interface CompilePrimeInput {
   readonly focusTaskId?: string;
   readonly activeScopedL2Count?: number;
   readonly includeL2DiscoveryHint?: boolean;
+  readonly recoverySnapshot?: PrimeRecoverySnapshot;
 }
 
 export interface PrimeCompileResult {
@@ -155,6 +162,7 @@ export interface PrimeCompileResult {
   readonly unmatchedL2HintShown: boolean;
   readonly prunedScopedL2Ids: readonly string[];
   readonly prunedReadyTaskIds: readonly string[];
+  readonly recovery?: PrimeRecoverySnapshot;
   readonly focusTaskId?: string;
   readonly focusTaskWarning?: string;
   readonly truncatedPathCount?: number;
@@ -569,6 +577,25 @@ interface DynamicAssemblyOptions {
   readonly l2DiscoveryNotice?: string;
 }
 
+/** Renders the 4-line `### Recovery Snapshot (Read-Only)` block body from a probe snapshot. */
+function renderRecoverySnapshotLines(snapshot: PrimeRecoverySnapshot): string {
+  const unknownReason =
+    snapshot.unknownReason ??
+    (snapshot.degradedReason !== undefined ? "probe_degraded" : "no_checkpoint");
+  const freshnessSuffix =
+    snapshot.staleReasons.length > 0
+      ? ` (${snapshot.staleReasons.join(", ")})`
+      : snapshot.freshness === "UNKNOWN"
+        ? ` (${sanitizeInline(unknownReason).slice(0, 60)})`
+        : "";
+  return [
+    `- freshness: ${snapshot.freshness}${freshnessSuffix}`,
+    `- previously_stated: ${snapshot.previouslyStated}`,
+    `- currently_provable: ${snapshot.currentlyProvable}`,
+    `- unknown: ${snapshot.unknown}`,
+  ].join("\n");
+}
+
 function assembleDynamicSuffix(options: DynamicAssemblyOptions): string {
   const {
     dynamicHeader,
@@ -617,6 +644,11 @@ function assembleDynamicSuffix(options: DynamicAssemblyOptions): string {
   }
 
   sections.push(dynamicHeader);
+
+  const recovery = selected.filter((c) => c.section === "recovery_snapshot");
+  if (recovery.length > 0) {
+    sections.push(["### Recovery Snapshot (Read-Only)", recovery[0]!.line].join("\n"));
+  }
 
   if (options.includeFocusTaskWarning && options.focusTaskWarning) {
     sections.push(`- (focus task: ${sanitizeInline(options.focusTaskWarning)})`);
@@ -935,6 +967,22 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
     });
   }
 
+  // Recovery snapshot (M2 Step 1b): strictly lower priority than handoff / in-progress /
+  // focus / scoped-L2 items, but strictly higher priority than ready & suspended tasks,
+  // so extreme budget pressure prunes it gracefully without ever degrading protected context.
+  if (input.recoverySnapshot) {
+    const recoveryLine = renderRecoverySnapshotLines(input.recoverySnapshot);
+    selectionOrder.push({
+      section: "recovery_snapshot",
+      itemId: "recovery_snapshot",
+      line: recoveryLine,
+      estimatedTokens: estimateBilingualTokens(
+        ["### Recovery Snapshot (Read-Only)", recoveryLine].join("\n"),
+      ),
+      protected: false,
+    });
+  }
+
   for (const task of readySorted) {
     if (orderedTaskIds.has(task.taskId)) {
       continue;
@@ -1056,7 +1104,14 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
 
   const finalSummary = summarizePruned(pruned);
   const prunedFocusTaskId =
-    focusTask !== undefined && pruned.some((item) => item.itemId === focusTask.taskId)
+    focusTask !== undefined &&
+    pruned.some(
+      (item) =>
+        (item.section === "in_progress_task" ||
+          item.section === "ready_task" ||
+          item.section === "suspended_task") &&
+        item.itemId === focusTask.taskId,
+    )
       ? focusTask.taskId
       : undefined;
   const focusTaskPrunedNote =
@@ -1190,6 +1245,7 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
     ...(input.changedPathsDegradedReason !== undefined
       ? { changedPathsDegradedReason: input.changedPathsDegradedReason }
       : {}),
+    ...(input.recoverySnapshot !== undefined ? { recovery: input.recoverySnapshot } : {}),
   };
 }
 
@@ -1287,6 +1343,21 @@ export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult 
       const activeScopedL2 = store.listActiveScopedL2Memories(bound.projectId);
       const staticRoutes = discoverStaticRoutePointers(bound.worktreePath);
 
+      // M2 Step 1b: strictly read-only recovery snapshot (zero writes, zero migrations).
+      const recoveryCheckpoint = store.getRecoveryCheckpoint(bound.projectId, bound.scopeId) ?? null;
+      const latestScopeCapsule = store.getLatestScopeCapsule(bound.projectId, bound.scopeId) ?? null;
+      const liveProbe = probeWorktreeRecoveryFingerprint(bound.worktreePath, scope.gitRef, {
+        ...(recoveryCheckpoint !== null ? { checkpointHeadSha: recoveryCheckpoint.gitHeadSha } : {}),
+      });
+      const recoverySnapshot = evaluateRecoverySnapshot({
+        scope,
+        tasks,
+        activeHandoff,
+        checkpoint: recoveryCheckpoint,
+        latestScopeCapsule,
+        liveProbe,
+      });
+
       return compilePrimeContext({
         project,
         scope,
@@ -1307,6 +1378,7 @@ export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult 
         ...(skippedPathCount > 0 ? { skippedPathCount } : {}),
         ...(changedPathsDegradedReason !== undefined ? { changedPathsDegradedReason } : {}),
         staticRoutes,
+        recoverySnapshot,
         ...(options.extraRedlines !== undefined ? { extraRedlines: options.extraRedlines } : {}),
         tokenBudget: options.tokenBudget ?? bound.tokenBudget,
       });

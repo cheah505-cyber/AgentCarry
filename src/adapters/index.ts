@@ -213,9 +213,18 @@ export const DEFAULT_HOST_CAPABILITY_MATRIX: readonly HostAdapterDescriptor[] = 
 ];
 
 export {
+  CLAUDE_CHECKPOINT_EVENTS,
+  handleClaudeCheckpointHook,
   handleClaudeSessionStartHook,
+  isClaudeCheckpointEvent,
+  parseClaudeCheckpointInput,
   parseClaudeSessionStartInput,
   renderClaudeCodeHookConfig,
+  type ClaudeCheckpointEvent,
+  type ClaudeCheckpointHookInput,
+  type ClaudeCheckpointHookOptions,
+  type ClaudeCheckpointHookResult,
+  type ClaudeCheckpointProtocolOutput,
   type ClaudeSessionStartHookInput,
   type ClaudeSessionStartHookResult,
   type ClaudeSessionStartOptions,

@@ -18,7 +18,7 @@ export interface MigrationRunResult {
   readonly currentVersion: number;
 }
 
-export const SCHEMA_VERSION = 9;
+export const SCHEMA_VERSION = 10;
 
 function runV2Upgrade(db: DbAdapter): void {
   const scopeCols = db.all<{ name: string }>("PRAGMA table_info(scopes)");
@@ -440,6 +440,110 @@ function runV9Upgrade(db: DbAdapter): void {
 }
 
 /**
+ * v10 (`v16_recovery_checkpoints`): 12-step rebuild of `audit_events` to admit the
+ * `checkpoint` entity type, then creates the `recovery_checkpoints` deterministic
+ * interrupt-recovery slot (one per project+scope; never touches handoffs/capsules).
+ * Follows the exact v5/v9 pattern (triggers dropped/restored, FKs off + `foreign_key_check` by runner).
+ */
+function runV10Upgrade(db: DbAdapter): void {
+  db.exec(`
+    DROP TRIGGER IF EXISTS trg_audit_events_no_update;
+    DROP TRIGGER IF EXISTS trg_audit_events_no_delete;
+
+    CREATE TABLE audit_events_v10 (
+      seq INTEGER PRIMARY KEY AUTOINCREMENT,
+      event_id TEXT NOT NULL UNIQUE,
+      workspace_id TEXT NOT NULL DEFAULT 'local-default',
+      project_id TEXT NOT NULL,
+      scope_id TEXT,
+      entity_type TEXT NOT NULL CHECK (entity_type IN ('project', 'scope', 'task', 'handoff', 'memory', 'capsule', 'approval', 'checkpoint')),
+      entity_id TEXT NOT NULL,
+      entity_revision INTEGER NOT NULL CHECK (entity_revision >= 1),
+      event_type TEXT NOT NULL,
+      actor_type TEXT NOT NULL CHECK (actor_type IN ('human', 'agent', 'system_hook', 'cli_unverified')),
+      actor_id TEXT NOT NULL,
+      source_origin TEXT NOT NULL,
+      idempotency_key TEXT UNIQUE,
+      request_fingerprint TEXT,
+      schema_version INTEGER NOT NULL DEFAULT 10,
+      before_json TEXT,
+      after_json TEXT,
+      payload_json TEXT NOT NULL,
+      content_hash TEXT NOT NULL,
+      created_at TEXT NOT NULL
+    );
+
+    INSERT INTO audit_events_v10 (
+      seq, event_id, workspace_id, project_id, scope_id, entity_type, entity_id,
+      entity_revision, event_type, actor_type, actor_id, source_origin,
+      idempotency_key, request_fingerprint, schema_version,
+      before_json, after_json, payload_json, content_hash, created_at
+    )
+    SELECT
+      seq, event_id, workspace_id, project_id, scope_id, entity_type, entity_id,
+      entity_revision, event_type, actor_type, actor_id, source_origin,
+      idempotency_key, request_fingerprint, schema_version,
+      before_json, after_json, payload_json, content_hash, created_at
+    FROM audit_events;
+
+    DROP TABLE audit_events;
+    ALTER TABLE audit_events_v10 RENAME TO audit_events;
+
+    CREATE INDEX idx_audit_events_entity
+      ON audit_events(project_id, entity_type, entity_id, seq);
+
+    CREATE TRIGGER trg_audit_events_no_update
+    BEFORE UPDATE ON audit_events
+    BEGIN
+      SELECT RAISE(ABORT, 'audit_events is append-only');
+    END;
+
+    CREATE TRIGGER trg_audit_events_no_delete
+    BEFORE DELETE ON audit_events
+    BEGIN
+      SELECT RAISE(ABORT, 'audit_events is append-only');
+    END;
+
+    CREATE TABLE IF NOT EXISTS recovery_checkpoints (
+      checkpoint_id TEXT PRIMARY KEY,
+      workspace_id TEXT NOT NULL DEFAULT 'local-default',
+      project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE RESTRICT,
+      scope_id TEXT NOT NULL REFERENCES scopes(scope_id) ON DELETE RESTRICT,
+      trigger_source TEXT NOT NULL CHECK (trigger_source IN (
+        'task_claim',
+        'task_verify',
+        'claude_pre_compact',
+        'claude_stop',
+        'claude_session_end'
+      )),
+      git_ref TEXT NOT NULL,
+      git_head_sha TEXT NOT NULL,
+      branch_reflog_birth TEXT,
+      branch_reflog_count INTEGER CHECK (branch_reflog_count IS NULL OR branch_reflog_count >= 0),
+      dirty_count INTEGER NOT NULL DEFAULT 0 CHECK (dirty_count >= 0),
+      worktree_fingerprint TEXT NOT NULL,
+      staged_diff_digest TEXT NOT NULL,
+      dirty_paths_json TEXT NOT NULL DEFAULT '[]',
+      in_progress_task_ids_json TEXT NOT NULL DEFAULT '[]',
+      last_verify_summary_json TEXT,
+      active_handoff_id TEXT,
+      partial INTEGER NOT NULL DEFAULT 0 CHECK (partial IN (0, 1)),
+      degraded_reason TEXT,
+      revision INTEGER NOT NULL DEFAULT 1 CHECK (revision >= 1),
+      schema_version INTEGER NOT NULL DEFAULT 10,
+      content_hash TEXT NOT NULL,
+      last_hook_at TEXT,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE (project_id, scope_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_recovery_checkpoints_project_scope
+      ON recovery_checkpoints(project_id, scope_id);
+  `);
+}
+
+/**
  * Append-only versioned migrations (never mutate an already-issued migration version):
  * - v1: initial v0.1a core tables
  * - v2: upgrades both path-only v1 DBs (marking legacy scopes `legacy_unbound_<id>` so
@@ -685,6 +789,12 @@ export const CORE_MIGRATIONS: readonly Migration[] = [
     name: "v16_approval_requests_queue",
     requiresForeignKeysOff: true,
     up: runV9Upgrade,
+  },
+  {
+    version: 10,
+    name: "v16_recovery_checkpoints",
+    requiresForeignKeysOff: true,
+    up: runV10Upgrade,
   },
 ];
 

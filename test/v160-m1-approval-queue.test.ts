@@ -340,7 +340,7 @@ describe("v1.6 M1: approval ticket queue (Schema v9, ac approve / ac approvals, 
         );
         assert.equal(roPost.status, 404);
         const afterPost = snapshotDb(bound.dbPath);
-        assert.equal(afterPost.schemaVersion, 9);
+        assert.equal(afterPost.schemaVersion, 10);
         assert.equal((afterPost.counts as Record<string, number>).approval_requests, 0);
         assert.equal((afterPost.counts as Record<string, number>).tasks, 1);
         assert.equal(afterPost.maxAuditSeq, before.maxAuditSeq);
@@ -353,7 +353,7 @@ describe("v1.6 M1: approval ticket queue (Schema v9, ac approve / ac approvals, 
       try {
         const upgraded = runMigrations(db);
         assert.deepEqual(upgraded.appliedVersions, []);
-        assert.equal(SCHEMA_VERSION, 9);
+        assert.equal(SCHEMA_VERSION, 10);
         assert.equal(store.getTask(bound.projectId, bound.scopeId, "T-V8")?.title, "Legacy v8 task");
         assert.equal(store.listAuditEvents(bound.projectId).length, 1);
         const table = db.get<{ sql: string }>(
@@ -374,7 +374,7 @@ describe("v1.6 M1: approval ticket queue (Schema v9, ac approve / ac approvals, 
         db.close();
       }
       const after = snapshotDb(bound.dbPath);
-      assert.equal(after.schemaVersion, 9);
+      assert.equal(after.schemaVersion, 10);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

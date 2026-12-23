@@ -10,6 +10,7 @@ import {
   completeScopedTask,
   extractControlledAuditDetails,
   getScopedTaskLog,
+  listProjectTasksAcrossRefs,
   listScopedHandoffs,
   listScopedTasks,
   resolveBoundScope,
@@ -161,6 +162,8 @@ const TASK_HELP_TEXT = `Usage:
   ac task add <title> [--id <id>] [--priority P0|P1|P2|P3] [--acceptance <cmd> [--max-attempts <n> | --strict-first-pass] [--allow-protected-path <path>...] --human-approved-policy] [--discovered-from <taskId>] [--adr-ref <path>] [common]
   ac task list [--all | --status ready|in_progress|suspended|done|archived] [common]
                                    (defaults to active tasks: in_progress, ready, suspended; MCP carry_task_list returns all statuses)
+  ac task list --all-refs [--all | --status ready|in_progress|suspended|done|archived] [--json] [common]
+                                   (same-project cross-branch/worktree read-only aggregation, grouped by scope; CLI-only, never exposed via MCP)
   ac task update <taskId> --expected-revision <n> [--title <text>] [--priority P0|P1|P2|P3] [--adr-ref <path> | --clear-adr-ref] [common]
   ac task set-policy <taskId> --acceptance <cmd> [--max-attempts <n> | --strict-first-pass | --clear-max-attempts] [--allow-protected-path <path>... | --clear-allowed-protected-paths] [--refresh-baseline] --human-approved-policy [--expected-revision <n>] [common]
   ac task cancel <taskId> --reason <text> [--expected-revision <n>] [common]
@@ -940,6 +943,7 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
         allowPositionals: false,
         options: {
           all: { type: "boolean", default: false },
+          "all-refs": { type: "boolean", default: false },
           status: { type: "string" },
           cwd: { type: "string" },
           home: { type: "string" },
@@ -960,6 +964,84 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
     if ((parsed.values.all && status !== undefined) || (status !== undefined && !validStatuses.includes(status))) {
       io.stderr("Use either --all or a valid --status.\n");
       return 2;
+    }
+    if (parsed.values["all-refs"] === true) {
+      try {
+        const activeStatuses: readonly TaskStatus[] = ["in_progress", "ready", "suspended"];
+        const allResult = listProjectTasksAcrossRefs({
+          ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+          ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+        });
+        const filterStatuses = parsed.values.all
+          ? null
+          : status !== undefined
+            ? [status]
+            : activeStatuses;
+        const filteredScopes =
+          filterStatuses === null
+            ? allResult.scopes
+            : allResult.scopes
+                .map((group) => ({
+                  ...group,
+                  tasks: group.tasks.filter((t) => filterStatuses.includes(t.status)),
+                }))
+                .filter((group) => group.tasks.length > 0);
+        const filteredTasks =
+          filterStatuses === null
+            ? allResult.tasks
+            : allResult.tasks.filter((item) => filterStatuses.includes(item.task.status));
+        const result = {
+          scope: allResult.scope,
+          scopes: filteredScopes,
+          tasks: filteredTasks,
+        };
+        const hiddenHistoryCount =
+          !parsed.values.all && status === undefined
+            ? allResult.tasks.length - result.tasks.length
+            : 0;
+        if (parsed.values.json) {
+          io.stdout(
+            `${JSON.stringify(
+              {
+                scope: result.scope,
+                allRefs: true,
+                scopes: result.scopes,
+                tasks: result.tasks,
+              },
+              null,
+              2,
+            )}\n`,
+          );
+        } else if (result.scopes.length === 0) {
+          if (hiddenHistoryCount > 0) {
+            io.stdout(
+              `No active tasks in project ${result.scope.projectId} across refs (${hiddenHistoryCount} done/archived hidden; use --all to view).\n`,
+            );
+          } else if (status !== undefined) {
+            io.stdout(`No ${status} tasks in project ${result.scope.projectId} across refs.\n`);
+          } else {
+            io.stdout(`No tasks in project ${result.scope.projectId} across refs.\n`);
+          }
+        } else {
+          for (const group of result.scopes) {
+            const marker = group.isCurrentScope ? " (current)" : "";
+            io.stdout(
+              `[${sanitizeTerminalInline(group.gitRef)}${marker} | ${sanitizeTerminalInline(group.scopeId)}]\n`,
+            );
+            for (const t of group.tasks) {
+              io.stdout(
+                `  [${t.status}][${t.priority}] ${sanitizeTerminalInline(t.taskId)} (rev=${t.revision}) ${sanitizeTerminalInline(t.title)}\n`,
+              );
+            }
+          }
+        }
+        return 0;
+      } catch (error) {
+        io.stderr(
+          `ac task list --all-refs failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`,
+        );
+        return 1;
+      }
     }
     try {
       const fullResult = listScopedTasks({

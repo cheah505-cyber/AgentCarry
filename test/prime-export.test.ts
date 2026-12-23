@@ -233,7 +233,8 @@ describe("AC-005 ac prime compiler and read-only PROJECT_INDEX.md export", () =>
     assert.ok(!full.fullText.includes("task_archived_hidden"));
     assert.equal(
       full.includedItems.map((i) => i.itemId).join(","),
-      "hoff_main,task_p0_active,task_p1_ready,task_p3_suspended",
+      // M2: recovery_snapshot sits between protected items and ready/suspended tasks.
+      "hoff_main,task_p0_active,recovery_snapshot,task_p1_ready,task_p3_suspended",
     );
 
     // Choose a tight budget above the redline floor but below full dynamic output.

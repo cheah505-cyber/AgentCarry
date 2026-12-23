@@ -635,6 +635,18 @@ export class CapsuleRepository {
     return row ? mapCapsuleRow(row) : undefined;
   }
 
+  /** Latest capsule bound to one scope (drift witness for checkpoint-less recovery views). */
+  getLatestScopeCapsule(projectId: string, scopeId: string): CapsuleRecord | undefined {
+    if (!this.#hasCapsulesTable()) {
+      return undefined;
+    }
+    const row = this.#core.db.get(
+      "SELECT * FROM capsules WHERE project_id = ? AND scope_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
+      [projectId, scopeId],
+    );
+    return row ? mapCapsuleRow(row) : undefined;
+  }
+
   listCapsules(projectId: string): CapsuleRecord[] {
     if (!this.#hasCapsulesTable()) {
       return [];

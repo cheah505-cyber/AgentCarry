@@ -57,10 +57,24 @@ export function buildSanitizedGitEnv(): NodeJS.ProcessEnv {
   for (const key of GIT_ENV_STRIP_KEYS) {
     delete env[key];
   }
-  // Strip all GIT_CONFIG / GIT_CONFIG_* overrides (including GIT_CONFIG_COUNT/KEY_n/VALUE_n)
-  // so callers cannot inject core.excludesFile to hide modified or untracked files.
+  // Strip all GIT_CONFIG / GIT_CONFIG_* overrides (including GIT_CONFIG_PARAMETERS and
+  // GIT_CONFIG_COUNT/KEY_n/VALUE_n), all GIT_TRACE* (including GIT_TRACE2/EVENT/PERF/BARE),
+  // and external-diff/namespace/graft/prompt vars so callers cannot hide modified files,
+  // write trace files, or hang on interactive prompts.
   for (const key of Object.keys(env)) {
-    if (key === "GIT_CONFIG" || key.startsWith("GIT_CONFIG_")) {
+    if (
+      key === "GIT_CONFIG" ||
+      key.startsWith("GIT_CONFIG_") ||
+      key.startsWith("GIT_TRACE") ||
+      key === "GIT_EXTERNAL_DIFF" ||
+      key === "GIT_SSH_COMMAND" ||
+      key === "GIT_ASKPASS" ||
+      key === "SSH_ASKPASS" ||
+      key === "GIT_PAGER" ||
+      key === "GIT_NAMESPACE" ||
+      key === "GIT_GRAFT_FILE" ||
+      key === "GIT_SHALLOW_FILE"
+    ) {
       delete env[key];
     }
   }
@@ -68,6 +82,8 @@ export function buildSanitizedGitEnv(): NodeJS.ProcessEnv {
   env.GIT_OPTIONAL_LOCKS = "0";
   // Disable `git replace` object spoofing so baseline/HEAD diffs always inspect real Git objects.
   env.GIT_NO_REPLACE_OBJECTS = "1";
+  // Disable interactive terminal prompts during headless git probes.
+  env.GIT_TERMINAL_PROMPT = "0";
   return env;
 }
 
@@ -75,20 +91,28 @@ function stripSingleTrailingNewline(output: string): string {
   return output.replace(/\r?\n$/, "");
 }
 
-function runGit(cwd: string, args: readonly string[]): string {
-  const out = execFileSync("git", ["-c", "core.fsmonitor=false", ...args], {
+function runGit(cwd: string, args: readonly string[], deadlineMs?: number): string {
+  let timeout = GIT_TIMEOUT_MS;
+  if (deadlineMs !== undefined) {
+    const remaining = Math.floor(deadlineMs - performance.now());
+    if (remaining < 50) {
+      throw new Error("GIT_PROBE_TIMEOUT: deadline exceeded before git invocation");
+    }
+    timeout = Math.min(GIT_TIMEOUT_MS, remaining);
+  }
+  const out = execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "gc.auto=0", ...args], {
     cwd,
     encoding: "utf8",
     env: buildSanitizedGitEnv(),
-    timeout: GIT_TIMEOUT_MS,
+    timeout,
     stdio: ["ignore", "pipe", "pipe"],
   });
   return stripSingleTrailingNewline(out);
 }
 
-function tryRunGit(cwd: string, args: readonly string[]): string | null {
+function tryRunGit(cwd: string, args: readonly string[], deadlineMs?: number): string | null {
   try {
-    return runGit(cwd, args);
+    return runGit(cwd, args, deadlineMs);
   } catch {
     return null;
   }
@@ -99,7 +123,7 @@ function tryRunGit(cwd: string, args: readonly string[]): string | null {
  * (e.g. `<repo>/escape-link -> /tmp/outside`), while still allowing external
  * symlink aliases that point into a repo (e.g. `/tmp/repo-alias -> /tmp/repo`).
  */
-function assertNotInRepoEscapingSymlink(rawCwd: string, canonicalCwd: string): void {
+function assertNotInRepoEscapingSymlink(rawCwd: string, canonicalCwd: string, deadlineMs?: number): void {
   const lexicalCwd = resolve(rawCwd);
   if (lexicalCwd === canonicalCwd) {
     return;
@@ -113,7 +137,7 @@ function assertNotInRepoEscapingSymlink(rawCwd: string, canonicalCwd: string): v
     }
     if (existsSync(cursor) && lstatSync(cursor).isSymbolicLink()) {
       const parentCanonical = realpathSync.native(parent);
-      const enclosingRoot = tryRunGit(parentCanonical, ["rev-parse", "--show-toplevel"]);
+      const enclosingRoot = tryRunGit(parentCanonical, ["rev-parse", "--show-toplevel"], deadlineMs);
       if (enclosingRoot) {
         const canonicalEnclosingRoot = realpathSync.native(enclosingRoot);
         if (!isPathInsideRoot(canonicalCwd, canonicalEnclosingRoot)) {
@@ -196,16 +220,20 @@ export function ensureLocalInstanceIdentity(git: ResolvedGitContext): LocalInsta
 /**
  * Resolves canonical Git clone, worktree, and branch/HEAD ref for `cwd`.
  */
-export function resolveGitContext(cwd: string): ResolvedGitContext {
+export function resolveGitContext(
+  cwd: string,
+  options?: { readonly deadlineMs?: number },
+): ResolvedGitContext {
+  const deadlineMs = options?.deadlineMs;
   const lexicalCwd = resolve(cwd);
   if (!existsSync(lexicalCwd)) {
     throw new NotAGitRepositoryError(cwd);
   }
   const canonicalCwd = realpathSync.native(lexicalCwd);
 
-  assertNotInRepoEscapingSymlink(lexicalCwd, canonicalCwd);
+  assertNotInRepoEscapingSymlink(lexicalCwd, canonicalCwd, deadlineMs);
 
-  const rawTopLevel = tryRunGit(canonicalCwd, ["rev-parse", "--show-toplevel"]);
+  const rawTopLevel = tryRunGit(canonicalCwd, ["rev-parse", "--show-toplevel"], deadlineMs);
   if (!rawTopLevel) {
     throw new NotAGitRepositoryError(canonicalCwd);
   }
@@ -217,26 +245,26 @@ export function resolveGitContext(cwd: string): ResolvedGitContext {
     );
   }
 
-  const rawGitDir = runGit(worktreePath, ["rev-parse", "--path-format=absolute", "--git-dir"]);
+  const rawGitDir = runGit(worktreePath, ["rev-parse", "--path-format=absolute", "--git-dir"], deadlineMs);
   const gitDir = realpathSync.native(rawGitDir);
 
-  const rawCommonGitDir = runGit(worktreePath, [
-    "rev-parse",
-    "--path-format=absolute",
-    "--git-common-dir",
-  ]);
+  const rawCommonGitDir = runGit(
+    worktreePath,
+    ["rev-parse", "--path-format=absolute", "--git-common-dir"],
+    deadlineMs,
+  );
   const commonGitDir = realpathSync.native(rawCommonGitDir);
   const cloneRootPath =
     commonGitDir.endsWith("/.git") || commonGitDir.endsWith("\\.git")
       ? dirname(commonGitDir)
       : commonGitDir;
 
-  const symbolicRef = tryRunGit(worktreePath, ["symbolic-ref", "--quiet", "HEAD"]);
+  const symbolicRef = tryRunGit(worktreePath, ["symbolic-ref", "--quiet", "HEAD"], deadlineMs);
   let gitRef: string;
   if (symbolicRef) {
     gitRef = symbolicRef;
   } else {
-    const commitSha = tryRunGit(worktreePath, ["rev-parse", "--verify", "HEAD"]);
+    const commitSha = tryRunGit(worktreePath, ["rev-parse", "--verify", "HEAD"], deadlineMs);
     if (!commitSha) {
       throw new Error(`Unable to determine Git branch or HEAD commit in "${worktreePath}"`);
     }

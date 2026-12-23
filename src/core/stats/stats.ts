@@ -20,6 +20,10 @@ import {
   compilePrimeContext,
   discoverStaticRoutePointers,
 } from "../prime/compiler.js";
+import {
+  evaluateRecoverySnapshot,
+  probeWorktreeRecoveryFingerprint,
+} from "../prime/recovery.js";
 import { resolveBoundScope, type BoundScopeResolution } from "../scope/init.js";
 import { VERIFICATION_GATE_ERROR_CODES } from "../verify/policy.js";
 
@@ -199,6 +203,21 @@ function buildPrimeBudgetStats(args: {
   const staticRoutes = discoverStaticRoutePointers(bound.worktreePath);
 
   try {
+    // M2 Step 1b: mirror primeScope exactly (read-only probe + snapshot) so stats stay
+    // delivery-accurate against `ac prime` output.
+    const recoveryCheckpoint = store.getRecoveryCheckpoint(bound.projectId, bound.scopeId) ?? null;
+    const latestScopeCapsule = store.getLatestScopeCapsule(bound.projectId, bound.scopeId) ?? null;
+    const liveProbe = probeWorktreeRecoveryFingerprint(bound.worktreePath, scope.gitRef, {
+      ...(recoveryCheckpoint !== null ? { checkpointHeadSha: recoveryCheckpoint.gitHeadSha } : {}),
+    });
+    const recoverySnapshot = evaluateRecoverySnapshot({
+      scope,
+      tasks,
+      activeHandoff,
+      checkpoint: recoveryCheckpoint,
+      latestScopeCapsule,
+      liveProbe,
+    });
     const compiled = compilePrimeContext({
       project,
       scope,
@@ -208,6 +227,7 @@ function buildPrimeBudgetStats(args: {
       scopedL2Memories: activeScopedL2,
       activeScopedL2Count: activeScopedL2.length,
       staticRoutes,
+      recoverySnapshot,
       tokenBudget: bound.tokenBudget,
     });
     const budgetUsagePct =

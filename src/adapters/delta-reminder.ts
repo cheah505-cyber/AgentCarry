@@ -14,8 +14,13 @@ import {
   type HandoffRecord,
   type MemoryEntryRecord,
   type PrimeCompileResult,
+  type RecoveryCheckpointRecord,
   type TaskRecord,
 } from "../core/index.js";
+import {
+  evaluateRecoverySnapshot,
+  probeWorktreeRecoveryFingerprint,
+} from "../core/prime/recovery.js";
 import { MAX_TARGET_PATHS_MCP, normalizeTargetRelPath } from "../core/memory/path-glob.js";
 import { SecurityGateError, scanFieldsForSecrets } from "../security/index.js";
 
@@ -66,6 +71,9 @@ function buildStateDigest(args: {
   readonly focusTaskId?: string;
   readonly pruningNoticeStyle?: "full" | "compact" | "none";
   readonly effectiveTokenBudget?: number;
+  readonly recoveryFreshness?: string;
+  readonly recoveryLiveFingerprint?: string;
+  readonly recoveryContentDigest?: string;
 }): string {
   const payload = {
     projectId: args.projectId,
@@ -117,6 +125,13 @@ function buildStateDigest(args: {
       : {}),
     ...(args.effectiveTokenBudget !== undefined
       ? { effectiveTokenBudget: args.effectiveTokenBudget }
+      : {}),
+    ...(args.recoveryFreshness !== undefined ? { recoveryFreshness: args.recoveryFreshness } : {}),
+    ...(args.recoveryLiveFingerprint !== undefined
+      ? { recoveryLiveFingerprint: args.recoveryLiveFingerprint }
+      : {}),
+    ...(args.recoveryContentDigest !== undefined
+      ? { recoveryContentDigest: args.recoveryContentDigest }
       : {}),
   };
   return createHash("sha256").update(JSON.stringify(payload), "utf8").digest("hex");
@@ -285,6 +300,24 @@ export function compilePrimeWithDeltaFingerprint(
       const activeScopedL2 = store.listActiveScopedL2Memories(bound.projectId);
       const staticRoutes = discoverStaticRoutePointers(bound.worktreePath);
 
+      // M2 Step 1b: strictly read-only recovery snapshot so live STALE drift always
+      // flips this fingerprint (static quiet state stays `changed: false`).
+      const recoveryCheckpoint: RecoveryCheckpointRecord | null =
+        store.getRecoveryCheckpoint(bound.projectId, bound.scopeId) ?? null;
+      const latestScopeCapsule =
+        store.getLatestScopeCapsule(bound.projectId, bound.scopeId) ?? null;
+      const liveProbe = probeWorktreeRecoveryFingerprint(bound.worktreePath, scope.gitRef, {
+        ...(recoveryCheckpoint !== null ? { checkpointHeadSha: recoveryCheckpoint.gitHeadSha } : {}),
+      });
+      const recoverySnapshot = evaluateRecoverySnapshot({
+        scope,
+        tasks,
+        activeHandoff,
+        checkpoint: recoveryCheckpoint,
+        latestScopeCapsule,
+        liveProbe,
+      });
+
       const compiled = compilePrimeContext({
         project,
         scope,
@@ -299,6 +332,7 @@ export function compilePrimeWithDeltaFingerprint(
           ? { includeL2DiscoveryHint: options.includeL2DiscoveryHint }
           : {}),
         staticRoutes,
+        recoverySnapshot,
         tokenBudget: options.tokenBudget ?? bound.tokenBudget,
       });
 
@@ -340,6 +374,21 @@ export function compilePrimeWithDeltaFingerprint(
               effectiveTokenBudget: compiled.tokenBudget,
             }
           : {}),
+        recoveryFreshness: recoverySnapshot.freshness,
+        recoveryLiveFingerprint: recoverySnapshot.liveFingerprint,
+        recoveryContentDigest: createHash("sha256")
+          .update(
+            JSON.stringify({
+              freshness: recoverySnapshot.freshness,
+              unknownReason: recoverySnapshot.unknownReason ?? null,
+              staleReasons: recoverySnapshot.staleReasons,
+              previouslyStated: recoverySnapshot.previouslyStated,
+              currentlyProvable: recoverySnapshot.currentlyProvable,
+              unknown: recoverySnapshot.unknown,
+            }),
+            "utf8",
+          )
+          .digest("hex"),
       });
 
       const lastKnown = options.lastKnownFingerprint?.trim() || null;

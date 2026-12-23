@@ -848,7 +848,7 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
           scope: "repo",
           targetPath,
           status: "ready_to_apply",
-          summary: "Create project-local Claude Code SessionStart hook (.claude/settings.local.json).",
+          summary: "Create project-local Claude Code SessionStart + checkpoint hooks (.claude/settings.local.json).",
           manualCommand: "ac adapter claude-config",
           contentToWrite: renderClaudeCodeHookConfig({
             command: `${command} hook claude-session-start`,
@@ -877,7 +877,7 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
             scope: "repo",
             targetPath,
             status: "already_configured",
-            summary: "Claude Code SessionStart hook is already configured.",
+            summary: "Claude Code SessionStart + checkpoint hooks are already configured.",
           });
         } else if (merge.status === "ready_to_merge") {
           actions.push({

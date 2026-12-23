@@ -1724,4 +1724,34 @@ export class TaskRepository {
       )
       .map(mapTaskRow);
   }
+
+  /**
+   * Same-project cross-ref aggregation (M2 Step 1c): INNER JOIN keeps tasks bound to
+   * scopes of THIS project only — cross-project leakage is structurally impossible.
+   * Strictly read-only; callers open SQLite `{ readOnly: true }`.
+   */
+  listProjectTasksWithScope(
+    projectId: string,
+  ): readonly { readonly task: TaskRecord; readonly scope: { readonly scopeId: string; readonly gitRef: string; readonly worktreePath: string } }[] {
+    const rows = this.#core.db.all(
+      `SELECT t.*, s.git_ref AS ac_scope_git_ref, s.worktree_path AS ac_scope_worktree_path
+       FROM tasks t
+       INNER JOIN scopes s
+         ON s.project_id = t.project_id AND s.scope_id = t.scope_id
+       WHERE t.project_id = ?
+       ORDER BY t.created_at ASC, t.task_id ASC`,
+      [projectId],
+    );
+    return rows.map((row) => {
+      const { ac_scope_git_ref, ac_scope_worktree_path, ...taskRow } = row;
+      return {
+        task: mapTaskRow(taskRow),
+        scope: {
+          scopeId: String(taskRow.scope_id),
+          gitRef: String(ac_scope_git_ref),
+          worktreePath: String(ac_scope_worktree_path),
+        },
+      };
+    });
+  }
 }

@@ -11,6 +11,65 @@ export type MemoryCategory = "overview" | "convention" | "friction" | "module_ma
 export type MemoryState = "active" | "proposed" | "quarantined" | "superseded" | "archived";
 export type CapsuleState = "active" | "woken" | "superseded";
 export type ApprovalState = "pending" | "approved" | "rejected" | "expired" | "consumed";
+export type CheckpointTriggerSource =
+  | "task_claim"
+  | "task_verify"
+  | "claude_pre_compact"
+  | "claude_stop"
+  | "claude_session_end";
+export type CheckpointSkipReason =
+  | "unchanged"
+  | "throttled"
+  | "superseded_concurrent"
+  | "scope_drifted";
+
+/** Hook-originating trigger sources that share the 1-minute idempotent throttle window. */
+export const HOOK_CHECKPOINT_TRIGGER_SOURCES: readonly CheckpointTriggerSource[] = [
+  "claude_pre_compact",
+  "claude_stop",
+  "claude_session_end",
+];
+
+/** Deterministic recovery snapshot slot: exactly one live checkpoint per (project, scope). */
+export interface RecoveryCheckpointRecord {
+  readonly checkpointId: string;
+  readonly workspaceId: string;
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly triggerSource: CheckpointTriggerSource;
+  readonly gitRef: string;
+  readonly gitHeadSha: string;
+  readonly branchReflogBirth: string | null;
+  readonly branchReflogCount: number | null;
+  readonly dirtyCount: number;
+  readonly worktreeFingerprint: string;
+  readonly stagedDiffDigest: string;
+  readonly dirtyPaths: readonly string[];
+  readonly inProgressTaskIds: readonly string[];
+  readonly lastVerifySummary: {
+    readonly taskId: string;
+    readonly passed: boolean;
+    readonly gitHeadSha: string;
+    readonly verifiedAt: string;
+  } | null;
+  readonly activeHandoffId: string | null;
+  readonly partial: boolean;
+  readonly degradedReason: string | null;
+  readonly revision: number;
+  readonly schemaVersion: number;
+  readonly contentHash: string;
+  readonly lastHookAt: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/** Minimal last-verification digest persisted alongside a checkpoint (zero stdout/stderr). */
+export interface CheckpointVerifySummary {
+  readonly taskId: string;
+  readonly passed: boolean;
+  readonly gitHeadSha: string;
+  readonly verifiedAt: string;
+}
 
 /**
  * Closed whitelist of human-approved-policy actions that may be parked in the async
@@ -170,7 +229,15 @@ export interface AuditEventRecord {
   readonly workspaceId: string;
   readonly projectId: string;
   readonly scopeId: string | null;
-  readonly entityType: "project" | "scope" | "task" | "handoff" | "memory" | "capsule" | "approval";
+  readonly entityType:
+    | "project"
+    | "scope"
+    | "task"
+    | "handoff"
+    | "memory"
+    | "capsule"
+    | "approval"
+    | "checkpoint";
   readonly entityId: string;
   readonly entityRevision: number;
   readonly eventType: string;
@@ -261,6 +328,39 @@ export interface ResolveApprovalRequestInput {
   readonly now?: Date;
   /** Optional deterministic clock evaluated inside the transaction after acquiring the write lock. */
   readonly clock?: () => Date;
+}
+
+export interface SaveRecoveryCheckpointInput {
+  readonly workspaceId?: string;
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly triggerSource: CheckpointTriggerSource;
+  readonly gitRef: string;
+  readonly gitHeadSha: string;
+  readonly branchReflogBirth?: string | null;
+  readonly branchReflogCount?: number | null;
+  readonly dirtyCount: number;
+  readonly worktreeFingerprint: string;
+  readonly stagedDiffDigest: string;
+  readonly dirtyPaths?: readonly string[];
+  readonly inProgressTaskIds?: readonly string[];
+  readonly lastVerifySummary?: CheckpointVerifySummary | null;
+  readonly activeHandoffId?: string | null;
+  readonly partial?: boolean;
+  readonly degradedReason?: string | null;
+  readonly actor: ActorContext;
+  /** Optional optimistic baseline revision observed before git probing (null = expected no prior row). */
+  readonly expectedRevision?: number | null;
+  /** Default 60_000 ms for hook triggers; workflow triggers pass 0. */
+  readonly throttleMs?: number;
+  /** Deterministic clock injection for tests. */
+  readonly nowMs?: number;
+}
+
+export interface SaveRecoveryCheckpointResult {
+  readonly written: boolean;
+  readonly skippedReason?: CheckpointSkipReason;
+  readonly record: RecoveryCheckpointRecord;
 }
 
 export interface ApprovalExecutionResult {
