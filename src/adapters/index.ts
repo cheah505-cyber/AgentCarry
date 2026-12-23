@@ -281,6 +281,7 @@ export {
   type SetupHostId,
   type SetupInspectResult,
   type SetupOptions,
+  type SetupPathVisibility,
   type SetupPlanAction,
   type SetupRepositoryStatus,
   type SetupSelfCheckSummary,

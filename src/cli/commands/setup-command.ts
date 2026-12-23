@@ -1,4 +1,3 @@
-import { isatty } from "node:tty";
 import { parseArgs } from "node:util";
 
 import {
@@ -18,6 +17,7 @@ import { scanTextForSecrets } from "../../security/index.js";
 import {
   defaultConfirmHumanApproval,
   emitInvalidArgsError,
+  hasControllingTty,
   readInteractiveTtyLine,
   rejectEmptyStringFlags,
   sanitizeCliErrorMessage,
@@ -27,7 +27,7 @@ import {
 
 const SETUP_HELP = `Usage:
   ac setup [--cwd <path>] [--home <path>] [--host <id> ...] [--apply] [--global] [--uninstall]
-           [--no-init] [--no-skill] [--command <cmd>] [--json]
+           [--no-init] [--no-skill | --with-skill] [--command <cmd>] [--json]
 
 Description:
   Detects repository initialization state, installed AI coding hosts on this machine,
@@ -42,6 +42,9 @@ Description:
     MCP on detected native-CLI hosts (codex, opencode, agy, pi, claude, gemini, copilot, grok).
   - Pass --uninstall (optionally with --global) to cleanly remove AgentCarry-managed blocks
     and MCP entries without clobbering user edits.
+  - User-level shared Skill (~/.agents/skills/agentcarry/SKILL.md, [local-only] outside Git)
+    is fail-closed in non-interactive/--json mode unless --with-skill is explicitly passed;
+    interactive TTY runs preview the path and ask [Y/n].
 
 Supported --host values:
   ${SUPPORTED_SETUP_HOSTS.join(", ")}
@@ -55,6 +58,8 @@ Options:
   --uninstall        Surgically remove AgentCarry-managed repo bridges/nodes (and global MCP with --global)
   --no-init          Skip repository initialization (ac init)
   --no-skill         Skip universal ~/.agents/skills/agentcarry/SKILL.md check/install
+  --with-skill       Explicitly authorize writing ~/.agents/skills/agentcarry/SKILL.md
+                     in non-interactive / --json mode (mutually exclusive with --no-skill)
   --command <cmd>    CLI command name to embed in generated snippets (default: ac)
   --json             Emit machine-readable JSON output (never interactive)
   -h, --help         Show this help message
@@ -71,14 +76,14 @@ function formatInspectText(result: SetupInspectResult, interactivePreview = fals
 
   lines.push("Repository:");
   if (!result.repository.isGitRepo) {
-    lines.push(`  - Status: NOT a Git repository (${sanitizeTerminalInline(result.repository.cwd)})`);
+    lines.push(`  - Status: NOT a Git repository (${sanitizeCliErrorMessage(result.repository.cwd)})`);
   } else {
-    lines.push(`  - Root: ${sanitizeTerminalInline(result.repository.repoRoot ?? result.repository.cwd)}`);
-    lines.push(`  - Ref: ${sanitizeTerminalInline(result.repository.gitRef ?? "unknown")}`);
+    lines.push(`  - Root: ${sanitizeCliErrorMessage(result.repository.repoRoot ?? result.repository.cwd)}`);
+    lines.push(`  - Ref: ${sanitizeCliErrorMessage(result.repository.gitRef ?? "unknown")}`);
     lines.push(
       `  - AgentCarry: ${
         result.repository.initialized && result.repository.scopeBound
-          ? `initialized (project=${result.repository.projectId}, scope=${result.repository.scopeId})`
+          ? `initialized (project=${sanitizeCliErrorMessage(result.repository.projectId ?? "")}, scope=${sanitizeCliErrorMessage(result.repository.scopeId ?? "")})`
           : result.repository.initialized
             ? "manifest present, scope not bound"
             : "not initialized"
@@ -102,7 +107,7 @@ function formatInspectText(result: SetupInspectResult, interactivePreview = fals
   lines.push("");
 
   lines.push(
-    `Universal Skill: ${result.sharedSkill.state} (${sanitizeTerminalInline(result.sharedSkill.targetPath)})`,
+    `Universal Skill: ${result.sharedSkill.state} (${sanitizeCliErrorMessage(result.sharedSkill.targetPath)})`,
   );
   lines.push("");
 
@@ -111,10 +116,11 @@ function formatInspectText(result: SetupInspectResult, interactivePreview = fals
     lines.push("  - No actions planned.");
   } else {
     for (const action of result.actions) {
-      const manualHint = action.manualCommand ? ` -> run: ${action.manualCommand}` : "";
+      const manualHint = action.manualCommand ? ` -> run: ${sanitizeCliErrorMessage(action.manualCommand)}` : "";
       lines.push(
-        `  - [${action.status}] (${action.scope}) ${sanitizeTerminalInline(action.summary)} (${sanitizeTerminalInline(action.targetPath)})${manualHint}`,
+        `  - [${action.status}] (${action.scope}) [${action.pathVisibility}] ${sanitizeCliErrorMessage(action.summary)} (${sanitizeCliErrorMessage(action.targetPath)})${manualHint}`,
       );
+      lines.push(`      uninstall: ${sanitizeCliErrorMessage(action.uninstallNote)}`);
     }
   }
 
@@ -132,20 +138,69 @@ function formatInspectText(result: SetupInspectResult, interactivePreview = fals
   return `${lines.join("\n")}\n`;
 }
 
+function formatPreApplyPlan(
+  preview: SetupInspectResult,
+  opts: { readonly willWriteOrPromptSkill: boolean } = { willWriteOrPromptSkill: true },
+): string {
+  const ready = preview.actions.filter((a) => a.status === "ready_to_apply");
+  const lines: string[] = ["Planned filesystem changes (full target paths):"];
+  if (ready.length === 0) {
+    lines.push("  - (no ready actions)");
+  } else {
+    for (const action of ready) {
+      const skillSkipNote =
+        action.scope === "user_skill" && !opts.willWriteOrPromptSkill
+          ? "; will skip without --with-skill"
+          : "";
+      lines.push(
+        `  - [${action.pathVisibility}] ${sanitizeCliErrorMessage(action.targetPath)} (${action.status}, ${action.scope}${skillSkipNote})`,
+      );
+      lines.push(`      uninstall: ${sanitizeCliErrorMessage(action.uninstallNote)}`);
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+function promptSharedSkillApproval(
+  action: SetupInspectResult["actions"][number],
+  io: CliIo,
+): boolean {
+  if (
+    scanTextForSecrets(action.targetPath).length > 0 ||
+    sanitizeTerminalInline(action.targetPath) !== action.targetPath
+  ) {
+    io.stderr(
+      "Refusing interactive Skill prompt: target path contains control characters or a secret-like pattern.\n",
+    );
+    return false;
+  }
+  const prompt = `\nInstall shared user-level Skill at [${action.pathVisibility}] ${sanitizeCliErrorMessage(action.targetPath)}? ${sanitizeCliErrorMessage(action.uninstallNote)} [Y/n]: `;
+  const answer = readInteractiveTtyLine(prompt, io);
+  if (answer === null) {
+    return false;
+  }
+  const trimmed = answer.trim();
+  return trimmed === "" || /^(y|yes)$/i.test(trimmed);
+}
+
 function formatApplyText(result: SetupApplyResult): string {
   const lines: string[] = [];
   lines.push(
     `AgentCarry Setup Apply Summary: applied=${result.appliedCount}, skipped=${result.skippedCount}, manual=${result.manualCount}, failed=${result.failedCount}`,
   );
   if (result.backupDir) {
-    lines.push(`Backups saved (0700/0600): ${sanitizeTerminalInline(result.backupDir)}`);
+    lines.push(`Backups saved (0700/0600): ${sanitizeCliErrorMessage(result.backupDir)}`);
   }
   lines.push("");
   for (const item of result.outcomes) {
-    const manualHint = item.manualCommand ? ` -> run: ${item.manualCommand}` : "";
+    const manualHint = item.manualCommand ? ` -> run: ${sanitizeCliErrorMessage(item.manualCommand)}` : "";
+    const visibility = item.pathVisibility ? ` [${item.pathVisibility}]` : "";
     lines.push(
-      `  - [${item.outcome}] ${sanitizeTerminalInline(item.detail)} (${sanitizeTerminalInline(item.targetPath)})${manualHint}`,
+      `  - [${item.outcome}]${visibility} ${sanitizeCliErrorMessage(item.detail)} (${sanitizeCliErrorMessage(item.targetPath)})${manualHint}`,
     );
+    if (item.uninstallNote) {
+      lines.push(`      uninstall: ${sanitizeCliErrorMessage(item.uninstallNote)}`);
+    }
   }
   if (result.selfCheck) {
     lines.push("");
@@ -157,6 +212,8 @@ function formatApplyText(result: SetupApplyResult): string {
       `  - ac doctor: errors=${result.selfCheck.doctorErrors}, warnings=${result.selfCheck.doctorWarnings}`,
     );
   }
+  lines.push("");
+  lines.push("Undo repo changes: ac setup --uninstall");
   lines.push("");
   if (result.failedCount === 0) {
     lines.push('Next step: run "ac prime --changed" to start your first scoped session.');
@@ -172,13 +229,13 @@ function formatUninstallText(result: SetupUninstallResult): string {
     `AgentCarry Setup Uninstall Summary: removed=${result.removedCount}, skipped=${result.skippedCount}, manual=${result.manualCount}, failed=${result.failedCount}`,
   );
   if (result.backupDir) {
-    lines.push(`Pre-uninstall backups saved: ${sanitizeTerminalInline(result.backupDir)}`);
+    lines.push(`Pre-uninstall backups saved: ${sanitizeCliErrorMessage(result.backupDir)}`);
   }
   lines.push("");
   for (const item of result.outcomes) {
-    const manualHint = item.manualCommand ? ` -> run: ${item.manualCommand}` : "";
+    const manualHint = item.manualCommand ? ` -> run: ${sanitizeCliErrorMessage(item.manualCommand)}` : "";
     lines.push(
-      `  - [${item.outcome}] ${sanitizeTerminalInline(item.detail)} (${sanitizeTerminalInline(item.targetPath)})${manualHint}`,
+      `  - [${item.outcome}] ${sanitizeCliErrorMessage(item.detail)} (${sanitizeCliErrorMessage(item.targetPath)})${manualHint}`,
     );
   }
   return `${lines.join("\n")}\n`;
@@ -198,6 +255,7 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
         uninstall: { type: "boolean", default: false },
         "no-init": { type: "boolean", default: false },
         "no-skill": { type: "boolean", default: false },
+        "with-skill": { type: "boolean", default: false },
         command: { type: "string" },
         json: { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
@@ -230,6 +288,11 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
 
   if (parsed.values.apply && parsed.values.uninstall) {
     io.stderr('Cannot combine --apply and --uninstall in the same "ac setup" invocation.\n');
+    return 2;
+  }
+
+  if (parsed.values["with-skill"] && parsed.values["no-skill"]) {
+    io.stderr('Cannot combine --with-skill and --no-skill in the same "ac setup" invocation.\n');
     return 2;
   }
 
@@ -280,6 +343,13 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
       let globalWriteApproved = false;
       let approvedPlan: SetupInspectResult | undefined;
       if (parsed.values.global) {
+        // Fail closed BEFORE probing or executing any external host CLI when non-TTY (R1-H8).
+        if (!io.confirmHumanApproval && !hasControllingTty(io)) {
+          io.stderr(
+            'HUMAN_APPROVAL_REQUIRES_TTY: "ac setup --uninstall --global" requires an interactive controlling terminal.\n',
+          );
+          return 1;
+        }
         const preview = inspectSetup({
           ...setupOptions,
           includeGlobal: true,
@@ -355,10 +425,15 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
       return uninstalled.failedCount > 0 ? 1 : 0;
     }
 
-    if (!parsed.values.apply) {
-      const interactiveTty =
-        !parsed.values.json && (io.isInteractiveTty ?? (isatty(0) && isatty(2)));
+    const withSkill = Boolean(parsed.values["with-skill"]);
+    const noSkill = Boolean(parsed.values["no-skill"]);
+    const interactiveTty = !parsed.values.json && hasControllingTty(io);
+    const findReadySkill = (plan: SetupInspectResult) =>
+      plan.actions.find(
+        (action) => action.id === "shared-skill" && action.status === "ready_to_apply",
+      );
 
+    if (!parsed.values.apply) {
       if (interactiveTty) {
         const preview = inspectSetup({
           ...setupOptions,
@@ -381,6 +456,27 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
           }
           return blockedCount > 0 ? 1 : 0;
         }
+
+        const sharedSkillAction = findReadySkill(preview);
+        const skillOnly =
+          readyActions.length > 0 &&
+          readyActions.every((action) => action.kind === "install_shared_skill");
+        if (skillOnly && !withSkill && !noSkill && sharedSkillAction) {
+          if (!promptSharedSkillApproval(sharedSkillAction, io)) {
+            io.stdout("Setup cancelled (no files or host configs were modified).\n");
+            return 0;
+          }
+          const applied = applySetup({
+            ...setupOptions,
+            includeGlobal: false,
+            probeGlobalHosts: false,
+            approvedPlan: preview,
+            skillWriteApproved: true,
+          });
+          io.stdout(`\n${formatApplyText(applied)}`);
+          return applied.failedCount > 0 ? 1 : 0;
+        }
+
         const answer = readInteractiveTtyLine(
           `\nApply ${readyActions.length} ready action(s) above? Existing files will be backed up first [y/N]: `,
           io,
@@ -389,12 +485,19 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
           io.stdout("Setup cancelled (no files or host configs were modified).\n");
           return 0;
         }
+        let skillWriteApproved = false;
+        if (withSkill) {
+          skillWriteApproved = true;
+        } else if (!noSkill && sharedSkillAction) {
+          skillWriteApproved = promptSharedSkillApproval(sharedSkillAction, io);
+        }
         const applied = applySetup({
           ...setupOptions,
           includeGlobal: true,
           probeGlobalHosts: true,
           globalWriteApproved: true,
           approvedPlan: preview,
+          skillWriteApproved,
         });
         io.stdout(`\n${formatApplyText(applied)}`);
         return applied.failedCount > 0 ? 1 : 0;
@@ -411,15 +514,28 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
 
     let approvedPlan: SetupInspectResult | undefined;
     let globalWriteApproved = false;
+    let skillWriteApproved = false;
+    const willWriteOrPromptSkill = withSkill || (!noSkill && interactiveTty);
     if (parsed.values.global) {
+      // Fail closed BEFORE probing or executing any external host CLI when non-TTY (R1-H8).
+      if (!io.confirmHumanApproval && !hasControllingTty(io)) {
+        io.stderr(
+          'HUMAN_APPROVAL_REQUIRES_TTY: "ac setup --apply --global" requires an interactive controlling terminal.\n',
+        );
+        return 1;
+      }
       const preview = inspectSetup({
         ...setupOptions,
         includeGlobal: true,
         probeGlobalHosts: true,
       });
+      if (!parsed.values.json) {
+        io.stdout(formatPreApplyPlan(preview, { willWriteOrPromptSkill }));
+      }
       const globalReady = preview.actions.filter(
         (a) => a.scope === "global_host" && a.status === "ready_to_apply",
       );
+      const sharedSkillAction = findReadySkill(preview);
       // Unconditionally enforce human TTY confirmation on --apply --global and lock
       // execution to the exact approved plan so plan drift cannot bypass the gate (B-01/H1).
       const confirmFn = io.confirmHumanApproval ?? ((req) => defaultConfirmHumanApproval(req, io));
@@ -429,24 +545,52 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
           globalReady.length > 0
             ? `Register AgentCarry MCP on ${globalReady.length} detected global host(s)`
             : "Confirm global setup scope (0 new global host MCP changes planned)",
-        details:
-          globalReady.length > 0
+        details: [
+          ...(globalReady.length > 0
             ? globalReady.map(
                 (a) => `${a.hostId ?? a.id}: ${a.manualCommand ?? a.summary} (backup before write)`,
               )
-            : ["No new global host MCP registrations are ready_to_apply in this plan."],
+            : ["No new global host MCP registrations are ready_to_apply in this plan."]),
+          ...(!noSkill && sharedSkillAction && (withSkill || interactiveTty)
+            ? [
+                `Shared user skill [${sharedSkillAction.pathVisibility}]: ${sharedSkillAction.targetPath} (${sharedSkillAction.uninstallNote})`,
+              ]
+            : []),
+        ],
       });
       if (!approved) {
         return 1;
       }
       approvedPlan = preview;
       globalWriteApproved = true;
+      if (withSkill) {
+        skillWriteApproved = true;
+      } else if (!noSkill && sharedSkillAction) {
+        skillWriteApproved = interactiveTty
+          ? promptSharedSkillApproval(sharedSkillAction, io)
+          : false;
+      }
+    } else {
+      const preview = inspectSetup(setupOptions);
+      if (!parsed.values.json) {
+        io.stdout(formatPreApplyPlan(preview, { willWriteOrPromptSkill }));
+      }
+      const sharedSkillAction = findReadySkill(preview);
+      approvedPlan = preview;
+      if (withSkill) {
+        skillWriteApproved = true;
+      } else if (!noSkill && sharedSkillAction) {
+        skillWriteApproved = interactiveTty
+          ? promptSharedSkillApproval(sharedSkillAction, io)
+          : false;
+      }
     }
 
     const applied = applySetup({
       ...setupOptions,
       ...(approvedPlan ? { approvedPlan } : {}),
       ...(globalWriteApproved ? { globalWriteApproved: true } : {}),
+      skillWriteApproved,
     });
     if (parsed.values.json) {
       io.stdout(
@@ -461,6 +605,10 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
               ...o,
               targetPath: sanitizeCliErrorMessage(o.targetPath),
               detail: sanitizeCliErrorMessage(o.detail),
+              ...(o.pathVisibility ? { pathVisibility: o.pathVisibility } : {}),
+              ...(o.uninstallNote
+                ? { uninstallNote: sanitizeCliErrorMessage(o.uninstallNote) }
+                : {}),
               ...(o.manualCommand
                 ? { manualCommand: sanitizeCliErrorMessage(o.manualCommand) }
                 : {}),

@@ -1,16 +1,21 @@
+import { spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, isAbsolute, join, resolve } from "node:path";
+import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
   NotAGitRepositoryError,
   ScopeNotInitializedError,
+  buildSanitizedGitEnv,
   initProject,
+  isPathInsideRoot,
   primeScope,
   publishFileExclusiveUnderRoot,
+  readExistingManifest,
   readSmallRegularFileUnderRoot,
   removeExistingFileUnderRoot,
+  resolveAgentCarryHome,
   resolveBoundScope,
   resolveCanonicalPath,
   resolveGitContext,
@@ -137,6 +142,8 @@ export interface SetupSharedSkillStatus {
     | "source_missing";
 }
 
+export type SetupPathVisibility = "git-tracked" | "local-only";
+
 export interface SetupPlanAction {
   readonly id: string;
   readonly kind: SetupActionKind;
@@ -145,6 +152,8 @@ export interface SetupPlanAction {
   readonly targetPath: string;
   readonly status: SetupActionStatus;
   readonly summary: string;
+  readonly pathVisibility: SetupPathVisibility;
+  readonly uninstallNote: string;
   readonly manualCommand?: string;
   /** Internal write payload; stripped from JSON serialization. */
   readonly contentToWrite?: string;
@@ -167,6 +176,12 @@ export interface SetupInspectResult {
     readonly command: string;
     readonly homeDir: string;
     readonly agentCarryHomeDir?: string;
+    readonly effectiveAgentCarryHome: string;
+    readonly canonicalRepoRoot?: string;
+    readonly gitRef?: string;
+    readonly manifestExists: boolean;
+    readonly manifestProjectId?: string;
+    readonly projectId?: string;
   };
 }
 
@@ -176,6 +191,8 @@ export interface SetupApplyActionOutcome {
   readonly targetPath: string;
   readonly outcome: "applied" | "skipped_already_configured" | "manual_required" | "failed";
   readonly detail: string;
+  readonly pathVisibility?: SetupPathVisibility;
+  readonly uninstallNote?: string;
   readonly manualCommand?: string;
 }
 
@@ -235,6 +252,11 @@ export interface SetupOptions {
    * will execute any `global_host` mutations (DEC-04 SDK fail-closed guard).
    */
   readonly globalWriteApproved?: boolean;
+  /**
+   * Explicit authorization required before `applySetup` writes the user-level shared Skill
+   * (`~/.agents/skills/agentcarry/SKILL.md`). Defaults to false (fail-closed for non-interactive/SDK callers).
+   */
+  readonly skillWriteApproved?: boolean;
   /**
    * Optional pre-inspected plan executed verbatim by `applySetup` so interactive
    * confirmation cannot suffer TOCTOU / plan drift between preview and apply.
@@ -363,6 +385,152 @@ const MAX_CONFIG_PROBE_BYTES = 128 * 1024;
 
 function normalizeLineEndings(text: string): string {
   return text.replace(/\r\n/g, "\n").trim();
+}
+
+function uninstallNoteForAction(
+  action: SetupPlanActionDraft,
+  sharedSkillState?: SetupSharedSkillStatus["state"],
+): string {
+  switch (action.kind) {
+    case "init_repo":
+      return "Preserved by 'ac setup --uninstall' (keeps project identity and local SQLite state; remove .agentcarry/project.toml manually only to detach).";
+    case "write_agents_bridge":
+    case "merge_agents_bridge":
+    case "write_claude_hook":
+    case "merge_claude_hook":
+    case "write_cursor_mcp":
+    case "merge_cursor_mcp":
+    case "write_cursor_rules":
+    case "write_gemini_mcp":
+    case "merge_gemini_mcp":
+      return "Reversible via 'ac setup --uninstall' (surgical removal only; pre-change backup saved under ~/.agentcarry/backups/setup/).";
+    case "install_shared_skill":
+      if (
+        action.status === "manual_merge_required" ||
+        action.status === "blocked" ||
+        (action.status === "already_configured" && sharedSkillState === "linked")
+      ) {
+        return "Existing/external Skill file not modified by ac setup; do not delete unless intentional.";
+      }
+      return "User-home file outside current repo; remove ~/.agents/skills/agentcarry/SKILL.md manually to uninstall.";
+    case "register_native_global_mcp":
+      return "Reversible via 'ac setup --uninstall --global' (interactive TTY required; pre-change backup saved).";
+    case "manual_host_config":
+      return "Manual host configuration (never auto-edited by ac setup).";
+  }
+}
+
+function probeGitPathVisibility(
+  repoRoot: string | undefined,
+  relPaths: readonly string[],
+): Map<string, SetupPathVisibility> {
+  const result = new Map<string, SetupPathVisibility>();
+  if (!repoRoot || relPaths.length === 0) {
+    return result;
+  }
+  const remaining = new Set(relPaths);
+  const common = {
+    cwd: repoRoot,
+    shell: false,
+    timeout: 3000,
+    env: { ...buildSanitizedGitEnv(), LC_ALL: "C", LANG: "C" },
+  } as const;
+
+  let lsOk = false;
+  try {
+    const ls = spawnSync(
+      "git",
+      ["-c", "core.fsmonitor=false", "ls-files", "-z", "--", ...relPaths],
+      { ...common, encoding: "utf8" },
+    );
+    if (!ls.error && ls.status === 0 && typeof ls.stdout === "string") {
+      lsOk = true;
+      for (const hit of ls.stdout.split("\0")) {
+        if (hit && remaining.has(hit)) {
+          result.set(hit, "git-tracked");
+          remaining.delete(hit);
+        }
+      }
+    }
+  } catch {
+    lsOk = false;
+  }
+
+  // Only consult check-ignore when ls-files succeeded; otherwise conservatively treat all
+  // repo paths as git-tracked so tracked files are never misclassified as local-only.
+  if (lsOk && remaining.size > 0) {
+    try {
+      const ignored = spawnSync(
+        "git",
+        ["-c", "core.fsmonitor=false", "check-ignore", "-z", "--stdin"],
+        { ...common, encoding: "utf8", input: `${[...remaining].join("\0")}\0` },
+      );
+      if (
+        !ignored.error &&
+        (ignored.status === 0 || ignored.status === 1) &&
+        typeof ignored.stdout === "string"
+      ) {
+        for (const hit of ignored.stdout.split("\0")) {
+          if (hit && remaining.has(hit)) {
+            result.set(hit, "local-only");
+            remaining.delete(hit);
+          }
+        }
+      }
+    } catch {
+      // Conservative fallback below marks unmatched paths as git-tracked.
+    }
+  }
+
+  for (const rel of remaining) {
+    result.set(rel, "git-tracked");
+  }
+  return result;
+}
+
+type SetupPlanActionDraft = Omit<SetupPlanAction, "pathVisibility" | "uninstallNote">;
+
+function annotateSetupActions(
+  actions: readonly SetupPlanActionDraft[],
+  repoRoot?: string,
+  sharedSkillState?: SetupSharedSkillStatus["state"],
+): SetupPlanAction[] {
+  const resolvedRepoRoot = repoRoot ? resolve(repoRoot) : undefined;
+  const visibilityByIndex = new Map<number, SetupPathVisibility>();
+  const relByIndex = new Map<number, string>();
+  const candidateRelPaths = new Set<string>();
+
+  for (let i = 0; i < actions.length; i += 1) {
+    const action = actions[i]!;
+    const isInRepo =
+      resolvedRepoRoot !== undefined &&
+      isPathInsideRoot(resolve(action.targetPath), resolvedRepoRoot);
+    if (!resolvedRepoRoot || !isInRepo) {
+      visibilityByIndex.set(i, action.scope === "repo" ? "git-tracked" : "local-only");
+      continue;
+    }
+
+    const rel = relative(resolvedRepoRoot, resolve(action.targetPath)).replaceAll("\\", "/");
+    if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
+      visibilityByIndex.set(i, action.scope === "repo" ? "git-tracked" : "local-only");
+      continue;
+    }
+    relByIndex.set(i, rel);
+    candidateRelPaths.add(rel);
+  }
+
+  const detected = probeGitPathVisibility(resolvedRepoRoot, [...candidateRelPaths]);
+  for (const [index, rel] of relByIndex) {
+    visibilityByIndex.set(index, detected.get(rel) ?? "git-tracked");
+  }
+
+  return actions.map((action, index) => ({
+    ...action,
+    pathVisibility:
+      visibilityByIndex.get(index) ??
+      (action.scope === "repo" ? "git-tracked" : "local-only"),
+    uninstallNote: uninstallNoteForAction(action, sharedSkillState),
+  }));
 }
 
 export function findExecutableOnPath(
@@ -678,7 +846,7 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
       : detectedHosts.filter((h) => h.detected).map((h) => h.hostId);
 
   const skillProbe = inspectSharedSkill(homeDir, bundledSkillPath);
-  const actions: SetupPlanAction[] = [];
+  const actions: SetupPlanActionDraft[] = [];
 
   if (includeInit) {
     if (!repository.isGitRepo) {
@@ -1295,12 +1463,25 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
     }
   }
 
+  const trackedManifestForBinding = repository.repoRoot
+    ? (() => {
+        try {
+          return readExistingManifest(repository.repoRoot);
+        } catch {
+          return null;
+        }
+      })()
+    : null;
+  const effectiveAgentCarryHome = resolveCanonicalPath(
+    resolveAgentCarryHome(options.agentCarryHomeDir),
+  );
+
   return {
     repository,
     detectedHosts,
     selectedHosts,
     sharedSkill: skillProbe.status,
-    actions,
+    actions: annotateSetupActions(actions, repoRoot, skillProbe.status.state),
     planBinding: {
       cwd,
       command,
@@ -1308,6 +1489,14 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
       ...(options.agentCarryHomeDir !== undefined
         ? { agentCarryHomeDir: resolve(options.agentCarryHomeDir) }
         : {}),
+      effectiveAgentCarryHome,
+      ...(repository.repoRoot !== undefined ? { canonicalRepoRoot: repository.repoRoot } : {}),
+      ...(repository.gitRef !== undefined ? { gitRef: repository.gitRef } : {}),
+      manifestExists: trackedManifestForBinding !== null,
+      ...(trackedManifestForBinding?.manifest.projectId !== undefined
+        ? { manifestProjectId: trackedManifestForBinding.manifest.projectId }
+        : {}),
+      ...(repository.projectId !== undefined ? { projectId: repository.projectId } : {}),
     },
   };
 }
@@ -1360,15 +1549,40 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
     const binding = options.approvedPlan.planBinding;
     const expectedAcHome =
       options.agentCarryHomeDir !== undefined ? resolve(options.agentCarryHomeDir) : undefined;
+    const liveEffectiveAcHome = resolveCanonicalPath(
+      resolveAgentCarryHome(options.agentCarryHomeDir),
+    );
     if (
       !binding ||
       binding.cwd !== cwd ||
       binding.command !== command ||
       binding.homeDir !== homeDir ||
-      binding.agentCarryHomeDir !== expectedAcHome
+      binding.agentCarryHomeDir !== expectedAcHome ||
+      binding.effectiveAgentCarryHome !== liveEffectiveAcHome
     ) {
       throw new Error(
         "APPROVED_PLAN_MISMATCH: Setup execution parameters differ from or lack binding on the approved preview plan.",
+      );
+    }
+    const liveRepo = inspectRepository(cwd, options.agentCarryHomeDir);
+    const liveManifest = liveRepo.repoRoot
+      ? (() => {
+          try {
+            return readExistingManifest(liveRepo.repoRoot);
+          } catch {
+            return null;
+          }
+        })()
+      : null;
+    if (
+      liveRepo.repoRoot !== binding.canonicalRepoRoot ||
+      liveRepo.gitRef !== binding.gitRef ||
+      liveRepo.projectId !== binding.projectId ||
+      (liveManifest !== null) !== binding.manifestExists ||
+      liveManifest?.manifest.projectId !== binding.manifestProjectId
+    ) {
+      throw new Error(
+        "APPROVED_PLAN_MISMATCH: Repository root, git ref, or manifest identity changed since the approved preview plan.",
       );
     }
   }
@@ -1438,10 +1652,45 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
       continue;
     }
 
+    const canonicalHomeSkillPath = resolve(
+      resolveCanonicalPath(homeDir),
+      ".agents",
+      "skills",
+      "agentcarry",
+      "SKILL.md",
+    );
+    const resolvedActionDest =
+      action.authorizedRoot && action.relativeTarget
+        ? resolve(resolveCanonicalPath(action.authorizedRoot), action.relativeTarget)
+        : resolve(action.targetPath);
+    const isSharedSkillWrite =
+      action.scope === "user_skill" ||
+      action.kind === "install_shared_skill" ||
+      action.id === "shared-skill" ||
+      resolvedActionDest === canonicalHomeSkillPath ||
+      resolve(action.targetPath) === canonicalHomeSkillPath;
+    if (
+      isSharedSkillWrite &&
+      action.status === "ready_to_apply" &&
+      options.skillWriteApproved !== true
+    ) {
+      manualCount += 1;
+      outcomes.push({
+        id: action.id,
+        kind: action.kind,
+        targetPath: action.targetPath,
+        outcome: "manual_required",
+        detail:
+          "Skipped user-level shared Skill in non-interactive/unapproved mode ([local-only] path outside repo); run interactively or pass --with-skill to install.",
+        manualCommand: "ac setup --apply --with-skill",
+      });
+      continue;
+    }
+
     if (action.kind === "init_repo") {
       try {
         const initRes = initProject({
-          cwd: inspect.repository.cwd,
+          cwd: inspect.planBinding?.canonicalRepoRoot ?? inspect.repository.cwd,
           ...(options.agentCarryHomeDir ? { homeDir: options.agentCarryHomeDir } : {}),
         });
         appliedCount += 1;
@@ -1666,6 +1915,8 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
         targetPath: backupDir,
         outcome: "failed",
         detail: `Failed to finalize setup backup manifest: ${error instanceof Error ? error.message : String(error)}`,
+        pathVisibility: "local-only",
+        uninstallNote: "Local setup backup artifact outside repo; inspect manually.",
       });
     }
   }
@@ -1674,13 +1925,25 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
     ? runReadOnlySelfCheck(inspect.repository.cwd, options.agentCarryHomeDir)
     : undefined;
 
+  const actionById = new Map(inspect.actions.map((action) => [action.id, action]));
+  const outcomesWithMetadata = outcomes.map((outcome) => {
+    const action = actionById.get(outcome.id);
+    return action
+      ? {
+          ...outcome,
+          pathVisibility: action.pathVisibility,
+          uninstallNote: action.uninstallNote,
+        }
+      : outcome;
+  });
+
   return {
     inspect,
     appliedCount,
     skippedCount,
     manualCount,
     failedCount,
-    outcomes,
+    outcomes: outcomesWithMetadata,
     ...(backupDir ? { backupDir } : {}),
     ...(selfCheck ? { selfCheck } : {}),
   };
@@ -1707,15 +1970,39 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
     const binding = options.approvedPlan.planBinding;
     const expectedAcHome =
       options.agentCarryHomeDir !== undefined ? resolve(options.agentCarryHomeDir) : undefined;
+    const liveEffectiveAcHome = resolveCanonicalPath(
+      resolveAgentCarryHome(options.agentCarryHomeDir),
+    );
     if (
       !binding ||
       binding.cwd !== cwd ||
       binding.command !== command ||
       binding.homeDir !== homeDir ||
-      binding.agentCarryHomeDir !== expectedAcHome
+      binding.agentCarryHomeDir !== expectedAcHome ||
+      binding.effectiveAgentCarryHome !== liveEffectiveAcHome
     ) {
       throw new Error(
         "APPROVED_PLAN_MISMATCH: Setup uninstall parameters differ from or lack binding on the approved preview plan.",
+      );
+    }
+    const liveRepo = inspectRepository(cwd, options.agentCarryHomeDir);
+    const liveManifest = liveRepo.repoRoot
+      ? (() => {
+          try {
+            return readExistingManifest(liveRepo.repoRoot);
+          } catch {
+            return null;
+          }
+        })()
+      : null;
+    if (
+      liveRepo.repoRoot !== binding.canonicalRepoRoot ||
+      liveRepo.gitRef !== binding.gitRef ||
+      (liveManifest !== null) !== binding.manifestExists ||
+      liveManifest?.manifest.projectId !== binding.manifestProjectId
+    ) {
+      throw new Error(
+        "APPROVED_PLAN_MISMATCH: Repository root, git ref, or manifest identity changed since the approved uninstall preview plan.",
       );
     }
   }
@@ -2183,10 +2470,21 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
 export function sanitizeSetupInspectForJson(inspect: SetupInspectResult): Record<string, unknown> {
   return {
     repository: {
-      ...inspect.repository,
       cwd: sanitizeSafeErrorMessage(inspect.repository.cwd),
+      isGitRepo: inspect.repository.isGitRepo,
       ...(inspect.repository.repoRoot
         ? { repoRoot: sanitizeSafeErrorMessage(inspect.repository.repoRoot) }
+        : {}),
+      ...(inspect.repository.gitRef
+        ? { gitRef: sanitizeSafeErrorMessage(inspect.repository.gitRef) }
+        : {}),
+      initialized: inspect.repository.initialized,
+      scopeBound: inspect.repository.scopeBound,
+      ...(inspect.repository.projectId
+        ? { projectId: sanitizeSafeErrorMessage(inspect.repository.projectId) }
+        : {}),
+      ...(inspect.repository.scopeId
+        ? { scopeId: sanitizeSafeErrorMessage(inspect.repository.scopeId) }
         : {}),
     },
     detectedHosts: inspect.detectedHosts.map((h) => ({
@@ -2207,6 +2505,8 @@ export function sanitizeSetupInspectForJson(inspect: SetupInspectResult): Record
       ...(action.hostId ? { hostId: action.hostId } : {}),
       scope: action.scope,
       targetPath: sanitizeSafeErrorMessage(action.targetPath),
+      pathVisibility: action.pathVisibility,
+      uninstallNote: sanitizeSafeErrorMessage(action.uninstallNote),
       status: action.status,
       summary: sanitizeSafeErrorMessage(action.summary),
       ...(action.manualCommand

@@ -24,7 +24,7 @@ import { DatabaseSync, backup as sqliteBackup } from "node:sqlite";
 
 import { scanTextForSecrets } from "../../security/index.js";
 import { PACKAGE_VERSION } from "../../version.js";
-import { NotAGitRepositoryError, resolveGitContext } from "../scope/git-scope.js";
+import { NotAGitRepositoryError, buildSanitizedGitEnv, resolveGitContext } from "../scope/git-scope.js";
 import { readExistingManifest } from "../scope/manifest.js";
 import {
   readSmallRegularFileNoFollow,
@@ -33,7 +33,8 @@ import {
 import { ScopeNotInitializedError, resolveAgentCarryHome, resolveBoundScope } from "../scope/init.js";
 
 export const BACKUP_FORMAT_VERSION = 1;
-const MAX_BACKUP_MANIFEST_BYTES = 1024 * 1024;
+export const MAX_BACKUP_MANIFEST_BYTES = 1024 * 1024;
+const SQLITE_HEADER_MAGIC = Buffer.from("SQLite format 3\0", "ascii");
 const HASH_CHUNK_BYTES = 64 * 1024;
 const CONTROL_CHAR_RE = /[\0\r\n\p{C}\u00AD\u202A-\u202E\u2066-\u2069\u2028\u2029]/u;
 
@@ -46,7 +47,13 @@ export type BackupErrorCode =
   | "BACKUP_SHA256_MISMATCH"
   | "BACKUP_PROJECT_MISMATCH"
   | "BACKUP_MANIFEST_INVALID"
-  | "BACKUP_FAILED";
+  | "BACKUP_FAILED"
+  | "RESTORE_REPO_NOT_INITIALIZED"
+  | "RESTORE_TARGET_EXISTS"
+  | "RESTORE_DB_BUSY"
+  | "RESTORE_SCHEMA_TOO_NEW"
+  | "RESTORE_PREBACKUP_FAILED"
+  | "RESTORE_FAILED";
 
 export class BackupError extends Error {
   readonly code: BackupErrorCode;
@@ -118,7 +125,7 @@ export interface VerifyProjectBackupResult {
   readonly boundState: BackupVerifyBoundState;
 }
 
-function assertSafePathInput(raw: string, label: string): void {
+export function assertSafePathInput(raw: string, label: string): void {
   if (!raw || raw.trim().length === 0 || CONTROL_CHAR_RE.test(raw)) {
     throw new BackupError("BACKUP_UNSAFE_PATH", `${label} is empty or contains unsafe control characters.`);
   }
@@ -127,7 +134,10 @@ function assertSafePathInput(raw: string, label: string): void {
   }
 }
 
-function sha256FileStreaming(filePath: string): {
+export function sha256FileStreaming(
+  filePath: string,
+  maxBytes?: number,
+): {
   readonly sha256: string;
   readonly bytes: number;
   readonly dev: number;
@@ -135,7 +145,9 @@ function sha256FileStreaming(filePath: string): {
   readonly mtimeMs: number;
 } {
   const openFlags =
-    fsConstants.O_RDONLY | (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0);
+    fsConstants.O_RDONLY |
+    (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0) |
+    (typeof fsConstants.O_NONBLOCK === "number" ? fsConstants.O_NONBLOCK : 0);
   const fd = openSync(filePath, openFlags);
   try {
     const st = fstatSync(fd);
@@ -151,6 +163,12 @@ function sha256FileStreaming(filePath: string): {
         break;
       }
       totalBytes += n;
+      if (maxBytes !== undefined && totalBytes > maxBytes) {
+        throw new BackupError(
+          "BACKUP_SHA256_MISMATCH",
+          `Target "${filePath}" grew beyond expected ${maxBytes} bytes during digest computation.`,
+        );
+      }
       hash.update(buf.subarray(0, n));
     }
     return {
@@ -165,7 +183,7 @@ function sha256FileStreaming(filePath: string): {
   }
 }
 
-function chmodStrictPosix(targetPath: string, mode: number): void {
+export function chmodStrictPosix(targetPath: string, mode: number): void {
   if (process.platform === "win32") {
     return;
   }
@@ -333,8 +351,9 @@ export function isPathInsideAnyGitRepository(absPath: string, trustedBaseDir?: s
       encoding: "utf8",
       timeout: 5000,
       env: {
-        ...process.env,
-        GIT_OPTIONAL_LOCKS: "0",
+        ...buildSanitizedGitEnv(),
+        LC_ALL: "C",
+        LANG: "C",
       },
     });
     if (probe.error) {
@@ -430,16 +449,64 @@ export function ensureSafeOutOfGitBackupDir(dirPath: string, trustedBaseDir?: st
   return canonical;
 }
 
-function formatUtcStamp(date: Date): string {
+export function formatUtcStamp(date: Date): string {
   const iso = date.toISOString();
   return iso.replace(/[-:]/g, "").replace(/\.\d{3}Z$/, "Z");
 }
 
-function inspectSqliteSnapshot(dbPath: string): {
+export function assertNonWalSqliteSnapshotHeader(dbPath: string): void {
+  const openFlags =
+    fsConstants.O_RDONLY |
+    (typeof fsConstants.O_NOFOLLOW === "number" ? fsConstants.O_NOFOLLOW : 0) |
+    (typeof fsConstants.O_NONBLOCK === "number" ? fsConstants.O_NONBLOCK : 0);
+  let fd = -1;
+  try {
+    fd = openSync(dbPath, openFlags);
+    const st = fstatSync(fd);
+    if (!st.isFile()) {
+      throw new BackupError("BACKUP_UNSAFE_PATH", `Snapshot "${dbPath}" is not a regular file.`);
+    }
+    const header = Buffer.alloc(20);
+    const bytesRead = readSync(fd, header, 0, header.length, 0);
+    if (bytesRead < 20 || !header.subarray(0, 16).equals(SQLITE_HEADER_MAGIC)) {
+      throw new BackupError(
+        "BACKUP_INTEGRITY_FAILED",
+        `Snapshot "${dbPath}" is not a valid SQLite 3 database file.`,
+      );
+    }
+    // SQLite header bytes 18-19 encode file format write/read versions; value 2 means WAL mode.
+    // Rejecting WAL-mode snapshots before opening prevents SQLite from creating transient -shm/-wal files.
+    if (header[18] === 2 || header[19] === 2) {
+      throw new BackupError(
+        "BACKUP_INTEGRITY_FAILED",
+        `Snapshot "${dbPath}" uses WAL journal format; expected a self-contained DELETE-journal single-file backup.`,
+      );
+    }
+  } catch (error) {
+    if (error instanceof BackupError) {
+      throw error;
+    }
+    throw new BackupError(
+      "BACKUP_INTEGRITY_FAILED",
+      `Failed to read SQLite header from "${dbPath}": ${(error as Error).message}`,
+    );
+  } finally {
+    if (fd !== -1) {
+      try {
+        closeSync(fd);
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+}
+
+export function inspectSqliteSnapshot(dbPath: string): {
   readonly schemaVersion: number;
   readonly projects: readonly { readonly projectId: string; readonly slug: string }[];
   readonly scopesByProject: ReadonlyMap<string, readonly BackupScopeSummary[]>;
 } {
+  assertNonWalSqliteSnapshotHeader(dbPath);
   let db: DatabaseSync | null = null;
   try {
     db = new DatabaseSync(dbPath, { readOnly: true });
@@ -516,7 +583,7 @@ function inspectSqliteSnapshot(dbPath: string): {
   }
 }
 
-function writeStagedFileStrict(filePath: string, content: string, mode = 0o600): void {
+export function writeStagedFileStrict(filePath: string, content: string, mode = 0o600): void {
   const fd = openSync(
     filePath,
     fsConstants.O_WRONLY | fsConstants.O_CREAT | fsConstants.O_EXCL,
@@ -544,7 +611,7 @@ function writeStagedFileStrict(filePath: string, content: string, mode = 0o600):
  *   matches `(dev, ino)` afterwards. On any post-creation failure, fail closed without non-atomic shared-dir unlink
  *   so a concurrently replaced path can never be deleted (closes R2-H6).
  */
-function publishExclusiveBinaryFile(stagedPath: string, finalPath: string): { dev: number; ino: number } {
+export function publishExclusiveBinaryFile(stagedPath: string, finalPath: string): { dev: number; ino: number } {
   const stagedStat = lstatSync(stagedPath);
   let ownedIdentity: { dev: number; ino: number } | null = null;
   let usedCopyFallback = false;
@@ -879,7 +946,14 @@ export async function createProjectBackup(
       integrityCheck: "ok",
     };
 
-    writeStagedFileStrict(stagedManifestPath, `${JSON.stringify(manifest, null, 2)}\n`, 0o600);
+    const manifestSerialized = `${JSON.stringify(manifest, null, 2)}\n`;
+    if (Buffer.byteLength(manifestSerialized, "utf8") > MAX_BACKUP_MANIFEST_BYTES) {
+      throw new BackupError(
+        "BACKUP_FAILED",
+        `Generated backup manifest exceeds ${MAX_BACKUP_MANIFEST_BYTES} byte verification limit.`,
+      );
+    }
+    writeStagedFileStrict(stagedManifestPath, manifestSerialized, 0o600);
     publishedIdentity = publishExclusiveBinaryFile(stagedDbPath, finalDbPath);
 
     let publishedManifestIdentity: { dev: number; ino: number };
@@ -1089,7 +1163,7 @@ export function verifyProjectBackup(
   }
 
   const manifest = parseManifestStrict(manifestRaw, manifestPath);
-  const hashed = sha256FileStreaming(absBackupPath);
+  const hashed = sha256FileStreaming(absBackupPath, manifest.dbBytes);
   if (hashed.sha256 !== manifest.dbSha256 || hashed.bytes !== manifest.dbBytes) {
     throw new BackupError(
       "BACKUP_SHA256_MISMATCH",
@@ -1139,8 +1213,8 @@ export function verifyProjectBackup(
   }
 
   const actualScopes = inspected.scopesByProject.get(manifest.projectId) ?? [];
-  const actualScopeSig = actualScopes.map((s) => `${s.scopeId}:${s.gitRef}`).sort();
-  const manifestScopeSig = manifest.scopes.map((s) => `${s.scopeId}:${s.gitRef}`).sort();
+  const actualScopeSig = actualScopes.map((s) => JSON.stringify([s.scopeId, s.gitRef])).sort();
+  const manifestScopeSig = manifest.scopes.map((s) => JSON.stringify([s.scopeId, s.gitRef])).sort();
   if (
     actualScopeSig.length !== manifestScopeSig.length ||
     actualScopeSig.some((val, i) => val !== manifestScopeSig[i])
@@ -1202,7 +1276,7 @@ export function verifyProjectBackup(
         cwd,
         encoding: "utf8",
         timeout: 5000,
-        env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C", LANG: "C" },
+        env: { ...buildSanitizedGitEnv(), LC_ALL: "C", LANG: "C" },
       });
       if (gitProbe.error) {
         throw new BackupError(

@@ -14,6 +14,10 @@ import {
   runBackupCliAsync,
 } from "./commands/backup-command.js";
 import {
+  parseRestoreCliArgs,
+  runRestoreCliAsync,
+} from "./commands/restore-command.js";
+import {
   handleHibernateCommand,
   handleWakeCommand,
 } from "./commands/capsule-commands.js";
@@ -41,9 +45,11 @@ export {
   CLI_VERSION,
   parseBackupCliArgs,
   parseMcpCliArgs,
+  parseRestoreCliArgs,
   parseUiCliArgs,
   runBackupCliAsync,
   runMcpCliAsync,
+  runRestoreCliAsync,
   runUiCliAsync,
   type CliIo,
   type HumanApprovalRequest,
@@ -64,6 +70,7 @@ Commands:
   init             Initialize .agentcarry/project.toml and bind current Git worktree/ref scope
   setup            Detect installed hosts, repo & skill state, and safely apply onboarding plan (read-only by default)
   backup           Create or verify a consistent single-file SQLite backup + SHA-256 manifest (verify)
+  restore          Restore an integrity-checked SQLite backup (SHA-256 + forced pre-backup + swap)
   prime            Compile cache-friendly L1 static prefix + dynamic scope tail
   export-index     One-way read-only export of .agentcarry/PROJECT_INDEX.md from SQLite state
   hibernate        Hibernate bound project into a <=500-token cold-start capsule
@@ -201,6 +208,18 @@ export function runCli(argv: readonly string[], io: CliIo = DEFAULT_IO): number 
     return 1;
   }
 
+  if (first === "restore") {
+    const parsed = parseRestoreCliArgs(rest, io);
+    if (parsed.kind === "help") {
+      return 0;
+    }
+    if (parsed.kind === "error") {
+      return parsed.exitCode;
+    }
+    io.stderr('Use CLI binary entrypoint ("ac restore") or runRestoreCliAsync() to restore SQLite backups.\n');
+    return 1;
+  }
+
   if (first === "mcp") {
     const parsed = parseMcpCliArgs(rest, io);
     if (parsed.kind === "help") {
@@ -241,6 +260,12 @@ if (invokedPath) {
     const cliArgs = process.argv.slice(2);
     if (cliArgs[0] === "backup") {
       void runBackupCliAsync(cliArgs.slice(1), DEFAULT_IO).then((code) => {
+        if (code !== 0) {
+          process.exitCode = code;
+        }
+      });
+    } else if (cliArgs[0] === "restore") {
+      void runRestoreCliAsync(cliArgs.slice(1), DEFAULT_IO).then((code) => {
         if (code !== 0) {
           process.exitCode = code;
         }

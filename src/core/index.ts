@@ -168,6 +168,7 @@ export {
 } from "./scope/path-safety.js";
 export {
   NotAGitRepositoryError,
+  buildSanitizedGitEnv,
   deriveScopeId,
   ensureLocalInstanceIdentity,
   readLocalInstanceIdentity,
@@ -503,3 +504,9 @@ export {
   type VerifyProjectBackupOptions,
   type VerifyProjectBackupResult,
 } from "./backup/backup.js";
+export {
+  restoreProjectBackup,
+  type RestorePreBackupKind,
+  type RestoreProjectBackupOptions,
+  type RestoreProjectBackupResult,
+} from "./backup/restore.js";

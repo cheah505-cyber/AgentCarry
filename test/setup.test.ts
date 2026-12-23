@@ -93,6 +93,7 @@ describe("AC-015: ac setup read-only detection and safe onboarding apply", () =>
       mkdirSync(join(fakeHome, ".cursor"), { recursive: true });
       mkdirSync(join(fakeHome, ".codex"), { recursive: true });
 
+      // SDK default is fail-closed for the user-level shared Skill (no skillWriteApproved).
       const first = applySetup({
         cwd: repo,
         homeDir: fakeHome,
@@ -101,8 +102,15 @@ describe("AC-015: ac setup read-only detection and safe onboarding apply", () =>
       });
 
       assert.equal(first.failedCount, 0);
-      assert.equal(first.appliedCount, 6); // init + skill + claude hook + cursor mcp + cursor rules + AGENTS.md
-      assert.equal(first.manualCount, 1); // codex global config.toml is manual_only
+      assert.equal(first.appliedCount, 5); // init + claude hook + cursor mcp + cursor rules + AGENTS.md
+      assert.equal(first.manualCount, 2); // codex manual_only + skipped shared Skill
+      assert.equal(existsSync(join(fakeHome, ".agents", "skills", "agentcarry", "SKILL.md")), false);
+      const skillOutcome = first.outcomes.find((o) => o.id === "shared-skill");
+      assert.equal(skillOutcome?.outcome, "manual_required");
+      assert.match(skillOutcome?.detail ?? "", /Skipped user-level shared Skill/);
+      assert.equal(skillOutcome?.manualCommand, "ac setup --apply --with-skill");
+      assert.equal(skillOutcome?.pathVisibility, "local-only");
+      assert.ok(skillOutcome?.uninstallNote);
 
       assert.equal(existsSync(join(repo, ".agentcarry", "project.toml")), true);
       assert.equal(existsSync(join(repo, ".claude", "settings.local.json")), true);
@@ -113,22 +121,37 @@ describe("AC-015: ac setup read-only detection and safe onboarding apply", () =>
       assert.equal(existsSync(join(repo, ".cursor", "mcp.json")), true);
       assert.equal(existsSync(join(repo, ".cursor", "rules", "agentcarry.mdc")), true);
       assert.equal(existsSync(join(repo, "AGENTS.md")), true);
-      assert.equal(existsSync(join(fakeHome, ".agents", "skills", "agentcarry", "SKILL.md")), true);
       // Never auto-edits global Codex config
       assert.equal(existsSync(join(fakeHome, ".codex", "config.toml")), false);
 
-      // Re-running applySetup must be 100% idempotent
+      // Explicit authorization writes the shared Skill safely.
       const second = applySetup({
         cwd: repo,
         homeDir: fakeHome,
         agentCarryHomeDir: fakeAcHome,
         pathEnv: fakeBin,
+        skillWriteApproved: true,
       });
 
       assert.equal(second.failedCount, 0);
-      assert.equal(second.appliedCount, 0);
-      assert.equal(second.skippedCount, 6);
+      assert.equal(second.appliedCount, 1);
+      assert.equal(second.skippedCount, 5);
       assert.equal(second.manualCount, 1);
+      assert.equal(existsSync(join(fakeHome, ".agents", "skills", "agentcarry", "SKILL.md")), true);
+
+      // Re-running applySetup must be 100% idempotent
+      const third = applySetup({
+        cwd: repo,
+        homeDir: fakeHome,
+        agentCarryHomeDir: fakeAcHome,
+        pathEnv: fakeBin,
+        skillWriteApproved: true,
+      });
+
+      assert.equal(third.failedCount, 0);
+      assert.equal(third.appliedCount, 0);
+      assert.equal(third.skippedCount, 6);
+      assert.equal(third.manualCount, 1);
     } finally {
       rmSync(repo, { recursive: true, force: true });
       rmSync(fakeHome, { recursive: true, force: true });

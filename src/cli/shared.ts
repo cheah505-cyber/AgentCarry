@@ -87,7 +87,7 @@ export interface CliIo {
   /** Optional interactive TTY flag override for deterministic setup wizard tests. */
   readonly isInteractiveTty?: boolean;
   /** Optional interactive line-reader callback for deterministic setup [y/N] tests. */
-  readonly promptInteractiveLine?: (prompt: string) => string;
+  readonly promptInteractiveLine?: (prompt: string) => string | null;
   /** Optional test double for the Linux desktop approval dialog (never uses a shell). */
   readonly dialogRunner?: DialogRunner;
   /** Optional test override for desktop session detection (platform/DISPLAY/WAYLAND_DISPLAY/PATH). */
@@ -184,10 +184,13 @@ export function defaultConfirmHumanApproval(request: HumanApprovalRequest, io: C
     }
   }
 
-  const buf = Buffer.alloc(64);
+  const buf = Buffer.alloc(1);
   let text = "";
+  let totalBytes = 0;
+  let sawNewline = false;
+  let truncated = false;
   try {
-    while (text.length < 64) {
+    while (totalBytes < 64) {
       let bytesRead = 0;
       try {
         bytesRead = readSync(readFd, buf, 0, 1, null);
@@ -205,12 +208,41 @@ export function defaultConfirmHumanApproval(request: HumanApprovalRequest, io: C
       if (bytesRead === 0) {
         break;
       }
+      totalBytes += bytesRead;
       const ch = buf.toString("utf8", 0, 1);
       if (ch === "\n") {
+        sawNewline = true;
         break;
       }
       if (ch !== "\r") {
         text += ch;
+      }
+    }
+    if (!sawNewline && totalBytes >= 64) {
+      truncated = true;
+      // Drain remainder of overlong line up to LF/EOF (64 KiB / 250ms bounded) so unconsumed tail
+      // bytes can never leak into a subsequent TTY prompt (closes R3 H-03 / R4 C-05).
+      let drained = 0;
+      const drainDeadline = Date.now() + 250;
+      while (drained < 65536 && Date.now() < drainDeadline) {
+        let bytesRead = 0;
+        try {
+          bytesRead = readSync(readFd, buf, 0, 1, null);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | undefined)?.code;
+          if (code === "EAGAIN" || code === "EWOULDBLOCK" || code === "EINTR") {
+            sleepSyncMs(15);
+            continue;
+          }
+          break;
+        }
+        if (bytesRead === 0) {
+          break;
+        }
+        drained += bytesRead;
+        if (buf[0] === 0x0a) {
+          break;
+        }
       }
     }
   } finally {
@@ -223,7 +255,7 @@ export function defaultConfirmHumanApproval(request: HumanApprovalRequest, io: C
     }
   }
 
-  const approved = text.trim() === "APPROVE";
+  const approved = !truncated && sawNewline && text.trim() === "APPROVE";
   if (!approved) {
     io.stderr(`Human policy approval declined for ${request.action}.\n`);
   }
@@ -254,10 +286,13 @@ export function readInteractiveTtyLine(prompt: string, io: CliIo): string | null
     }
   }
 
-  const buf = Buffer.alloc(64);
+  const buf = Buffer.alloc(1);
   let text = "";
+  let totalBytes = 0;
+  let sawNewline = false;
+  let truncated = false;
   try {
-    while (text.length < 64) {
+    while (totalBytes < 64) {
       let bytesRead = 0;
       try {
         bytesRead = readSync(readFd, buf, 0, 1, null);
@@ -267,17 +302,46 @@ export function readInteractiveTtyLine(prompt: string, io: CliIo): string | null
           sleepSyncMs(15);
           continue;
         }
-        return "";
+        return null;
       }
       if (bytesRead === 0) {
         break;
       }
+      totalBytes += bytesRead;
       const ch = buf.toString("utf8", 0, 1);
       if (ch === "\n") {
+        sawNewline = true;
         break;
       }
       if (ch !== "\r") {
         text += ch;
+      }
+    }
+    if (!sawNewline && totalBytes >= 64) {
+      truncated = true;
+      // Drain remainder of overlong line up to LF/EOF (64 KiB / 250ms bounded) so unconsumed tail
+      // bytes can never leak into a subsequent prompt in interactive loops (closes R3 H-03 / R4 C-05).
+      let drained = 0;
+      const drainDeadline = Date.now() + 250;
+      while (drained < 65536 && Date.now() < drainDeadline) {
+        let bytesRead = 0;
+        try {
+          bytesRead = readSync(readFd, buf, 0, 1, null);
+        } catch (err) {
+          const code = (err as NodeJS.ErrnoException | undefined)?.code;
+          if (code === "EAGAIN" || code === "EWOULDBLOCK" || code === "EINTR") {
+            sleepSyncMs(15);
+            continue;
+          }
+          break;
+        }
+        if (bytesRead === 0) {
+          break;
+        }
+        drained += bytesRead;
+        if (buf[0] === 0x0a) {
+          break;
+        }
       }
     }
   } finally {
@@ -288,6 +352,9 @@ export function readInteractiveTtyLine(prompt: string, io: CliIo): string | null
         // Ignore close errors.
       }
     }
+  }
+  if (truncated || !sawNewline) {
+    return null;
   }
   return text.trim();
 }

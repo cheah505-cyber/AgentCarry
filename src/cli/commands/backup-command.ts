@@ -180,7 +180,7 @@ export async function runBackupCliAsync(
               ? "repo not initialized (no project.toml)"
               : "standalone (not inside Git repo)";
       const lines = [
-        "AgentCarry Backup Verification: OK",
+        "AgentCarry Backup Verification: OK (paired manifest integrity; origin not cryptographically signed)",
         `  Backup:    ${sanitizeTerminalInline(result.backupPath)}`,
         `  Manifest:  ${sanitizeTerminalInline(result.manifestPath)}`,
         `  Project:   ${sanitizeTerminalInline(result.manifest.projectId)} (${sanitizeTerminalInline(result.manifest.slug)})`,
