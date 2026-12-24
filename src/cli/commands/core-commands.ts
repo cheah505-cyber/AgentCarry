@@ -1,15 +1,19 @@
 import { parseArgs } from "node:util";
 
 import {
-  MAX_TOKEN_BUDGET,
-  MIN_TOKEN_BUDGET,
   exportProjectIndex,
   initProject,
   primeScope,
   primeScopedL2RulesPage,
 } from "../../core/index.js";
 import { scanFieldsForSecrets } from "../../security/index.js";
-import { emitInvalidArgsError, parseBudgetFlag, rejectEmptyStringFlags, type CliIo } from "../shared.js";
+import {
+  emitInvalidArgsError,
+  parseBudgetFlag,
+  rejectEmptyStringFlags,
+  sanitizeCliErrorMessage,
+  type CliIo,
+} from "../shared.js";
 
 const INIT_HELP_TEXT = `Usage: ac init [options]
 
@@ -21,6 +25,7 @@ Options:
   --home <path>      Override AgentCarry home directory (default: $AGENTCARRY_HOME or ~/.agentcarry)
   --slug <name>      Override project slug when creating a new manifest
   --budget <tokens>  Override default L1 token budget when creating a new manifest (default: 2400)
+  --local-only       Exclude /.agentcarry/ in .git/info/exclude so git status stays clean (refuses if already tracked)
   --json             Emit machine-readable JSON output
   -h, --help         Show init help
 `;
@@ -69,6 +74,7 @@ export function handleInitCommand(args: readonly string[], io: CliIo): number {
         home: { type: "string" },
         slug: { type: "string" },
         budget: { type: "string" },
+        "local-only": { type: "boolean", default: false },
         json: { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
@@ -82,27 +88,32 @@ export function handleInitCommand(args: readonly string[], io: CliIo): number {
     return 0;
   }
 
+  const initFlagSecrets = scanFieldsForSecrets({
+    ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+    ...(typeof parsed.values.home === "string" ? { home: parsed.values.home } : {}),
+    ...(typeof parsed.values.slug === "string" ? { slug: parsed.values.slug } : {}),
+    ...(typeof parsed.values.budget === "string" ? { budget: parsed.values.budget } : {}),
+  });
+  if (initFlagSecrets.length > 0) {
+    io.stderr(
+      `ac init blocked: high-confidence secret pattern detected (${initFlagSecrets
+        .map((f) => `${f.ruleId}@${f.field}`)
+        .join(", ")}). Plaintext secrets are never displayed or stored.\n`,
+    );
+    return 2;
+  }
+
   if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "slug"], io)) {
     return 2;
   }
 
   let tokenBudget: number | undefined;
   if (typeof parsed.values.budget === "string") {
-    if (!/^\d+$/.test(parsed.values.budget)) {
-      io.stderr(`Invalid --budget value: "${parsed.values.budget}" (must be a positive integer)\n`);
+    const validated = parseBudgetFlag(parsed.values.budget, io);
+    if (validated === null) {
       return 2;
     }
-    tokenBudget = Number(parsed.values.budget);
-    if (
-      !Number.isSafeInteger(tokenBudget) ||
-      tokenBudget < MIN_TOKEN_BUDGET ||
-      tokenBudget > MAX_TOKEN_BUDGET
-    ) {
-      io.stderr(
-        `Invalid --budget value: "${parsed.values.budget}" (must be within ${MIN_TOKEN_BUDGET}..${MAX_TOKEN_BUDGET})\n`,
-      );
-      return 2;
-    }
+    tokenBudget = validated;
   }
 
   try {
@@ -111,6 +122,7 @@ export function handleInitCommand(args: readonly string[], io: CliIo): number {
       ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
       ...(typeof parsed.values.slug === "string" ? { slug: parsed.values.slug } : {}),
       ...(tokenBudget !== undefined ? { tokenBudget } : {}),
+      ...(parsed.values["local-only"] === true ? { localOnly: true } : {}),
     });
 
     if (parsed.values.json) {
@@ -122,6 +134,13 @@ export function handleInitCommand(args: readonly string[], io: CliIo): number {
           `  Scope:    ${result.scopeId} (${result.gitRef})`,
           `  Worktree: ${result.worktreePath}`,
           `  Manifest: ${result.manifestPath} (${result.manifestCreated ? "created" : "existing"})`,
+          ...(result.localOnly
+            ? [
+                result.gitExcludeUpdated
+                  ? `  Local-only: enabled (updated ${sanitizeCliErrorMessage(result.gitExcludePath ?? ".git/info/exclude")})`
+                  : "  Local-only: enabled (already ignored by Git)",
+              ]
+            : []),
           `  State DB: ${result.dbPath}`,
           "",
         ].join("\n"),
@@ -129,7 +148,7 @@ export function handleInitCommand(args: readonly string[], io: CliIo): number {
     }
     return 0;
   } catch (error) {
-    io.stderr(`ac init failed: ${(error as Error).message}\n`);
+    io.stderr(`ac init failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
     return 1;
   }
 }

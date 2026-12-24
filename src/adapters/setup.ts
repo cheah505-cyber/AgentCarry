@@ -9,6 +9,7 @@ import {
   ScopeNotInitializedError,
   buildSanitizedGitEnv,
   initProject,
+  inspectLocalOnlyGitState,
   isPathInsideRoot,
   primeScope,
   publishFileExclusiveUnderRoot,
@@ -89,6 +90,21 @@ export const SUPPORTED_SETUP_HOSTS: readonly SetupHostId[] = [
   "grok-build",
 ];
 
+export const SUPPORTED_SETUP_PROFILES = ["minimal", "repo"] as const;
+export type SetupProfile = (typeof SUPPORTED_SETUP_PROFILES)[number];
+
+export function validateSetupProfile(raw?: string): SetupProfile {
+  if (raw === undefined) {
+    return "repo";
+  }
+  if (raw === "minimal" || raw === "repo") {
+    return raw;
+  }
+  throw new Error(
+    `Invalid setup profile "${sanitizeSafeErrorMessage(raw)}". Supported profiles: ${SUPPORTED_SETUP_PROFILES.join(", ")}.`,
+  );
+}
+
 export type SetupActionStatus =
   | "ready_to_apply"
   | "already_configured"
@@ -160,11 +176,13 @@ export interface SetupPlanAction {
   readonly authorizedRoot?: string;
   readonly relativeTarget?: string;
   readonly expectedSnapshot?: ExistingFileSnapshot;
+  readonly localOnlyInit?: boolean;
   readonly nativeBinaryPath?: string;
   readonly nativeBinaryIdentity?: NativeBinaryIdentity;
 }
 
 export interface SetupInspectResult {
+  readonly profile: SetupProfile;
   readonly repository: SetupRepositoryStatus;
   readonly detectedHosts: readonly DetectedHostStatus[];
   readonly selectedHosts: readonly SetupHostId[];
@@ -172,6 +190,7 @@ export interface SetupInspectResult {
   readonly actions: readonly SetupPlanAction[];
   /** Internal binding metadata so `applySetup({ approvedPlan })` rejects mismatched parameters (R2-H1/R3-L4). */
   readonly planBinding?: {
+    readonly profile: SetupProfile;
     readonly cwd: string;
     readonly command: string;
     readonly homeDir: string;
@@ -240,6 +259,8 @@ export interface SetupOptions {
   readonly platform?: NodeJS.Platform;
   readonly env?: NodeJS.ProcessEnv;
   readonly command?: string;
+  /** Deployment profile: `repo` (default full repo configs) or `minimal` (local-only init, zero tracked repo edits). */
+  readonly profile?: SetupProfile;
   readonly hosts?: readonly SetupHostId[];
   readonly includeInit?: boolean;
   readonly includeSkill?: boolean;
@@ -393,6 +414,9 @@ function uninstallNoteForAction(
 ): string {
   switch (action.kind) {
     case "init_repo":
+      if (action.localOnlyInit === true) {
+        return "Preserved by 'ac setup --uninstall' (keeps project identity, .git/info/exclude rule, and local SQLite state; remove .agentcarry/ and the managed block in .git/info/exclude manually only to detach).";
+      }
       return "Preserved by 'ac setup --uninstall' (keeps project identity and local SQLite state; remove .agentcarry/project.toml manually only to detach).";
     case "write_agents_bridge":
     case "merge_agents_bridge":
@@ -502,6 +526,10 @@ function annotateSetupActions(
 
   for (let i = 0; i < actions.length; i += 1) {
     const action = actions[i]!;
+    if (action.kind === "init_repo" && action.localOnlyInit === true && action.status !== "blocked") {
+      visibilityByIndex.set(i, "local-only");
+      continue;
+    }
     const isInRepo =
       resolvedRepoRoot !== undefined &&
       isPathInsideRoot(resolve(action.targetPath), resolvedRepoRoot);
@@ -821,6 +849,7 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
   const pathEnv = options.pathEnv ?? process.env.PATH ?? "";
   const pathextEnv = options.pathextEnv ?? process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM";
   const command = assertValidSetupCommand(options.command);
+  const profile = validateSetupProfile(options.profile);
   const includeInit = options.includeInit ?? true;
   const includeSkill = options.includeSkill ?? true;
   const includeGlobal = options.includeGlobal ?? false;
@@ -858,6 +887,57 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
         status: "blocked",
         summary: "Current directory is not inside a Git repository; run inside a Git repo to initialize.",
       });
+    } else if (profile === "minimal") {
+      let localOnlyState: { readonly trackedPaths: readonly string[]; readonly ignoredByGit: boolean } | null = null;
+      let probeError: string | null = null;
+      try {
+        localOnlyState = inspectLocalOnlyGitState(repository.repoRoot!);
+      } catch (error) {
+        probeError = error instanceof Error ? error.message : String(error);
+      }
+
+      if (probeError !== null || localOnlyState === null) {
+        actions.push({
+          id: "init-repo",
+          kind: "init_repo",
+          scope: "repo",
+          targetPath: join(repository.repoRoot!, ".agentcarry", "project.toml"),
+          status: "blocked",
+          summary: `Unable to inspect Git ignore/index state for --profile minimal: ${probeError ?? "unknown error"}`,
+        });
+      } else if (localOnlyState.trackedPaths.length > 0) {
+        actions.push({
+          id: "init-repo",
+          kind: "init_repo",
+          scope: "repo",
+          targetPath: join(repository.repoRoot!, ".agentcarry", "project.toml"),
+          status: "blocked",
+          summary: `Cannot apply --profile minimal (--local-only): tracked/staged path(s) already exist in Git index (${localOnlyState.trackedPaths.join(", ")}). Untrack them explicitly or use --profile repo.`,
+        });
+      } else if (repository.initialized && repository.scopeBound && localOnlyState.ignoredByGit) {
+        actions.push({
+          id: "init-repo",
+          kind: "init_repo",
+          scope: "repo",
+          targetPath: join(repository.repoRoot!, ".agentcarry", "project.toml"),
+          status: "already_configured",
+          summary: `Repository initialized (local-only via .git/info/exclude) and bound to scope ${repository.scopeId}.`,
+          localOnlyInit: true,
+        });
+      } else {
+        actions.push({
+          id: "init-repo",
+          kind: "init_repo",
+          scope: "repo",
+          targetPath: join(repository.repoRoot!, ".agentcarry", "project.toml"),
+          status: "ready_to_apply",
+          summary: repository.initialized
+            ? "Exclude /.agentcarry/ in .git/info/exclude and bind current worktree/branch scope (local-only)."
+            : "Initialize .agentcarry/project.toml (local-only via .git/info/exclude) and bind current Git worktree/branch scope.",
+          manualCommand: "ac init --local-only",
+          localOnlyInit: true,
+        });
+      }
     } else if (repository.initialized && repository.scopeBound) {
       actions.push({
         id: "init-repo",
@@ -935,9 +1015,9 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
 
   const repoRoot = repository.repoRoot;
 
-  // Always plan AGENTS.md continuity bridge for any Git repo when at least one host is selected
-  // (covers Claude Code / Cursor-only machines too, fixing earlier branch omission).
-  if (repoRoot && selectedHosts.length > 0) {
+  // Always plan AGENTS.md continuity bridge for any Git repo in `repo` profile when at least
+  // one host is selected (`minimal` profile skips all tracked repo-level bridges/configs).
+  if (profile === "repo" && repoRoot && selectedHosts.length > 0) {
     const rel = "AGENTS.md";
     const targetPath = join(repoRoot, rel);
     const presence = probeRepoFilePresence(repoRoot, rel);
@@ -1004,7 +1084,7 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
   }
 
   for (const hostId of selectedHosts) {
-    if (hostId === "claude-code" && repoRoot) {
+    if (profile === "repo" && hostId === "claude-code" && repoRoot) {
       const rel = ".claude/settings.local.json";
       const targetPath = join(repoRoot, ".claude", "settings.local.json");
       const presence = probeRepoFilePresence(repoRoot, rel);
@@ -1077,7 +1157,7 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
       }
     }
 
-    if (hostId === "cursor" && repoRoot) {
+    if (profile === "repo" && hostId === "cursor" && repoRoot) {
       const mcpRel = ".cursor/mcp.json";
       const mcpPath = join(repoRoot, ".cursor", "mcp.json");
       const mcpPresence = probeRepoFilePresence(repoRoot, mcpRel);
@@ -1200,7 +1280,7 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
       }
     }
 
-    if (hostId === "gemini-cli" && repoRoot) {
+    if (profile === "repo" && hostId === "gemini-cli" && repoRoot) {
       const rel = ".gemini/settings.json";
       const targetPath = join(repoRoot, ".gemini", "settings.json");
       const presence = probeRepoFilePresence(repoRoot, rel);
@@ -1294,7 +1374,7 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
       }
     }
 
-    if (isNativeGlobalMcpHost(hostId)) {
+    if (isNativeGlobalMcpHost(hostId) && (profile === "repo" || includeGlobal || probeGlobalHosts)) {
       const hasRepoAdapter = hostId === "claude-code" || hostId === "gemini-cli";
       const hostInfo = detectedById.get(hostId);
       const addSpec = getNativeMcpAddArgs(hostId, command);
@@ -1420,7 +1500,7 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
       }
     }
 
-    if (hostId === "omp") {
+    if (profile === "repo" && hostId === "omp") {
       actions.push({
         id: "host-omp-global-mcp",
         kind: "manual_host_config",
@@ -1434,7 +1514,7 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
       });
     }
 
-    if (hostId === "hermes") {
+    if (profile === "repo" && hostId === "hermes") {
       actions.push({
         id: "host-hermes-global-mcp",
         kind: "manual_host_config",
@@ -1448,7 +1528,7 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
       });
     }
 
-    if (hostId === "openclaw") {
+    if (profile === "repo" && hostId === "openclaw") {
       actions.push({
         id: "host-openclaw-global-mcp",
         kind: "manual_host_config",
@@ -1477,12 +1557,14 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
   );
 
   return {
+    profile,
     repository,
     detectedHosts,
     selectedHosts,
     sharedSkill: skillProbe.status,
     actions: annotateSetupActions(actions, repoRoot, skillProbe.status.state),
     planBinding: {
+      profile,
       cwd,
       command,
       homeDir,
@@ -1544,6 +1626,7 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
   assertNoSecretInSetupPath(options.agentCarryHomeDir, "--home");
   const cwd = resolve(options.cwd ?? process.cwd());
   const command = assertValidSetupCommand(options.command);
+  const profile = validateSetupProfile(options.profile);
   const homeDir = resolve(options.homeDir ?? homedir());
   if (options.approvedPlan !== undefined) {
     const binding = options.approvedPlan.planBinding;
@@ -1554,6 +1637,8 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
     );
     if (
       !binding ||
+      options.approvedPlan.profile !== profile ||
+      binding.profile !== profile ||
       binding.cwd !== cwd ||
       binding.command !== command ||
       binding.homeDir !== homeDir ||
@@ -1682,16 +1767,21 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
         outcome: "manual_required",
         detail:
           "Skipped user-level shared Skill in non-interactive/unapproved mode ([local-only] path outside repo); run interactively or pass --with-skill to install.",
-        manualCommand: "ac setup --apply --with-skill",
+        manualCommand:
+          inspect.profile === "minimal"
+            ? "ac setup --apply --profile minimal --with-skill"
+            : "ac setup --apply --with-skill",
       });
       continue;
     }
 
     if (action.kind === "init_repo") {
       try {
+        const useLocalOnly = action.localOnlyInit === true || inspect.profile === "minimal";
         const initRes = initProject({
           cwd: inspect.planBinding?.canonicalRepoRoot ?? inspect.repository.cwd,
           ...(options.agentCarryHomeDir ? { homeDir: options.agentCarryHomeDir } : {}),
+          ...(useLocalOnly ? { localOnly: true } : {}),
         });
         appliedCount += 1;
         outcomes.push({
@@ -1699,7 +1789,9 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
           kind: action.kind,
           targetPath: initRes.manifestPath,
           outcome: "applied",
-          detail: `Initialized project ${initRes.projectId} (scope=${initRes.scopeId}).`,
+          detail: useLocalOnly
+            ? `Initialized project ${initRes.projectId} (scope=${initRes.scopeId}, local-only via .git/info/exclude ${initRes.gitExcludeUpdated ? "updated" : "already ignored"}).`
+            : `Initialized project ${initRes.projectId} (scope=${initRes.scopeId}).`,
         });
       } catch (error) {
         repoInitFailed = true;
@@ -1965,6 +2057,8 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
   const pathEnv = options.pathEnv ?? process.env.PATH ?? "";
   const pathextEnv = options.pathextEnv ?? process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM";
   const command = assertValidSetupCommand(options.command);
+  const validatedProfile =
+    options.profile !== undefined ? validateSetupProfile(options.profile) : undefined;
   const includeGlobal = options.includeGlobal ?? false;
   if (options.approvedPlan !== undefined) {
     const binding = options.approvedPlan.planBinding;
@@ -1975,6 +2069,8 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
     );
     if (
       !binding ||
+      binding.profile !== options.approvedPlan.profile ||
+      (validatedProfile !== undefined && binding.profile !== validatedProfile) ||
       binding.cwd !== cwd ||
       binding.command !== command ||
       binding.homeDir !== homeDir ||
@@ -2469,6 +2565,7 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
 /** Strips internal write buffers/snapshots and redacts secret patterns before JSON output (R2-H7). */
 export function sanitizeSetupInspectForJson(inspect: SetupInspectResult): Record<string, unknown> {
   return {
+    profile: inspect.profile,
     repository: {
       cwd: sanitizeSafeErrorMessage(inspect.repository.cwd),
       isGitRepo: inspect.repository.isGitRepo,

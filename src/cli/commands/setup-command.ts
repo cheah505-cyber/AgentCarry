@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 
 import {
   SUPPORTED_SETUP_HOSTS,
+  SUPPORTED_SETUP_PROFILES,
   applySetup,
   inspectSetup,
   isNativeGlobalMcpHost,
@@ -11,6 +12,7 @@ import {
   type SetupApplyResult,
   type SetupHostId,
   type SetupInspectResult,
+  type SetupProfile,
   type SetupUninstallResult,
 } from "../../adapters/index.js";
 import { scanTextForSecrets } from "../../security/index.js";
@@ -26,16 +28,20 @@ import {
 } from "../shared.js";
 
 const SETUP_HELP = `Usage:
-  ac setup [--cwd <path>] [--home <path>] [--host <id> ...] [--apply] [--global] [--uninstall]
-           [--no-init] [--no-skill | --with-skill] [--command <cmd>] [--json]
+  ac setup [--cwd <path>] [--home <path>] [--profile minimal|repo] [--host <id> ...] [--apply]
+           [--global] [--uninstall] [--no-init] [--no-skill | --with-skill] [--command <cmd>] [--json]
 
 Description:
   Detects repository initialization state, installed AI coding hosts on this machine,
   and the universal AgentCarry SKILL.md status, then shows the minimal onboarding plan.
 
+  - Profiles:
+      repo     (default) Initialize repo + AGENTS.md bridge + repo-local host configs
+      minimal  Zero-repo-pollution mode: runs local-only init (.git/info/exclude) and skips
+               AGENTS.md and repo-local host configs so git status stays empty
   - Non-interactive / --json: strictly read-only by default.
   - Interactive TTY (bare "ac setup"): previews the full plan (including detected native
-    global host MCP registrations) and asks one [y/N] confirmation (default N = zero writes).
+    global host MCP registrations in repo profile) and asks one [y/N] confirmation (default N = zero writes).
   - Pass --apply to safely create or losslessly merge repo configs (AGENTS.md marker block
     and strict JSON hooks/MCP) with automatic backups under ~/.agentcarry/backups/setup/.
   - Pass --apply --global (interactive TTY confirmation required) to also register AgentCarry
@@ -49,9 +55,13 @@ Description:
 Supported --host values:
   ${SUPPORTED_SETUP_HOSTS.join(", ")}
 
+Supported --profile values:
+  ${SUPPORTED_SETUP_PROFILES.join(", ")}
+
 Options:
   --cwd <path>       Target repository directory (defaults to current working directory)
   --home <path>      Override AgentCarry home directory (backups & SQLite state)
+  --profile <name>   Deployment profile: minimal | repo (default: repo; incompatible with --uninstall)
   --host <id>        Explicitly select host(s) to configure (repeatable)
   --apply            Apply ready_to_apply actions safely (backups saved before modifying files)
   --global           Include detected native global host MCP CLIs (requires interactive TTY)
@@ -75,6 +85,7 @@ function formatInspectText(result: SetupInspectResult, interactivePreview = fals
   lines.push("");
 
   lines.push("Repository:");
+  lines.push(`  - Profile: ${result.profile}`);
   if (!result.repository.isGitRepo) {
     lines.push(`  - Status: NOT a Git repository (${sanitizeCliErrorMessage(result.repository.cwd)})`);
   } else {
@@ -128,8 +139,9 @@ function formatInspectText(result: SetupInspectResult, interactivePreview = fals
     const readyCount = result.actions.filter((a) => a.status === "ready_to_apply").length;
     lines.push("");
     if (readyCount > 0) {
+      const profileSuffix = result.profile === "minimal" ? " --profile minimal" : "";
       lines.push(
-        `Next step: run "ac setup --apply" to safely apply ${readyCount} ready action(s) (add --global in an interactive TTY to configure global host MCPs).`,
+        `Next step: run "ac setup --apply${profileSuffix}" to safely apply ${readyCount} ready action(s) (add --global in an interactive TTY to configure global host MCPs).`,
       );
     } else {
       lines.push('Next step: run "ac prime --changed" to verify your scoped continuity brief.');
@@ -213,7 +225,13 @@ function formatApplyText(result: SetupApplyResult): string {
     );
   }
   lines.push("");
-  lines.push("Undo repo changes: ac setup --uninstall");
+  if (result.inspect.profile === "minimal") {
+    lines.push(
+      "Detach local-only setup: remove .agentcarry/ and the AgentCarry block in .git/info/exclude manually (SQLite state under ~/.agentcarry/ is preserved).",
+    );
+  } else {
+    lines.push("Undo repo changes: ac setup --uninstall");
+  }
   lines.push("");
   if (result.failedCount === 0) {
     lines.push('Next step: run "ac prime --changed" to start your first scoped session.');
@@ -249,6 +267,7 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
       options: {
         cwd: { type: "string" },
         home: { type: "string" },
+        profile: { type: "string" },
         host: { type: "string", multiple: true },
         apply: { type: "boolean", default: false },
         global: { type: "boolean", default: false },
@@ -272,13 +291,10 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
     return 0;
   }
 
-  if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "command"], io)) {
-    return 2;
-  }
-
   for (const [flagName, flagVal] of [
     ["--cwd", parsed.values.cwd],
     ["--home", parsed.values.home],
+    ["--profile", parsed.values.profile],
   ] as const) {
     if (flagVal !== undefined && scanTextForSecrets(flagVal).length > 0) {
       io.stderr(`Invalid ${flagName} value: contains a high-confidence secret pattern.\n`);
@@ -286,8 +302,29 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
     }
   }
 
+  if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "command", "profile"], io)) {
+    return 2;
+  }
+
+  let profile: SetupProfile = "repo";
+  if (parsed.values.profile !== undefined) {
+    const trimmedProfile = parsed.values.profile.trim();
+    if (trimmedProfile !== "minimal" && trimmedProfile !== "repo") {
+      io.stderr(
+        `Invalid --profile value: "${sanitizeCliErrorMessage(parsed.values.profile)}". Supported profiles: ${SUPPORTED_SETUP_PROFILES.join(", ")}\n`,
+      );
+      return 2;
+    }
+    profile = trimmedProfile;
+  }
+
   if (parsed.values.apply && parsed.values.uninstall) {
     io.stderr('Cannot combine --apply and --uninstall in the same "ac setup" invocation.\n');
+    return 2;
+  }
+
+  if (parsed.values.uninstall && parsed.values.profile !== undefined) {
+    io.stderr('Cannot combine --profile and --uninstall in the same "ac setup" invocation.\n');
     return 2;
   }
 
@@ -331,6 +368,7 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
     ...(parsed.values.cwd ? { cwd: parsed.values.cwd } : {}),
     ...(parsed.values.home ? { agentCarryHomeDir: parsed.values.home } : {}),
     ...(validatedCommand ? { command: validatedCommand } : {}),
+    profile,
     ...(hosts.length > 0 ? { hosts } : {}),
     includeInit: !parsed.values["no-init"],
     includeSkill: !parsed.values["no-skill"],
@@ -435,10 +473,11 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
 
     if (!parsed.values.apply) {
       if (interactiveTty) {
+        const interactiveIncludeGlobal = profile === "repo" || Boolean(parsed.values.global);
         const preview = inspectSetup({
           ...setupOptions,
-          includeGlobal: true,
-          probeGlobalHosts: true,
+          includeGlobal: interactiveIncludeGlobal,
+          probeGlobalHosts: interactiveIncludeGlobal,
         });
         const readyActions = preview.actions.filter((a) => a.status === "ready_to_apply");
         const blockedCount = preview.actions.filter((a) => a.status === "blocked").length;
@@ -493,9 +532,9 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
         }
         const applied = applySetup({
           ...setupOptions,
-          includeGlobal: true,
-          probeGlobalHosts: true,
-          globalWriteApproved: true,
+          includeGlobal: interactiveIncludeGlobal,
+          probeGlobalHosts: interactiveIncludeGlobal,
+          ...(interactiveIncludeGlobal ? { globalWriteApproved: true } : {}),
           approvedPlan: preview,
           skillWriteApproved,
         });

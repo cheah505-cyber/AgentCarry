@@ -273,6 +273,7 @@ export interface RegularFileReadResult {
   readonly dev: number;
   readonly ino: number;
   readonly size: number;
+  readonly mode: number;
 }
 
 function readBoundedBytesFromFd(
@@ -323,6 +324,7 @@ function readBoundedBytesFromFd(
     dev: Number(stat.dev),
     ino: Number(stat.ino),
     size: offset,
+    mode: stat.mode & 0o777,
   };
 }
 

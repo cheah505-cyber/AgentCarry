@@ -268,11 +268,13 @@ export {
 } from "./coldread.js";
 export {
   SUPPORTED_SETUP_HOSTS,
+  SUPPORTED_SETUP_PROFILES,
   applySetup,
   findExecutableOnPath,
   inspectSetup,
   sanitizeSetupInspectForJson,
   uninstallSetup,
+  validateSetupProfile,
   type DetectedHostStatus,
   type SetupActionKind,
   type SetupActionStatus,
@@ -283,6 +285,7 @@ export {
   type SetupOptions,
   type SetupPathVisibility,
   type SetupPlanAction,
+  type SetupProfile,
   type SetupRepositoryStatus,
   type SetupSelfCheckSummary,
   type SetupSharedSkillStatus,

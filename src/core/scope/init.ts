@@ -16,8 +16,13 @@ import {
   createManifestExclusive,
   readExistingManifest,
   validateProjectId,
+  validateTokenBudget,
   type ProjectManifest,
 } from "./manifest.js";
+import {
+  ensureLocalOnlyGitExcludeWithRollback,
+  type EnsureLocalOnlyExcludeResult,
+} from "./local-exclude.js";
 import {
   PathEscapeError,
   assertNoSymlinkSegments,
@@ -30,6 +35,8 @@ export interface InitProjectOptions {
   readonly homeDir?: string;
   readonly slug?: string;
   readonly tokenBudget?: number;
+  /** When true, writes `/.agentcarry/` to `<commonGitDir>/info/exclude` so `git status --porcelain` stays empty. */
+  readonly localOnly?: boolean;
   readonly actor?: ActorContext;
 }
 
@@ -48,6 +55,9 @@ export interface InitProjectResult {
   readonly manifestCreated: boolean;
   readonly projectCreated: boolean;
   readonly scopeCreated: boolean;
+  readonly localOnly?: boolean;
+  readonly gitExcludePath?: string;
+  readonly gitExcludeUpdated?: boolean;
 }
 
 export class ScopeNotInitializedError extends Error {
@@ -106,7 +116,20 @@ export function initProject(options: InitProjectOptions = {}): InitProjectResult
   let manifest: ProjectManifest;
   let manifestCreated = false;
 
+  // Validate caller options before touching .git/info/exclude so invalid inputs leave zero side effects (M-4).
+  resolveAgentCarryHome(options.homeDir);
   const existing = readExistingManifest(git.worktreePath);
+  if (!existing && options.tokenBudget !== undefined) {
+    validateTokenBudget(options.tokenBudget);
+  }
+
+  let excludeResult: EnsureLocalOnlyExcludeResult | undefined;
+  let excludeRollback: (() => void) | undefined;
+  if (options.localOnly === true) {
+    const excludeAttempt = ensureLocalOnlyGitExcludeWithRollback(git);
+    excludeResult = excludeAttempt.result;
+    excludeRollback = excludeAttempt.rollback;
+  }
   if (existing) {
     manifestPath = existing.manifestPath;
     manifest = existing.manifest;
@@ -122,13 +145,21 @@ export function initProject(options: InitProjectOptions = {}): InitProjectResult
       manifestCreated = true;
     } catch (error) {
       if ((error as NodeJS.ErrnoException)?.code === "EEXIST") {
-        const winner = readExistingManifest(git.worktreePath);
+        let winner: ReturnType<typeof readExistingManifest>;
+        try {
+          winner = readExistingManifest(git.worktreePath);
+        } catch (readErr) {
+          excludeRollback?.();
+          throw readErr;
+        }
         if (!winner) {
+          excludeRollback?.();
           throw error;
         }
         manifestPath = winner.manifestPath;
         manifest = winner.manifest;
       } else {
+        excludeRollback?.();
         throw error;
       }
     }
@@ -199,6 +230,13 @@ export function initProject(options: InitProjectOptions = {}): InitProjectResult
       manifestCreated,
       projectCreated,
       scopeCreated,
+      ...(excludeResult
+        ? {
+            localOnly: true,
+            gitExcludePath: excludeResult.excludePath,
+            gitExcludeUpdated: excludeResult.updated,
+          }
+        : {}),
     };
   } finally {
     db.close();

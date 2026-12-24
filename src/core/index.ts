@@ -215,6 +215,18 @@ export {
   type InitProjectResult,
 } from "./scope/init.js";
 export {
+  LOCAL_ONLY_EXCLUDE_END_MARKER,
+  LOCAL_ONLY_EXCLUDE_PATTERN,
+  LOCAL_ONLY_EXCLUDE_START_MARKER,
+  LocalOnlyExcludeError,
+  MAX_GIT_EXCLUDE_BYTES,
+  ensureLocalOnlyGitExclude,
+  inspectLocalOnlyGitState,
+  type EnsureLocalOnlyExcludeResult,
+  type LocalOnlyExcludeErrorCode,
+  type LocalOnlyGitState,
+} from "./scope/local-exclude.js";
+export {
   DEFAULT_GOVERNANCE_REDLINES,
   DYNAMIC_BOUNDARY_MARKER,
   PrimeBudgetExceededError,
