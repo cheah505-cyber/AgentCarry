@@ -317,7 +317,7 @@ test("v1.6.0 M4: ac init --local-only works in a linked git worktree via commonG
     const res = initProject({ cwd: wtRepo, homeDir: acHome, localOnly: true });
     assert.equal(res.localOnly, true);
     assert.equal(res.gitExcludeUpdated, true);
-    assert.equal(res.gitExcludePath, realpathSync(join(mainRepo, ".git", "info", "exclude")));
+    assert.equal(res.gitExcludePath, realpathSync.native(join(mainRepo, ".git", "info", "exclude")));
     assert.equal(runGit(wtRepo, ["status", "--porcelain"]).trim(), "");
     assert.equal(runGit(mainRepo, ["status", "--porcelain"]).trim(), "");
 
