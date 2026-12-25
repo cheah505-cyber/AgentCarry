@@ -18,7 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, describe, it } from "node:test";
 
@@ -449,6 +449,7 @@ describe("v1.6.0 M3: minimal safe ac restore", () => {
 
     const walKeeper = new DatabaseSync(fixture.init.dbPath);
     let restoreRes;
+    let walKeeperClosed = false;
     try {
       walKeeper.exec("PRAGMA journal_mode = WAL;");
       addScopedTask({
@@ -471,6 +472,15 @@ describe("v1.6.0 M3: minimal safe ac restore", () => {
         doneSummary: "handoff after backup",
         nextFirstAction: "continue after backup",
       });
+      if (process.platform === "win32") {
+        // Windows NTFS prevents renaming an open SQLite handle; close the test reader before
+        // forcing replacement, then place an inert stale -wal sidecar to still exercise cleanup.
+        walKeeper.close();
+        walKeeperClosed = true;
+        if (!existsSync(`${fixture.init.dbPath}-wal`)) {
+          writeFileSync(`${fixture.init.dbPath}-wal`, Buffer.alloc(0));
+        }
+      }
       restoreRes = await restoreProjectBackup({
         backupPath: backup.backupPath,
         force: true,
@@ -479,7 +489,9 @@ describe("v1.6.0 M3: minimal safe ac restore", () => {
         homeDir: fixture.home,
       });
     } finally {
-      walKeeper.close();
+      if (!walKeeperClosed) {
+        walKeeper.close();
+      }
     }
 
     assert.equal(restoreRes.restored, true);
@@ -893,14 +905,17 @@ describe("v1.6.0 M3: minimal safe ac restore", () => {
 });
 
 function findGitExecutable(): string {
+  const candidates = process.platform === "win32" ? ["git.exe", "git.cmd", "git"] : ["git"];
   for (const dir of (process.env.PATH ?? "").split(delimiter)) {
     if (!dir) continue;
-    const candidate = join(dir, "git");
-    try {
-      accessSync(candidate, fsConstants.X_OK);
-      return candidate;
-    } catch {
-      // Keep searching.
+    for (const name of candidates) {
+      const candidate = join(dir, name);
+      try {
+        accessSync(candidate, process.platform === "win32" ? fsConstants.F_OK : fsConstants.X_OK);
+        return candidate;
+      } catch {
+        // Keep searching.
+      }
     }
   }
   throw new Error("git executable not found on PATH");
@@ -916,8 +931,15 @@ function createSetupCliFixture(prefix: string) {
   mkdirSync(userHome, { recursive: true });
   mkdirSync(acHome, { recursive: true });
   mkdirSync(fakeBin, { recursive: true });
-  symlinkSync(findGitExecutable(), join(fakeBin, "git"));
-  return { root, repo, userHome, acHome, fakeBin };
+  const gitExe = findGitExecutable();
+  let isolatedPath = fakeBin;
+  if (process.platform === "win32") {
+    // Git for Windows requires running git.exe from its native cmd/ directory (shell: false cannot run .cmd shims).
+    isolatedPath = [fakeBin, dirname(gitExe)].join(delimiter);
+  } else {
+    symlinkSync(gitExe, join(fakeBin, "git"));
+  }
+  return { root, repo, userHome, acHome, fakeBin, isolatedPath };
 }
 
 function withIsolatedSetupEnv<T>(
@@ -930,7 +952,7 @@ function withIsolatedSetupEnv<T>(
   const prevAcHome = process.env.AGENTCARRY_HOME;
   process.env.HOME = fixture.userHome;
   process.env.USERPROFILE = fixture.userHome;
-  process.env.PATH = fixture.fakeBin;
+  process.env.PATH = fixture.isolatedPath;
   process.env.AGENTCARRY_HOME = fixture.acHome;
   try {
     return fn();

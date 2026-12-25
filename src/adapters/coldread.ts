@@ -194,7 +194,9 @@ export function scoreColdreadAnswer(args: {
     });
   }
 
-  const evidence = answerText.match(/(?<![A-Za-z0-9_])[\w./-]*[A-Za-z][\w./-]*:\d+/g) ?? [];
+  const evidence = (answerText.match(/(?<![A-Za-z0-9_])[\w./-]+:\d+/g) ?? []).filter((m) =>
+    /[A-Za-z]/.test(m),
+  );
   checks.push(
     evidence.length >= 3
       ? {

@@ -83,6 +83,19 @@ function formatSafeShellArgValue(raw: string): string | null {
   if (/[\x00-\x1f\x7f]/.test(raw)) {
     return null;
   }
+  if (process.platform === "win32") {
+    // Reject trailing backslash so double-quoted arguments can never escape their closing quote.
+    if (raw.endsWith("\\")) {
+      return null;
+    }
+    if (/^[A-Za-z0-9_./:\\@+-]+$/.test(raw)) {
+      return raw;
+    }
+    if (/["'`$!%;&|<>()*?]/.test(raw)) {
+      return null;
+    }
+    return `"${raw}"`;
+  }
   if (/^[A-Za-z0-9_./:@+-]+$/.test(raw)) {
     return raw;
   }

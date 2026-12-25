@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
 import { DatabaseSync } from "node:sqlite";
+import { fileURLToPath } from "node:url";
 
 import { AGENTCARRY_VERSION, adapters, runCli, security } from "../dist/index.js";
 
@@ -84,7 +85,7 @@ describe("AC-002 skeleton smoke tests", () => {
     const sandbox = mkdtempSync(join(tmpdir(), "ac-pty-approve-"));
     const acHome = join(sandbox, "ac-home");
     const repo = join(sandbox, "repo");
-    const cliEntry = new URL("../dist/cli/index.js", import.meta.url).pathname;
+    const cliEntry = fileURLToPath(new URL("../dist/cli/index.js", import.meta.url));
 
     try {
       execFileSync("git", ["init", "-q", "-b", "main", repo]);

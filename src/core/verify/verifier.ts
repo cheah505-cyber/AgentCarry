@@ -1167,7 +1167,9 @@ export function executeAcceptanceVerification(
 
   const shell = process.platform === "win32" ? "cmd.exe" : "/bin/sh";
   const shellArgs =
-    process.platform === "win32" ? ["/d", "/s", "/c", acceptanceCommand] : ["-c", acceptanceCommand];
+    process.platform === "win32"
+      ? ["/d", "/s", "/c", `"${acceptanceCommand}"`]
+      : ["-c", acceptanceCommand];
 
   const verifyEnv = buildSanitizedGitEnv();
   if (seed !== null) {
@@ -1209,6 +1211,7 @@ export function executeAcceptanceVerification(
       killSignal: "SIGKILL",
       maxBuffer: MAX_VERIFY_OUTPUT_BYTES,
       stdio: ["ignore", "pipe", "pipe"],
+      ...(process.platform === "win32" ? { windowsVerbatimArguments: true } : {}),
     });
     durationMs = Math.max(0, Date.now() - startMs);
 

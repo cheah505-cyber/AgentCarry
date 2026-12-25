@@ -4,6 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import { runCli, type CliIo } from "../dist/cli/index.js";
 import {
@@ -108,7 +109,7 @@ function runNodeProcess(
   args: readonly string[],
   options: { readonly cwd: string; readonly timeoutMs?: number },
 ): Promise<{ code: number | null; stdout: string; stderr: string }> {
-  const entry = new URL("../dist/cli/index.js", import.meta.url).pathname;
+  const entry = fileURLToPath(new URL("../dist/cli/index.js", import.meta.url));
   return new Promise((resolvePromise, rejectPromise) => {
     const child = spawn(process.execPath, [entry, ...args], {
       cwd: options.cwd,
@@ -137,7 +138,7 @@ function startNodeProcess(
   args: readonly string[],
   options: { readonly cwd: string },
 ): { readonly child: ReturnType<typeof spawn>; readonly stdout: () => string; readonly stderr: () => string; readonly waitFor: (needle: string) => Promise<void> } {
-  const entry = new URL("../dist/cli/index.js", import.meta.url).pathname;
+  const entry = fileURLToPath(new URL("../dist/cli/index.js", import.meta.url));
   const child = spawn(process.execPath, [entry, ...args], {
     cwd: options.cwd,
     stdio: ["ignore", "pipe", "pipe"],
@@ -897,7 +898,7 @@ describe("v1.6 M1: approval ticket queue (Schema v9, ac approve / ac approvals, 
       const qCode = extractCode(qBuf.err());
       const qApprove = createCliIo({ isInteractiveTty: true, promptInteractiveLine: () => "y" });
       assert.equal(runCli(["approve", qCode, ...scopeArgs(repoDir, homeDir)], qApprove.io), 0, qApprove.err());
-      assert.match(qApprove.err(), /Re-exported \.agentcarry\/PROJECT_INDEX\.md\./);
+      assert.match(qApprove.err(), /Re-exported \.agentcarry[/\\]PROJECT_INDEX\.md\./);
       assert.equal(showScopedMemory({ cwd: repoDir, homeDir, entryId }).entry.state, "quarantined");
     } finally {
       rmSync(root, { recursive: true, force: true });

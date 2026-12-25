@@ -148,7 +148,17 @@ export function stripInactiveMarkdownRegions(markdown: string): string {
       activeLines.push(line);
     }
   }
-  return activeLines.join("\n").replace(/<!--[\s\S]*?-->/g, "");
+  let text = activeLines.join("\n");
+  let prev = "";
+  while (text !== prev) {
+    prev = text;
+    text = text.replace(/<!--[\s\S]*?-->/g, "");
+  }
+  const unclosedCommentIdx = text.indexOf("<!--");
+  if (unclosedCommentIdx !== -1) {
+    text = text.slice(0, unclosedCommentIdx);
+  }
+  return text;
 }
 
 /**

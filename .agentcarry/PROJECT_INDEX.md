@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=73fd20f90912f6fcdcbdfd2bbd967b26dcb46d6221407d9374e537d0cac6ea83 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=47a051fa06118a8bd929a91017a7c1dbaee95ceb2e56bac9ac67f4acec26a2e7 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -17,13 +17,15 @@
 ## 2. Active Focus
 - [in_progress][P0] `DOGFOOD-14D` 14-day personal Dogfooding baseline (reset 2026-12-21 after old laptop loss)
 - [ready][P2] `ADOPTION-RISK-01` AC 采用安全/状态/多作用域/协作/验证/UX 风险登记与优先级收口
+- [ready][P2] `BRIDGE-COMPACT-01` v1.6.1: Compact AGENTS.md bridge template (~45% shorter) with DOC-07 and DEC-07 eval-bench zero-regression check
+- [ready][P2] `HANDOFF-CAS-01` v1.6.1: Optional optimistic-lock guard (--expected-handoff-id) for concurrent same-branch handoff saves (cross-machine sync stays under AC-014)
 
 ## 3. Suspended Watchlist
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_25a1b822-264b-49de-b982-0068b7790793` (from: `cli:local`)
-- next_first_action: Run ac prime --changed; request separate explicit authorization for git push origin main (6 local commits M0-M5 ahead of origin/main, package version still 1.5.0) to trigger 3-OS GitHub Actions CI + CodeQL, then complete DOGFOOD-14D before bumping/tagging v1.6.0.
+- handoff_id: `hoff_e54821fb-9b7f-42db-b228-dd26cee78e9a` (from: `cli:local`)
+- next_first_action: Monitor 3-OS GitHub Actions CI (ubuntu/macos/windows) and CodeQL on the newly pushed commit; confirm 3/3 OS PASS and src/ CodeQL real High alerts cleared before DOGFOOD-14D completion and v1.6.0 release.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
