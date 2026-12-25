@@ -12,6 +12,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -87,12 +88,14 @@ function sha256File(path: string): string {
 
 async function captureRestoreCli(
   args: readonly string[],
+  ioOverrides: Partial<CliIo> = {},
 ): Promise<{ readonly code: number; readonly stdout: string; readonly stderr: string }> {
   let stdout = "";
   let stderr = "";
   const code = await runRestoreCliAsync(args, {
     stdout: (chunk) => (stdout += chunk),
     stderr: (chunk) => (stderr += chunk),
+    ...ioOverrides,
   });
   return { code, stdout, stderr };
 }
@@ -176,14 +179,10 @@ describe("v1.6.0 M3: minimal safe ac restore", () => {
     const rawDb = readFileSync(tamperedDb);
     rawDb[rawDb.length - 1] = (rawDb[rawDb.length - 1]! ^ 0xff) & 0xff;
     writeFileSync(tamperedDb, rawDb);
-    const tamperedRes = await captureRestoreCli([
-      tamperedDb,
-      "--force",
-      "--cwd",
-      fixture.repo,
-      "--home",
-      fixture.home,
-    ]);
+    const tamperedRes = await captureRestoreCli(
+      [tamperedDb, "--force", "--cwd", fixture.repo, "--home", fixture.home],
+      { confirmHumanApproval: () => true },
+    );
     assert.equal(tamperedRes.code, 1);
     assert.match(tamperedRes.stderr, /BACKUP_SHA256_MISMATCH/);
     assert.deepEqual(readFileSync(fixture.init.dbPath), activeBytes);
@@ -192,14 +191,10 @@ describe("v1.6.0 M3: minimal safe ac restore", () => {
     const badManifestDb = join(fixture.outDir, "bad-manifest.db");
     copyFileSync(backup.backupPath, badManifestDb);
     writeFileSync(`${badManifestDb}.manifest.json`, "{}\n", "utf8");
-    const badManifestRes = await captureRestoreCli([
-      badManifestDb,
-      "--force",
-      "--cwd",
-      fixture.repo,
-      "--home",
-      fixture.home,
-    ]);
+    const badManifestRes = await captureRestoreCli(
+      [badManifestDb, "--force", "--cwd", fixture.repo, "--home", fixture.home],
+      { confirmHumanApproval: () => true },
+    );
     assert.equal(badManifestRes.code, 1);
     assert.match(badManifestRes.stderr, /BACKUP_MANIFEST_INVALID/);
     assert.deepEqual(readFileSync(fixture.init.dbPath), activeBytes);
@@ -210,14 +205,10 @@ describe("v1.6.0 M3: minimal safe ac restore", () => {
     initTempGitRepo(repoB);
     const initB = initProject({ cwd: repoB, homeDir: homeB, slug: "repo-b" });
     const beforeB = readFileSync(initB.dbPath);
-    const crossRes = await captureRestoreCli([
-      backup.backupPath,
-      "--force",
-      "--cwd",
-      repoB,
-      "--home",
-      homeB,
-    ]);
+    const crossRes = await captureRestoreCli(
+      [backup.backupPath, "--force", "--cwd", repoB, "--home", homeB],
+      { confirmHumanApproval: () => true },
+    );
     assert.equal(crossRes.code, 1);
     assert.match(crossRes.stderr, /BACKUP_PROJECT_MISMATCH/);
     assert.deepEqual(readFileSync(initB.dbPath), beforeB);
@@ -265,6 +256,165 @@ describe("v1.6.0 M3: minimal safe ac restore", () => {
     assert.match(res.stderr, /--force/);
     assert.deepEqual(readFileSync(fixture.init.dbPath), beforeBytes);
     assert.equal(existsSync(backupDir), false);
+
+    // L3 gate: non-TTY `--force` and `--force --json` and SDK `force: true` without `forceApproved` MUST fail closed.
+    const nonTtyForce = await captureRestoreCli(
+      [backup.backupPath, "--force", "--cwd", fixture.repo, "--home", fixture.home],
+      { isInteractiveTty: false },
+    );
+    assert.equal(nonTtyForce.code, 1);
+    assert.match(nonTtyForce.stderr, /HUMAN_APPROVAL_REQUIRES_TTY/);
+    assert.deepEqual(readFileSync(fixture.init.dbPath), beforeBytes);
+
+    const jsonForce = await captureRestoreCli(
+      [backup.backupPath, "--force", "--json", "--cwd", fixture.repo, "--home", fixture.home],
+      { confirmHumanApproval: () => true },
+    );
+    assert.equal(jsonForce.code, 2);
+    assert.match(jsonForce.stderr, /Cannot combine --json with --force/);
+    assert.deepEqual(readFileSync(fixture.init.dbPath), beforeBytes);
+
+    let capturedConfirmDetails: readonly string[] = [];
+    const rejectedForce = await captureRestoreCli(
+      [backup.backupPath, "--force", "--cwd", fixture.repo, "--home", fixture.home],
+      {
+        confirmHumanApproval: (req) => {
+          capturedConfirmDetails = req.details;
+          return false;
+        },
+      },
+    );
+    assert.equal(rejectedForce.code, 1);
+    assert.deepEqual(readFileSync(fixture.init.dbPath), beforeBytes);
+    // M2-06/M-06: TTY confirmation MUST disclose exact target project, state home, and state.db path.
+    assert.ok(
+      capturedConfirmDetails.some((line) => line.includes(fixture.init.projectId)),
+      `Expected target projectId in confirmation details: ${JSON.stringify(capturedConfirmDetails)}`,
+    );
+    assert.ok(
+      capturedConfirmDetails.some((line) => line.includes("Target state home:")),
+      `Expected Target state home in confirmation details: ${JSON.stringify(capturedConfirmDetails)}`,
+    );
+    assert.ok(
+      capturedConfirmDetails.some((line) => line.includes(fixture.init.dbPath)),
+      `Expected target state.db path in confirmation details: ${JSON.stringify(capturedConfirmDetails)}`,
+    );
+
+    // M2-01/M-01: Dynamic getter flipping options.force from false -> true MUST NOT bypass forceApproved gate.
+    let forceReads = 0;
+    const dynamicForceOpts = {
+      backupPath: backup.backupPath,
+      cwd: fixture.repo,
+      homeDir: fixture.home,
+      get force(): boolean {
+        forceReads += 1;
+        return forceReads > 1;
+      },
+    };
+    await assert.rejects(
+      () => restoreProjectBackup(dynamicForceOpts),
+      (err: unknown) => err instanceof BackupError && err.code === "RESTORE_TARGET_EXISTS",
+    );
+    assert.equal(forceReads, 1, "options.force must be snapshotted exactly once at entry");
+    assert.deepEqual(readFileSync(fixture.init.dbPath), beforeBytes);
+    assert.equal(existsSync(backupDir), false);
+
+    await assert.rejects(
+      () =>
+        restoreProjectBackup({
+          backupPath: backup.backupPath,
+          force: true,
+          cwd: fixture.repo,
+          homeDir: fixture.home,
+        }),
+      (err: unknown) => err instanceof BackupError && err.code === "RESTORE_FORCE_NOT_APPROVED",
+    );
+    assert.deepEqual(readFileSync(fixture.init.dbPath), beforeBytes);
+    assert.equal(existsSync(backupDir), false);
+
+    // B3-03: Swapping confirmed HOME to a symlink pointing to another valid state HOME during
+    // interactive confirmation MUST fail closed with RESTORE_TARGET_DRIFT and preserve homeB's DB!
+    if (process.platform !== "win32") {
+      const driftTmp = mkdtempSync(join(tmpdir(), "ac-restore-b303-"));
+      try {
+        const indBackupDir = join(driftTmp, "independent-backup");
+        mkdirSync(indBackupDir, { recursive: true });
+        const indBackup = await createProjectBackup({
+          cwd: fixture.repo,
+          homeDir: fixture.home,
+          outPath: join(indBackupDir, "snap.db"),
+        });
+        const homeB = join(driftTmp, "home-b");
+        initProject({ cwd: fixture.repo, homeDir: homeB });
+        saveScopedHandoff({
+          cwd: fixture.repo,
+          homeDir: homeB,
+          doneSummary: "homeB-newer-handoff-must-survive",
+          nextFirstAction: "keep",
+        });
+        const homeAMoved = join(driftTmp, "home-a-moved");
+        const driftRes = await captureRestoreCli(
+          [indBackup.backupPath, "--force", "--cwd", fixture.repo, "--home", fixture.home],
+          {
+            confirmHumanApproval: () => {
+              renameSync(fixture.home, homeAMoved);
+              symlinkSync(homeB, fixture.home);
+              return true;
+            },
+          },
+        );
+        // Restore original homeA before assertions so fixture cleanup works cleanly
+        rmSync(fixture.home, { force: true });
+        renameSync(homeAMoved, fixture.home);
+
+        assert.equal(driftRes.code, 1);
+        assert.match(driftRes.stderr, /RESTORE_TARGET_DRIFT/);
+        assert.equal(
+          showScopedHandoff({ cwd: fixture.repo, homeDir: homeB }).handoff?.doneSummary,
+          "homeB-newer-handoff-must-survive",
+        );
+
+        // B4-02 + L4-02: Swapping target state.db to a different inode at same path (or appearing when
+        // expectedTarget.targetDbIdentity === null) MUST fail closed with RESTORE_TARGET_DRIFT!
+        const dbStatBefore = lstatSync(fixture.init.dbPath);
+        await assert.rejects(
+          () =>
+            restoreProjectBackup({
+              backupPath: indBackup.backupPath,
+              force: true,
+              forceApproved: true,
+              cwd: fixture.repo,
+              homeDir: fixture.home,
+              expectedTarget: {
+                projectId: fixture.init.projectId,
+                canonicalHomeDir: realpathSync(fixture.home),
+                canonicalTargetDbPath: realpathSync(fixture.init.dbPath),
+                targetDbIdentity: { dev: dbStatBefore.dev, ino: dbStatBefore.ino + 999999 },
+              },
+            }),
+          (err: unknown) => err instanceof BackupError && err.code === "RESTORE_TARGET_DRIFT",
+        );
+        await assert.rejects(
+          () =>
+            restoreProjectBackup({
+              backupPath: indBackup.backupPath,
+              force: true,
+              forceApproved: true,
+              cwd: fixture.repo,
+              homeDir: fixture.home,
+              expectedTarget: {
+                projectId: fixture.init.projectId,
+                canonicalHomeDir: realpathSync(fixture.home),
+                canonicalTargetDbPath: realpathSync(fixture.init.dbPath),
+                targetDbIdentity: null,
+              },
+            }),
+          (err: unknown) => err instanceof BackupError && err.code === "RESTORE_TARGET_DRIFT",
+        );
+      } finally {
+        rmSync(driftTmp, { recursive: true, force: true });
+      }
+    }
   });
 
   it("Scenario A: --force creates a verified consistent pre-restore backup and rolls back task/memory/handoff state with sidecar cleanup", async () => {
@@ -324,6 +474,7 @@ describe("v1.6.0 M3: minimal safe ac restore", () => {
       restoreRes = await restoreProjectBackup({
         backupPath: backup.backupPath,
         force: true,
+        forceApproved: true,
         cwd: fixture.repo,
         homeDir: fixture.home,
       });
@@ -393,6 +544,7 @@ describe("v1.6.0 M3: minimal safe ac restore", () => {
     const cleanWalForce = await restoreProjectBackup({
       backupPath: backup.backupPath,
       force: true,
+      forceApproved: true,
       cwd: fixture.repo,
       homeDir: fixture.home,
     });
@@ -432,6 +584,7 @@ describe("v1.6.0 M3: minimal safe ac restore", () => {
     const res = await restoreProjectBackup({
       backupPath: backup.backupPath,
       force: true,
+      forceApproved: true,
       cwd: fixture.repo,
       homeDir: fixture.home,
     });
@@ -471,6 +624,7 @@ describe("v1.6.0 M3: minimal safe ac restore", () => {
     const zeroByteRes = await restoreProjectBackup({
       backupPath: backup.backupPath,
       force: true,
+      forceApproved: true,
       cwd: fixture.repo,
       homeDir: fixture.home,
     });
@@ -495,6 +649,7 @@ describe("v1.6.0 M3: minimal safe ac restore", () => {
     const orphanForce = await restoreProjectBackup({
       backupPath: backup.backupPath,
       force: true,
+      forceApproved: true,
       cwd: fixture.repo,
       homeDir: orphanHome,
     });
@@ -641,14 +796,10 @@ describe("v1.6.0 M3: minimal safe ac restore", () => {
     selfManifest.dbFileName = "state.db";
     writeFileSync(`${selfTargetPath}.manifest.json`, `${JSON.stringify(selfManifest, null, 2)}\n`, "utf8");
     const selfBytes = readFileSync(selfTargetPath);
-    const selfRes = await captureRestoreCli([
-      selfTargetPath,
-      "--force",
-      "--cwd",
-      fixture.repo,
-      "--home",
-      homeSelf,
-    ]);
+    const selfRes = await captureRestoreCli(
+      [selfTargetPath, "--force", "--cwd", fixture.repo, "--home", homeSelf],
+      { confirmHumanApproval: () => true },
+    );
     assert.equal(selfRes.code, 1);
     assert.match(selfRes.stderr, /BACKUP_UNSAFE_PATH/);
     assert.deepEqual(readFileSync(selfTargetPath), selfBytes);
@@ -685,14 +836,10 @@ describe("v1.6.0 M3: minimal safe ac restore", () => {
     const locker = new DatabaseSync(fixture.init.dbPath);
     try {
       locker.exec("BEGIN EXCLUSIVE;");
-      const busyRes = await captureRestoreCli([
-        backup.backupPath,
-        "--force",
-        "--cwd",
-        fixture.repo,
-        "--home",
-        fixture.home,
-      ]);
+      const busyRes = await captureRestoreCli(
+        [backup.backupPath, "--force", "--cwd", fixture.repo, "--home", fixture.home],
+        { confirmHumanApproval: () => true },
+      );
       assert.equal(busyRes.code, 1);
       assert.match(busyRes.stderr, /RESTORE_DB_BUSY/);
     } finally {
@@ -1231,19 +1378,19 @@ describe("v1.6.0 M3: ac setup path transparency and shared Skill boundary", () =
         a.id === "shared-skill" ? { ...a, scope: "repo" as const } : a,
       ),
     };
-    const mutatedRes = applySetup({
-      cwd: sdkFixture.repo,
-      homeDir: sdkFixture.userHome,
-      agentCarryHomeDir: sdkFixture.acHome,
-      pathEnv: sdkFixture.fakeBin,
-      hosts: ["cursor"],
-      approvedPlan: mutatedPlan,
-    });
-    assert.equal(existsSync(sdkSkillPath), false);
-    assert.equal(
-      mutatedRes.outcomes.find((o) => o.id === "shared-skill")?.outcome,
-      "manual_required",
+    assert.throws(
+      () =>
+        applySetup({
+          cwd: sdkFixture.repo,
+          homeDir: sdkFixture.userHome,
+          agentCarryHomeDir: sdkFixture.acHome,
+          pathEnv: sdkFixture.fakeBin,
+          hosts: ["cursor"],
+          approvedPlan: mutatedPlan,
+        }),
+      /APPROVED_PLAN_MISMATCH/,
     );
+    assert.equal(existsSync(sdkSkillPath), false);
 
     // 4. Custom existing SKILL.md uninstallNote must NOT instruct user to delete their own file (closes R1 M5).
     mkdirSync(join(sdkFixture.userHome, ".agents", "skills", "agentcarry"), { recursive: true });
@@ -1410,14 +1557,10 @@ describe("v1.6.0 M3: ac setup path transparency and shared Skill boundary", () =
     writeFileSync(join(walFailHome, "backups"), "blocker\n", "utf8");
     const beforeDbBytes = readFileSync(walFailDb);
     const beforeWalBytes = readFileSync(`${walFailDb}-wal`);
-    const failPreRes = await captureRestoreCli([
-      backup.backupPath,
-      "--force",
-      "--cwd",
-      fixture.repo,
-      "--home",
-      walFailHome,
-    ]);
+    const failPreRes = await captureRestoreCli(
+      [backup.backupPath, "--force", "--cwd", fixture.repo, "--home", walFailHome],
+      { confirmHumanApproval: () => true },
+    );
     assert.equal(failPreRes.code, 1);
     assert.match(failPreRes.stderr, /RESTORE_PREBACKUP_FAILED/);
     assert.deepEqual(readFileSync(walFailDb), beforeDbBytes);
@@ -1717,14 +1860,18 @@ describe("v1.6.0 M3: ac setup path transparency and shared Skill boundary", () =
           : a,
       ),
     };
-    applySetup({
-      cwd: dotPathFixture.repo,
-      homeDir: dotPathFixture.userHome,
-      agentCarryHomeDir: dotPathFixture.acHome,
-      pathEnv: dotPathFixture.fakeBin,
-      hosts: ["cursor"],
-      approvedPlan: dotMutated,
-    });
+    assert.throws(
+      () =>
+        applySetup({
+          cwd: dotPathFixture.repo,
+          homeDir: dotPathFixture.userHome,
+          agentCarryHomeDir: dotPathFixture.acHome,
+          pathEnv: dotPathFixture.fakeBin,
+          hosts: ["cursor"],
+          approvedPlan: dotMutated,
+        }),
+      /APPROVED_PLAN_MISMATCH/,
+    );
     assert.equal(existsSync(dotSkillPath), false);
   });
 });

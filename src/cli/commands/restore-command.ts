@@ -1,9 +1,24 @@
+import { lstatSync } from "node:fs";
+import { isAbsolute, resolve } from "node:path";
 import { parseArgs } from "node:util";
 
-import { BackupError, restoreProjectBackup } from "../../core/index.js";
+import {
+  BackupError,
+  NotAGitRepositoryError,
+  assertNoNestedManifestAmbiguity,
+  readExistingManifest,
+  resolveAgentCarryHome,
+  resolveCanonicalPath,
+  resolveGitContext,
+  resolveProjectDbPath,
+  restoreProjectBackup,
+  type RestoreExpectedTarget,
+} from "../../core/index.js";
 import {
   DEFAULT_IO,
+  defaultConfirmHumanApproval,
   emitInvalidArgsError,
+  hasControllingTty,
   rejectEmptyStringFlags,
   sanitizeCliErrorMessage,
   sanitizeTerminalInline,
@@ -27,10 +42,11 @@ Security notes:
 
 Options:
   --manifest <path>     Explicit backup manifest path (default: <backup-file>.manifest.json)
-  --force               Allow replacing an existing state.db / sidecars (auto pre-backup first)
+  --force               Allow replacing an existing state.db / sidecars (requires interactive TTY
+                        human confirmation; auto pre-backup created first; incompatible with --json)
   --cwd <path>          Target directory inside an initialized Git repository
   --home <path>         Override AgentCarry home directory
-  --json                Emit machine-readable JSON output
+  --json                Emit machine-readable JSON output (cold restore only; incompatible with --force)
   -h, --help            Show restore help
 `;
 
@@ -86,6 +102,13 @@ export function parseRestoreCliArgs(
     return { kind: "error", exitCode: 2 };
   }
 
+  if (parsed.values.force && parsed.values.json) {
+    io.stderr(
+      'Cannot combine --json with --force: overwriting an existing state.db requires interactive TTY human confirmation.\n',
+    );
+    return { kind: "error", exitCode: 2 };
+  }
+
   return {
     kind: "restore",
     backupPath: parsed.positionals[0]!,
@@ -111,13 +134,139 @@ export async function runRestoreCliAsync(
     return parsed.exitCode;
   }
 
+  let forceApproved = false;
+  let resolvedBackupPath = parsed.backupPath;
+  let resolvedManifestPath = parsed.manifestPath;
+  let boundCwd = parsed.cwd;
+  let boundHomeDir = parsed.homeDir;
+  let expectedTarget: RestoreExpectedTarget | undefined;
+
+  if (parsed.force) {
+    // L3 gate: overwriting an existing governance DB requires interactive TTY human confirmation.
+    if (!io.confirmHumanApproval && !hasControllingTty(io)) {
+      io.stderr(
+        'HUMAN_APPROVAL_REQUIRES_TTY: "ac restore --force" requires an interactive controlling terminal to overwrite an existing state.db.\n',
+      );
+      return 1;
+    }
+
+    // Read-only resolution of the exact overwrite target BEFORE prompting so the human reviews
+    // the real project identity, state home, and target state.db path, and execution binds to it (M2-06/M-06 + B3-03).
+    const rawCwd = resolve(parsed.cwd ?? process.cwd());
+    resolvedBackupPath = isAbsolute(parsed.backupPath)
+      ? resolve(parsed.backupPath)
+      : resolve(rawCwd, parsed.backupPath);
+    resolvedManifestPath =
+      parsed.manifestPath !== undefined
+        ? isAbsolute(parsed.manifestPath)
+          ? resolve(parsed.manifestPath)
+          : resolve(rawCwd, parsed.manifestPath)
+        : undefined;
+
+    let targetProjectId: string;
+    let targetSlug: string;
+    let canonicalTargetHome: string;
+    let targetDbPath: string;
+    try {
+      const git = resolveGitContext(rawCwd);
+      assertNoNestedManifestAmbiguity(git.canonicalCwd, git.worktreePath);
+      const trackedManifest = readExistingManifest(git.worktreePath);
+      if (!trackedManifest) {
+        throw new BackupError(
+          "RESTORE_REPO_NOT_INITIALIZED",
+          `Cannot restore: repository "${git.worktreePath}" has no .agentcarry/project.toml. Run "ac init" in the intended project first.`,
+        );
+      }
+      targetProjectId = trackedManifest.manifest.projectId;
+      targetSlug = trackedManifest.manifest.slug;
+      canonicalTargetHome = resolveCanonicalPath(resolveAgentCarryHome(parsed.homeDir));
+      targetDbPath = resolveProjectDbPath(targetProjectId, canonicalTargetHome);
+      const canonicalTargetDbPath = resolveCanonicalPath(targetDbPath);
+
+      let homeDirIdentity: { readonly dev: number; readonly ino: number } | undefined;
+      try {
+        const homeStat = lstatSync(canonicalTargetHome);
+        if (homeStat.isSymbolicLink() || !homeStat.isDirectory()) {
+          throw new BackupError(
+            "BACKUP_UNSAFE_PATH",
+            `Target state home "${canonicalTargetHome}" is not a regular directory.`,
+          );
+        }
+        homeDirIdentity = { dev: homeStat.dev, ino: homeStat.ino };
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+          throw err;
+        }
+      }
+
+      let targetDbIdentity: { readonly dev: number; readonly ino: number } | null = null;
+      try {
+        const dbStat = lstatSync(targetDbPath);
+        if (dbStat.isSymbolicLink() || !dbStat.isFile()) {
+          throw new BackupError(
+            "BACKUP_UNSAFE_PATH",
+            `Target state.db "${targetDbPath}" is not a regular file.`,
+          );
+        }
+        targetDbIdentity = { dev: dbStat.dev, ino: dbStat.ino };
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException)?.code !== "ENOENT") {
+          throw err;
+        }
+      }
+
+      boundCwd = git.worktreePath;
+      boundHomeDir = canonicalTargetHome;
+      expectedTarget = {
+        projectId: targetProjectId,
+        canonicalHomeDir: canonicalTargetHome,
+        canonicalTargetDbPath,
+        ...(homeDirIdentity !== undefined ? { homeDirIdentity } : {}),
+        targetDbIdentity,
+      };
+    } catch (error) {
+      if (error instanceof NotAGitRepositoryError) {
+        io.stderr(
+          `ac restore failed [RESTORE_REPO_NOT_INITIALIZED]: ${sanitizeCliErrorMessage(`Cannot restore into "${rawCwd}": directory is not inside a Git repository with an initialized .agentcarry/project.toml.`)}\n`,
+        );
+        return 1;
+      }
+      const code = error instanceof BackupError ? ` [${error.code}]` : "";
+      const message = error instanceof Error ? error.message : String(error);
+      io.stderr(`ac restore failed${code}: ${sanitizeCliErrorMessage(message)}\n`);
+      return 1;
+    }
+
+    const confirmFn = io.confirmHumanApproval ?? ((req) => defaultConfirmHumanApproval(req, io));
+    const approved = confirmFn({
+      action: "restore.force",
+      summary: "Overwrite existing project state.db from backup (automatic pre-restore backup created first)",
+      details: [
+        `Backup file: ${sanitizeCliErrorMessage(resolvedBackupPath)}`,
+        ...(resolvedManifestPath
+          ? [`Manifest: ${sanitizeCliErrorMessage(resolvedManifestPath)}`]
+          : []),
+        `Target project: ${sanitizeCliErrorMessage(targetProjectId)} (${sanitizeCliErrorMessage(targetSlug)})`,
+        `Target state home: ${sanitizeCliErrorMessage(canonicalTargetHome)}`,
+        `Target state.db: ${sanitizeCliErrorMessage(targetDbPath)}`,
+        "Replacing state.db rolls back active tasks, L1/L2 memory rules, and audit history to the backup snapshot.",
+      ],
+    });
+    if (!approved) {
+      return 1;
+    }
+    forceApproved = true;
+  }
+
   try {
     const result = await restoreProjectBackup({
-      backupPath: parsed.backupPath,
-      ...(parsed.manifestPath !== undefined ? { manifestPath: parsed.manifestPath } : {}),
+      backupPath: resolvedBackupPath,
+      ...(resolvedManifestPath !== undefined ? { manifestPath: resolvedManifestPath } : {}),
       force: parsed.force,
-      ...(parsed.cwd !== undefined ? { cwd: parsed.cwd } : {}),
-      ...(parsed.homeDir !== undefined ? { homeDir: parsed.homeDir } : {}),
+      ...(forceApproved ? { forceApproved: true } : {}),
+      ...(boundCwd !== undefined ? { cwd: boundCwd } : {}),
+      ...(boundHomeDir !== undefined ? { homeDir: boundHomeDir } : {}),
+      ...(expectedTarget !== undefined ? { expectedTarget } : {}),
     });
 
     const sanitizedResult = {

@@ -9,6 +9,7 @@ import {
   sanitizeSetupInspectForJson,
   uninstallSetup,
   validateSetupCommand,
+  validateSetupProfile,
   type SetupApplyResult,
   type SetupHostId,
   type SetupInspectResult,
@@ -75,7 +76,39 @@ Options:
   -h, --help         Show this help message
 `;
 
-function formatInspectText(result: SetupInspectResult, interactivePreview = false): string {
+function formatSafeShellArgValue(raw: string): string | null {
+  if (raw.length === 0) {
+    return null;
+  }
+  if (/[\x00-\x1f\x7f]/.test(raw)) {
+    return null;
+  }
+  if (/^[A-Za-z0-9_./:@+-]+$/.test(raw)) {
+    return raw;
+  }
+  // Allow safe double-quoting for paths containing spaces or benign punctuation,
+  // rejecting quotes and shell-expansion metacharacters.
+  if (/["'`$\\!%;&|<>()*?]/.test(raw)) {
+    return null;
+  }
+  return `"${raw}"`;
+}
+
+function formatSafeShellFlag(flag: string, raw: string): string | null {
+  const quoted = formatSafeShellArgValue(raw);
+  if (quoted === null) {
+    return null;
+  }
+  // Values starting with `-` must use `--flag=<value>` so `parseArgs` does not
+  // misread the value as another option flag (closes L3-01).
+  return raw.startsWith("-") ? `${flag}=${quoted}` : `${flag} ${quoted}`;
+}
+
+function formatInspectText(
+  result: SetupInspectResult,
+  interactivePreview = false,
+  preservedApplyFlags: readonly string[] | null = [],
+): string {
   const lines: string[] = [];
   lines.push(
     interactivePreview
@@ -86,6 +119,9 @@ function formatInspectText(result: SetupInspectResult, interactivePreview = fals
 
   lines.push("Repository:");
   lines.push(`  - Profile: ${result.profile}`);
+  if (result.stateHomeDir) {
+    lines.push(`  - State Home: ${sanitizeCliErrorMessage(result.stateHomeDir)}`);
+  }
   if (!result.repository.isGitRepo) {
     lines.push(`  - Status: NOT a Git repository (${sanitizeCliErrorMessage(result.repository.cwd)})`);
   } else {
@@ -135,14 +171,37 @@ function formatInspectText(result: SetupInspectResult, interactivePreview = fals
     }
   }
 
+  if (result.notes && result.notes.length > 0) {
+    lines.push("");
+    lines.push("Notes:");
+    for (const note of result.notes) {
+      lines.push(`  - ${sanitizeCliErrorMessage(note)}`);
+    }
+  }
+
   if (!interactivePreview) {
     const readyCount = result.actions.filter((a) => a.status === "ready_to_apply").length;
     lines.push("");
     if (readyCount > 0) {
-      const profileSuffix = result.profile === "minimal" ? " --profile minimal" : "";
-      lines.push(
-        `Next step: run "ac setup --apply${profileSuffix}" to safely apply ${readyCount} ready action(s) (add --global in an interactive TTY to configure global host MCPs).`,
-      );
+      if (preservedApplyFlags === null) {
+        lines.push(
+          `Next step: re-run your previous command with --apply appended to safely apply ${readyCount} ready action(s) (add --global in an interactive TTY to configure global host MCPs).`,
+        );
+      } else {
+        const extraFlags =
+          preservedApplyFlags.length > 0
+            ? ` ${preservedApplyFlags.join(" ")}`
+            : result.profile === "minimal"
+              ? " --profile minimal"
+              : "";
+        const hasGlobalFlag = preservedApplyFlags.includes("--global");
+        const globalHint = hasGlobalFlag
+          ? " (interactive TTY required for --global)"
+          : " (add --global in an interactive TTY to configure global host MCPs)";
+        lines.push(
+          `Next step: re-run with --apply (e.g. "ac setup --apply${extraFlags}") to safely apply ${readyCount} ready action(s)${globalHint}.`,
+        );
+      }
     } else {
       lines.push('Next step: run "ac prime --changed" to verify your scoped continuity brief.');
     }
@@ -226,9 +285,15 @@ function formatApplyText(result: SetupApplyResult): string {
   }
   lines.push("");
   if (result.inspect.profile === "minimal") {
-    lines.push(
-      "Detach local-only setup: remove .agentcarry/ and the AgentCarry block in .git/info/exclude manually (SQLite state under ~/.agentcarry/ is preserved).",
-    );
+    const initOutcome = result.outcomes.find((o) => o.id === "init-repo");
+    if (
+      initOutcome &&
+      (initOutcome.outcome === "applied" || initOutcome.outcome === "skipped_already_configured")
+    ) {
+      lines.push(
+        "Detach local-only setup: remove only AgentCarry's .agentcarry/project.toml and (if not shared by other linked worktrees) the managed AgentCarry block in .git/info/exclude; SQLite state under your state home is preserved.",
+      );
+    }
   } else {
     lines.push("Undo repo changes: ac setup --uninstall");
   }
@@ -308,14 +373,14 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
 
   let profile: SetupProfile = "repo";
   if (parsed.values.profile !== undefined) {
-    const trimmedProfile = parsed.values.profile.trim();
-    if (trimmedProfile !== "minimal" && trimmedProfile !== "repo") {
+    try {
+      profile = validateSetupProfile(parsed.values.profile.trim());
+    } catch {
       io.stderr(
         `Invalid --profile value: "${sanitizeCliErrorMessage(parsed.values.profile)}". Supported profiles: ${SUPPORTED_SETUP_PROFILES.join(", ")}\n`,
       );
       return 2;
     }
-    profile = trimmedProfile;
   }
 
   if (parsed.values.apply && parsed.values.uninstall) {
@@ -364,6 +429,51 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
     hosts.push(trimmed as SetupHostId);
   }
 
+  let preservedApplyFlags: string[] | null = [];
+  if (parsed.values.cwd) {
+    const formattedCwd = formatSafeShellFlag("--cwd", parsed.values.cwd);
+    if (formattedCwd === null) {
+      preservedApplyFlags = null;
+    } else {
+      preservedApplyFlags.push(formattedCwd);
+    }
+  }
+  if (preservedApplyFlags !== null && parsed.values.home) {
+    const formattedHome = formatSafeShellFlag("--home", parsed.values.home);
+    if (formattedHome === null) {
+      preservedApplyFlags = null;
+    } else {
+      preservedApplyFlags.push(formattedHome);
+    }
+  }
+  if (preservedApplyFlags !== null) {
+    if (profile === "minimal") {
+      preservedApplyFlags.push("--profile minimal");
+    }
+    if (parsed.values.global) {
+      preservedApplyFlags.push("--global");
+    }
+    if (parsed.values["no-init"]) {
+      preservedApplyFlags.push("--no-init");
+    }
+    if (parsed.values["no-skill"]) {
+      preservedApplyFlags.push("--no-skill");
+    } else if (parsed.values["with-skill"]) {
+      preservedApplyFlags.push("--with-skill");
+    }
+    for (const h of hosts) {
+      preservedApplyFlags.push(`--host ${h}`);
+    }
+    if (validatedCommand) {
+      const formattedCmd = formatSafeShellFlag("--command", validatedCommand);
+      if (formattedCmd === null) {
+        preservedApplyFlags = null;
+      } else {
+        preservedApplyFlags.push(formattedCmd);
+      }
+    }
+  }
+
   const setupOptions = {
     ...(parsed.values.cwd ? { cwd: parsed.values.cwd } : {}),
     ...(parsed.values.home ? { agentCarryHomeDir: parsed.values.home } : {}),
@@ -390,6 +500,7 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
         }
         const preview = inspectSetup({
           ...setupOptions,
+          planIntent: "uninstall",
           includeGlobal: true,
           probeGlobalHosts: true,
         });
@@ -505,11 +616,35 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
             io.stdout("Setup cancelled (no files or host configs were modified).\n");
             return 0;
           }
+          // Re-inspect without global writes and refuse if ANY newly ready non-skill action
+          // appeared during the confirmation prompt (closes H2-03/H-03).
+          const skillOnlyPlan = inspectSetup({
+            ...setupOptions,
+            includeGlobal: false,
+            probeGlobalHosts: false,
+          });
+          const liveReadyAfterPrompt = skillOnlyPlan.actions.filter(
+            (a) => a.status === "ready_to_apply",
+          );
+          const nonSkillReady = liveReadyAfterPrompt.filter(
+            (a) => a.id !== "shared-skill" || a.kind !== "install_shared_skill",
+          );
+          const liveSkillAction = findReadySkill(skillOnlyPlan);
+          if (
+            nonSkillReady.length > 0 ||
+            !liveSkillAction ||
+            liveSkillAction.targetPath !== sharedSkillAction.targetPath
+          ) {
+            io.stderr(
+              'Setup state changed during Skill confirmation (new or modified action detected); re-run "ac setup" to preview and confirm all actions.\n',
+            );
+            return 1;
+          }
           const applied = applySetup({
             ...setupOptions,
             includeGlobal: false,
             probeGlobalHosts: false,
-            approvedPlan: preview,
+            approvedPlan: skillOnlyPlan,
             skillWriteApproved: true,
           });
           io.stdout(`\n${formatApplyText(applied)}`);
@@ -546,7 +681,7 @@ export function handleSetupCommand(argv: readonly string[], io: CliIo): number {
       if (parsed.values.json) {
         io.stdout(`${JSON.stringify(sanitizeSetupInspectForJson(inspect), null, 2)}\n`);
       } else {
-        io.stdout(formatInspectText(inspect));
+        io.stdout(formatInspectText(inspect, false, preservedApplyFlags));
       }
       return 0;
     }

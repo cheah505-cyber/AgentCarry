@@ -1332,7 +1332,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
           }),
         /APPROVED_PLAN_MISMATCH/,
       );
-      // Stripping nativeBinaryIdentity from approvedPlan action MUST fail closed with ZERO calls (R2-H1 Round-4)!
+      // Stripping nativeBinaryIdentity from approvedPlan action MUST fail closed with ZERO calls (R2-H1 Round-4 + H2-02)!
       const strippedActionPlan = {
         ...previewMissing,
         actions: previewMissing.actions.map((a) => {
@@ -1340,23 +1340,23 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
           return rest;
         }),
       };
-      const strippedRes = applySetup({
-        cwd: repo,
-        homeDir: fakeHome,
-        agentCarryHomeDir: fakeAcHome,
-        pathEnv: fakeBin,
-        env: createIsolatedTestEnv(fakeHome, fakeBin),
-        includeInit: false,
-        includeSkill: false,
-        includeGlobal: true,
-        probeGlobalHosts: true,
-        globalWriteApproved: true,
-        approvedPlan: strippedActionPlan,
-        hosts: ["codex-cli"],
-      });
-      assert.equal(
-        strippedRes.outcomes.find((o) => o.id === "host-codex-cli-global-mcp")?.outcome,
-        "failed",
+      assert.throws(
+        () =>
+          applySetup({
+            cwd: repo,
+            homeDir: fakeHome,
+            agentCarryHomeDir: fakeAcHome,
+            pathEnv: fakeBin,
+            env: createIsolatedTestEnv(fakeHome, fakeBin),
+            includeInit: false,
+            includeSkill: false,
+            includeGlobal: true,
+            probeGlobalHosts: true,
+            globalWriteApproved: true,
+            approvedPlan: strippedActionPlan,
+            hosts: ["codex-cli"],
+          }),
+        /APPROVED_PLAN_MISMATCH/,
       );
       // Binary inode swap at the same path between preview and apply MUST abort with ZERO calls to binary B (R2-H1)!
       const binBMarker = join(statesDir, "bin-b-called");
@@ -1390,6 +1390,21 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
       assert.equal(existsSync(binBMarker), false, "Swapped binary B must NEVER be invoked");
       // In-place overwrite keeping the EXACT SAME inode (and defending against ext4 inode reuse)
       // MUST also abort with ZERO calls to the overwritten binary!
+      rmSync(codexBinPath);
+      writeFileSync(codexBinPath, savedCodexScript, { encoding: "utf8", mode: 0o755 });
+      chmodSync(codexBinPath, 0o755);
+      const previewInPlace = inspectSetup({
+        cwd: repo,
+        homeDir: fakeHome,
+        agentCarryHomeDir: fakeAcHome,
+        pathEnv: fakeBin,
+        env: createIsolatedTestEnv(fakeHome, fakeBin),
+        includeInit: false,
+        includeSkill: false,
+        includeGlobal: true,
+        probeGlobalHosts: true,
+        hosts: ["codex-cli"],
+      });
       const inPlaceMarker = join(statesDir, "bin-inplace-called");
       writeFileSync(
         codexBinPath,
@@ -1408,7 +1423,7 @@ if (args[1] === "remove") { fs.writeFileSync(${JSON.stringify(brokenMarker)}, "c
         includeGlobal: true,
         probeGlobalHosts: true,
         globalWriteApproved: true,
-        approvedPlan: previewMissing,
+        approvedPlan: previewInPlace,
         hosts: ["codex-cli"],
       });
       assert.equal(
@@ -2434,7 +2449,7 @@ exit 1
         "applied",
         JSON.stringify(applied.outcomes),
       );
-      const preview = inspectSetup({ ...baseInspectOptions, hosts: ["codex-cli"] });
+      const preview = inspectSetup({ ...baseInspectOptions, planIntent: "uninstall" });
       const previewAction = preview.actions.find(
         (a) => a.id === "host-codex-cli-global-mcp",
       );
@@ -2489,6 +2504,7 @@ exit 1
       );
       const claudePreview = inspectSetup({
         ...baseInspectOptions,
+        planIntent: "uninstall",
         hosts: ["claude-code"],
       });
       assert.equal(
@@ -2552,6 +2568,7 @@ exit 1
       writeFileSync(claudeConfig, JSON.stringify({ mcpServers: {} }), "utf8");
       const mixedPreview = inspectSetup({
         ...baseInspectOptions,
+        planIntent: "uninstall",
         hosts: ["codex-cli", "claude-code"],
       });
       assert.equal(
@@ -2589,7 +2606,7 @@ exit 1
         ...baseInspectOptions,
         globalWriteApproved: true,
         approvedPlan: mixedPreview,
-        hosts: ["claude-code"],
+        hosts: ["codex-cli", "claude-code"],
       });
       const claudeLateOutcome = lateConfigured.outcomes.find(
         (o) => o.id === "host-claude-code-global-mcp",
@@ -2639,6 +2656,7 @@ process.exit(1);
       chmodSync(join(fakeBin, "claude"), 0o755);
       const swapPreview = inspectSetup({
         ...baseInspectOptions,
+        planIntent: "uninstall",
         hosts: ["claude-code"],
       });
       assert.equal(

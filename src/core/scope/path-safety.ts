@@ -454,14 +454,20 @@ export function readSmallRegularFileUnderRoot(
   ).bytes.toString("utf8");
 }
 
+export interface PublishedFileIdentity {
+  readonly path: string;
+  readonly dev: number;
+  readonly ino: number;
+  readonly contentSha256: string;
+}
+
 /**
  * Atomically publishes a new file under `authorizedRootPath` without overwriting
- * existing targets (`EEXIST` on collision). On Linux, all directory creation, temp
- * file writes, hard-link publication, and cleanup happen strictly through a
- * kernel-pinned `/proc/self/fd/<dirFd>` descriptor so neither root replacement
- * nor managed subdirectory replacement can redirect writes outside `authorizedRootPath`.
+ * existing targets (`EEXIST` on collision) and returns the exact published file identity
+ * `(dev, ino, contentSha256)` captured directly from the created file descriptor before
+ * hard-link publication (eliminating post-publish re-read ownership races).
  */
-export function publishFileExclusiveUnderRoot(args: {
+export function publishFileExclusiveUnderRootWithIdentity(args: {
   readonly authorizedRootPath: string;
   readonly relativeTarget: string;
   readonly content: string;
@@ -469,7 +475,7 @@ export function publishFileExclusiveUnderRoot(args: {
   readonly dirMode?: number;
   /** Optional hook used strictly by white-box TOCTOU tests right before directory/file ops. */
   readonly onBeforePublishForTest?: () => void;
-}): string {
+}): PublishedFileIdentity {
   if (!isAbsolute(args.authorizedRootPath)) {
     throw new PathEscapeError(`Authorized root must be absolute: "${args.authorizedRootPath}"`);
   }
@@ -479,6 +485,8 @@ export function publishFileExclusiveUnderRoot(args: {
   const expectedPath = join(args.authorizedRootPath, ...segments);
   const tmpName = `.${fileName}.${process.pid}.${randomUUID()}.tmp`;
   const fileMode = args.fileMode ?? 0o644;
+  const bytes = Buffer.from(args.content, "utf8");
+  const contentSha256 = createHash("sha256").update(bytes).digest("hex");
 
   if (args.onBeforePublishForTest) {
     args.onBeforePublishForTest();
@@ -500,23 +508,27 @@ export function publishFileExclusiveUnderRoot(args: {
         (typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0);
 
       const tmpFd = openSync(tmpViaFd, writeFlags, fileMode);
+      let dev = 0;
+      let ino = 0;
       try {
-        const tmpActual = realpathSync.native(`/proc/self/fd/${tmpFd}`);
-        if (!isPathInsideRoot(tmpActual, args.authorizedRootPath)) {
-          throw new PathEscapeError(
-            `Temporary publish file "${tmpActual}" escaped "${args.authorizedRootPath}"`,
-          );
+        try {
+          const tmpActual = realpathSync.native(`/proc/self/fd/${tmpFd}`);
+          if (!isPathInsideRoot(tmpActual, args.authorizedRootPath)) {
+            throw new PathEscapeError(
+              `Temporary publish file "${tmpActual}" escaped "${args.authorizedRootPath}"`,
+            );
+          }
+          let offset = 0;
+          while (offset < bytes.length) {
+            offset += writeSync(tmpFd, bytes, offset, bytes.length - offset);
+          }
+          const st = fstatSync(tmpFd);
+          dev = st.dev;
+          ino = st.ino;
+        } finally {
+          closeSync(tmpFd);
         }
-        const bytes = Buffer.from(args.content, "utf8");
-        let offset = 0;
-        while (offset < bytes.length) {
-          offset += writeSync(tmpFd, bytes, offset, bytes.length - offset);
-        }
-      } finally {
-        closeSync(tmpFd);
-      }
 
-      try {
         linkSync(tmpViaFd, targetViaFd);
       } finally {
         try {
@@ -526,7 +538,7 @@ export function publishFileExclusiveUnderRoot(args: {
         }
       }
 
-      return expectedPath;
+      return { path: expectedPath, dev, ino, contentSha256 };
     } finally {
       closeSync(dirFd);
     }
@@ -545,8 +557,28 @@ export function publishFileExclusiveUnderRoot(args: {
   mkdirSync(dirPath, { recursive: true, mode: args.dirMode ?? 0o755 });
   const targetPath = assertNoSymlinkSegments(args.authorizedRootPath, args.relativeTarget);
   const tmpPath = join(dirPath, tmpName);
-  writeFileSync(tmpPath, args.content, { encoding: "utf8", mode: fileMode, flag: "wx" });
+  const noFollow = typeof constants.O_NOFOLLOW === "number" ? constants.O_NOFOLLOW : 0;
+  // Opening tmpPath with O_CREAT|O_EXCL guarantees we only ever unlink a temp file we created,
+  // even if linkSync(tmpPath, targetPath) subsequently fails with EEXIST (closes M2-03/M-03).
+  const tmpFd = openSync(
+    tmpPath,
+    constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | noFollow,
+    fileMode,
+  );
+  let dev = 0;
+  let ino = 0;
   try {
+    try {
+      let offset = 0;
+      while (offset < bytes.length) {
+        offset += writeSync(tmpFd, bytes, offset, bytes.length - offset);
+      }
+      const st = fstatSync(tmpFd);
+      dev = st.dev;
+      ino = st.ino;
+    } finally {
+      closeSync(tmpFd);
+    }
     linkSync(tmpPath, targetPath);
   } finally {
     try {
@@ -555,7 +587,26 @@ export function publishFileExclusiveUnderRoot(args: {
       // Ignore temp cleanup errors.
     }
   }
-  return targetPath;
+  return { path: targetPath, dev, ino, contentSha256 };
+}
+
+/**
+ * Atomically publishes a new file under `authorizedRootPath` without overwriting
+ * existing targets (`EEXIST` on collision). On Linux, all directory creation, temp
+ * file writes, hard-link publication, and cleanup happen strictly through a
+ * kernel-pinned `/proc/self/fd/<dirFd>` descriptor so neither root replacement
+ * nor managed subdirectory replacement can redirect writes outside `authorizedRootPath`.
+ */
+export function publishFileExclusiveUnderRoot(args: {
+  readonly authorizedRootPath: string;
+  readonly relativeTarget: string;
+  readonly content: string;
+  readonly fileMode?: number;
+  readonly dirMode?: number;
+  /** Optional hook used strictly by white-box TOCTOU tests right before directory/file ops. */
+  readonly onBeforePublishForTest?: () => void;
+}): string {
+  return publishFileExclusiveUnderRootWithIdentity(args).path;
 }
 
 /**

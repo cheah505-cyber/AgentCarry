@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=f8629604ffe2158c6e7cef3593b7e22cb2029a69316502e720637f8899d03938 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=73fd20f90912f6fcdcbdfd2bbd967b26dcb46d6221407d9374e537d0cac6ea83 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -22,8 +22,8 @@
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_c9480e50-3031-4d93-b68d-e44f9d37f1cc` (from: `cli:local`)
-- next_first_action: Continue DOGFOOD-14D (2026-12-21..2027-01-03, due 2027-01-04) and keep off-device backup copy; post-v1.5.0 track ADOPTION-RISK-01 (B2 ac restore + P1-P3) and C2 module splits based on live data.
+- handoff_id: `hoff_25a1b822-264b-49de-b982-0068b7790793` (from: `cli:local`)
+- next_first_action: Run ac prime --changed; request separate explicit authorization for git push origin main (6 local commits M0-M5 ahead of origin/main, package version still 1.5.0) to trigger 3-OS GitHub Actions CI + CodeQL, then complete DOGFOOD-14D before bumping/tagging v1.6.0.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`

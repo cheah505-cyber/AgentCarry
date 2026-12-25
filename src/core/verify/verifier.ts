@@ -402,6 +402,8 @@ function probeRuntimeVersions(probes: readonly string[]): Record<string, string>
     const args = RUNTIME_PROBE_ARGS[bin] ?? ["--version"];
     try {
       const res = spawnSync(bin, args, {
+        cwd: tmpdir(),
+        shell: false,
         encoding: "utf8",
         timeout: RUNTIME_PROBE_TIMEOUT_MS,
         maxBuffer: 64 * 1024,

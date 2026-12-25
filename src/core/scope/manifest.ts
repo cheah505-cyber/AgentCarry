@@ -4,8 +4,9 @@ import { basename, dirname, join } from "node:path";
 
 import {
   UnsafeFileError,
-  publishFileExclusiveUnderRoot,
+  publishFileExclusiveUnderRootWithIdentity,
   readSmallRegularFileUnderRoot,
+  type PublishedFileIdentity,
 } from "./path-safety.js";
 
 export const AGENTCARRY_DIR_NAME = ".agentcarry";
@@ -528,6 +529,7 @@ export function createManifestExclusive(args: {
 }): {
   readonly manifestPath: string;
   readonly manifest: ProjectManifest;
+  readonly publishedIdentity: PublishedFileIdentity;
 } {
   const manifest: ProjectManifest = {
     schemaVersion: MANIFEST_SCHEMA_VERSION,
@@ -536,7 +538,7 @@ export function createManifestExclusive(args: {
     tokenBudget: validateTokenBudget(args.tokenBudget ?? DEFAULT_TOKEN_BUDGET),
   };
 
-  const manifestPath = publishFileExclusiveUnderRoot({
+  const publishedIdentity = publishFileExclusiveUnderRootWithIdentity({
     authorizedRootPath: args.worktreePath,
     relativeTarget: getManifestRelativePath(),
     content: serializeProjectManifest(manifest),
@@ -544,5 +546,5 @@ export function createManifestExclusive(args: {
     dirMode: 0o755,
   });
 
-  return { manifestPath, manifest };
+  return { manifestPath: publishedIdentity.path, manifest, publishedIdentity };
 }

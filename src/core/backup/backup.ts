@@ -50,6 +50,8 @@ export type BackupErrorCode =
   | "BACKUP_FAILED"
   | "RESTORE_REPO_NOT_INITIALIZED"
   | "RESTORE_TARGET_EXISTS"
+  | "RESTORE_TARGET_DRIFT"
+  | "RESTORE_FORCE_NOT_APPROVED"
   | "RESTORE_DB_BUSY"
   | "RESTORE_SCHEMA_TOO_NEW"
   | "RESTORE_PREBACKUP_FAILED"
@@ -348,6 +350,7 @@ export function isPathInsideAnyGitRepository(absPath: string, trustedBaseDir?: s
   for (const probeFlag of ["--is-inside-work-tree", "--is-inside-git-dir"] as const) {
     const probe = spawnSync("git", ["-c", "core.fsmonitor=false", "rev-parse", probeFlag], {
       cwd: canonicalDir,
+      shell: false,
       encoding: "utf8",
       timeout: 5000,
       env: {
@@ -1274,6 +1277,7 @@ export function verifyProjectBackup(
       // Verify git itself executed cleanly and explicitly reported clean non-repository traversal (closes R2-H5).
       const gitProbe = spawnSync("git", ["-c", "core.fsmonitor=false", "rev-parse", "--git-dir"], {
         cwd,
+        shell: false,
         encoding: "utf8",
         timeout: 5000,
         env: { ...buildSanitizedGitEnv(), LC_ALL: "C", LANG: "C" },

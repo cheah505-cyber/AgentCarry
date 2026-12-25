@@ -1,4 +1,5 @@
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { accessSync, constants, existsSync, lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, isAbsolute, join, relative, resolve } from "node:path";
@@ -7,6 +8,7 @@ import { fileURLToPath } from "node:url";
 import {
   NotAGitRepositoryError,
   ScopeNotInitializedError,
+  assertValidAgentCarryHomeForInit,
   buildSanitizedGitEnv,
   initProject,
   inspectLocalOnlyGitState,
@@ -21,6 +23,8 @@ import {
   resolveCanonicalPath,
   resolveGitContext,
   runDoctor,
+  validateCommonGitExcludeFile,
+  type LocalOnlyIgnoreSource,
 } from "../core/index.js";
 import { sanitizeSafeErrorMessage, scanTextForSecrets } from "../security/index.js";
 import { renderClaudeCodeHookConfig } from "./claude-code.js";
@@ -183,24 +187,34 @@ export interface SetupPlanAction {
 
 export interface SetupInspectResult {
   readonly profile: SetupProfile;
+  readonly stateHomeDir?: string;
   readonly repository: SetupRepositoryStatus;
   readonly detectedHosts: readonly DetectedHostStatus[];
   readonly selectedHosts: readonly SetupHostId[];
   readonly sharedSkill: SetupSharedSkillStatus;
   readonly actions: readonly SetupPlanAction[];
-  /** Internal binding metadata so `applySetup({ approvedPlan })` rejects mismatched parameters (R2-H1/R3-L4). */
+  readonly notes?: readonly string[];
+  /** Internal binding metadata so `applySetup`/`uninstallSetup` reject drifted parameters or mutated actions (H-01). */
   readonly planBinding?: {
+    readonly intent: "apply" | "uninstall";
     readonly profile: SetupProfile;
     readonly cwd: string;
     readonly command: string;
     readonly homeDir: string;
     readonly agentCarryHomeDir?: string;
     readonly effectiveAgentCarryHome: string;
+    readonly explicitHosts: readonly SetupHostId[] | null;
+    readonly includeInit: boolean;
+    readonly includeSkill: boolean;
+    readonly includeGlobal: boolean;
+    readonly actionSignature: string;
     readonly canonicalRepoRoot?: string;
     readonly gitRef?: string;
     readonly manifestExists: boolean;
     readonly manifestProjectId?: string;
     readonly projectId?: string;
+    readonly localOnlyTrackedPaths?: readonly string[];
+    readonly localOnlyIgnoredByGit?: boolean;
   };
 }
 
@@ -261,10 +275,12 @@ export interface SetupOptions {
   readonly command?: string;
   /** Deployment profile: `repo` (default full repo configs) or `minimal` (local-only init, zero tracked repo edits). */
   readonly profile?: SetupProfile;
+  /** Plan intent for `approvedPlan` binding (`apply` vs `uninstall`); defaults to `apply`. */
+  readonly planIntent?: "apply" | "uninstall";
   readonly hosts?: readonly SetupHostId[];
   readonly includeInit?: boolean;
   readonly includeSkill?: boolean;
-  /** When true, plans/applies global native host CLI MCP registration (codex/opencode/agy/pi). */
+  /** When true, plans/applies global native host CLI MCP registration for audited supported hosts. */
   readonly includeGlobal?: boolean;
   /** When true, probes native host MCP CLIs during read-only inspection even if includeGlobal is false. */
   readonly probeGlobalHosts?: boolean;
@@ -414,8 +430,11 @@ function uninstallNoteForAction(
 ): string {
   switch (action.kind) {
     case "init_repo":
+      if (action.status === "blocked") {
+        return "Not applied (blocked); no AgentCarry files or Git exclude rules were modified.";
+      }
       if (action.localOnlyInit === true) {
-        return "Preserved by 'ac setup --uninstall' (keeps project identity, .git/info/exclude rule, and local SQLite state; remove .agentcarry/ and the managed block in .git/info/exclude manually only to detach).";
+        return "Preserved by 'ac setup --uninstall' (keeps project identity and local SQLite state; to detach, remove only AgentCarry's .agentcarry/project.toml and—if not shared by other linked worktrees—the managed AgentCarry block in .git/info/exclude).";
       }
       return "Preserved by 'ac setup --uninstall' (keeps project identity and local SQLite state; remove .agentcarry/project.toml manually only to detach).";
     case "write_agents_bridge":
@@ -447,6 +466,7 @@ function uninstallNoteForAction(
 function probeGitPathVisibility(
   repoRoot: string | undefined,
   relPaths: readonly string[],
+  commonGitDir?: string,
 ): Map<string, SetupPathVisibility> {
   const result = new Map<string, SetupPathVisibility>();
   if (!repoRoot || relPaths.length === 0) {
@@ -480,9 +500,18 @@ function probeGitPathVisibility(
     lsOk = false;
   }
 
-  // Only consult check-ignore when ls-files succeeded; otherwise conservatively treat all
-  // repo paths as git-tracked so tracked files are never misclassified as local-only.
-  if (lsOk && remaining.size > 0) {
+  // Only consult check-ignore when ls-files succeeded AND info/exclude passes non-blocking
+  // pre-validation (prevents FIFO hangs; closes M2-02/M-02).
+  let excludeSafe = true;
+  if (lsOk && remaining.size > 0 && commonGitDir !== undefined) {
+    try {
+      validateCommonGitExcludeFile(commonGitDir);
+    } catch {
+      excludeSafe = false;
+    }
+  }
+
+  if (lsOk && excludeSafe && remaining.size > 0) {
     try {
       const ignored = spawnSync(
         "git",
@@ -518,6 +547,7 @@ function annotateSetupActions(
   actions: readonly SetupPlanActionDraft[],
   repoRoot?: string,
   sharedSkillState?: SetupSharedSkillStatus["state"],
+  commonGitDir?: string,
 ): SetupPlanAction[] {
   const resolvedRepoRoot = repoRoot ? resolve(repoRoot) : undefined;
   const visibilityByIndex = new Map<number, SetupPathVisibility>();
@@ -526,7 +556,11 @@ function annotateSetupActions(
 
   for (let i = 0; i < actions.length; i += 1) {
     const action = actions[i]!;
-    if (action.kind === "init_repo" && action.localOnlyInit === true && action.status !== "blocked") {
+    if (action.status === "blocked") {
+      visibilityByIndex.set(i, action.scope === "repo" ? "git-tracked" : "local-only");
+      continue;
+    }
+    if (action.kind === "init_repo" && action.localOnlyInit === true) {
       visibilityByIndex.set(i, "local-only");
       continue;
     }
@@ -538,7 +572,8 @@ function annotateSetupActions(
       continue;
     }
 
-    const rel = relative(resolvedRepoRoot, resolve(action.targetPath)).replaceAll("\\", "/");
+    const relRaw = relative(resolvedRepoRoot, resolve(action.targetPath));
+    const rel = process.platform === "win32" ? relRaw.replaceAll("\\", "/") : relRaw;
     if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
       visibilityByIndex.set(i, action.scope === "repo" ? "git-tracked" : "local-only");
       continue;
@@ -547,7 +582,7 @@ function annotateSetupActions(
     candidateRelPaths.add(rel);
   }
 
-  const detected = probeGitPathVisibility(resolvedRepoRoot, [...candidateRelPaths]);
+  const detected = probeGitPathVisibility(resolvedRepoRoot, [...candidateRelPaths], commonGitDir);
   for (const [index, rel] of relByIndex) {
     visibilityByIndex.set(index, detected.get(rel) ?? "git-tracked");
   }
@@ -764,7 +799,113 @@ function inspectSharedSkill(
   }
 }
 
-function inspectRepository(cwd: string, agentCarryHomeDir?: string): SetupRepositoryStatus {
+interface InspectedRepositoryWithGit {
+  readonly status: SetupRepositoryStatus;
+  readonly commonGitDir?: string;
+  readonly cloneRootPath?: string;
+}
+
+const MINIMAL_FORBIDDEN_REPO_ACTION_KINDS = new Set<SetupActionKind>([
+  "write_agents_bridge",
+  "merge_agents_bridge",
+  "write_claude_hook",
+  "merge_claude_hook",
+  "write_cursor_mcp",
+  "merge_cursor_mcp",
+  "write_cursor_rules",
+  "write_gemini_mcp",
+  "merge_gemini_mcp",
+]);
+
+function normalizeExplicitHosts(hosts?: readonly SetupHostId[]): readonly SetupHostId[] | null {
+  if (hosts === undefined) {
+    return null;
+  }
+  return [...new Set(hosts)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+function sameStringArray(
+  a: readonly string[] | null | undefined,
+  b: readonly string[] | null | undefined,
+): boolean {
+  if (a === b) {
+    return true;
+  }
+  if (!a || !b || a.length !== b.length) {
+    return false;
+  }
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sha256Utf8Hex(text: string): string {
+  return createHash("sha256").update(text, "utf8").digest("hex");
+}
+
+function sameExpectedSnapshot(
+  a: ExistingFileSnapshot | undefined,
+  b: ExistingFileSnapshot | undefined,
+): boolean {
+  if (a === undefined && b === undefined) {
+    return true;
+  }
+  if (a === undefined || b === undefined) {
+    return false;
+  }
+  return (
+    a.dev === b.dev &&
+    a.ino === b.ino &&
+    a.fileMode === b.fileMode &&
+    a.contentSha256 === b.contentSha256
+  );
+}
+
+function computeSetupActionSignature(actions: readonly SetupPlanAction[]): string {
+  const canonical = actions.map((a) => ({
+    id: a.id,
+    kind: a.kind,
+    hostId: a.hostId ?? null,
+    scope: a.scope,
+    targetPath: a.targetPath,
+    status: a.status,
+    localOnlyInit: a.localOnlyInit === true,
+    authorizedRoot: a.authorizedRoot ?? null,
+    relativeTarget: a.relativeTarget ?? null,
+    contentToWriteSha256:
+      a.contentToWrite !== undefined ? sha256Utf8Hex(a.contentToWrite) : null,
+    expectedSnapshot: a.expectedSnapshot
+      ? {
+          dev: a.expectedSnapshot.dev,
+          ino: a.expectedSnapshot.ino,
+          fileMode: a.expectedSnapshot.fileMode,
+          contentSha256: a.expectedSnapshot.contentSha256,
+        }
+      : null,
+    nativeBinaryPath: a.nativeBinaryPath ?? null,
+    nativeBinaryIdentity: a.nativeBinaryIdentity
+      ? {
+          canonicalPath: a.nativeBinaryIdentity.canonicalPath,
+          dev: a.nativeBinaryIdentity.dev,
+          ino: a.nativeBinaryIdentity.ino,
+          size: a.nativeBinaryIdentity.size,
+          mtimeNs: a.nativeBinaryIdentity.mtimeNs,
+          ctimeNs: a.nativeBinaryIdentity.ctimeNs,
+          contentSampleSha256: a.nativeBinaryIdentity.contentSampleSha256,
+        }
+      : null,
+    manualCommand: a.manualCommand ?? null,
+  }));
+  return sha256Utf8Hex(JSON.stringify(canonical));
+}
+
+function inspectRepositoryWithGit(
+  cwd: string,
+  agentCarryHomeDir?: string,
+): InspectedRepositoryWithGit {
   const resolvedCwd = resolve(cwd);
   let git;
   try {
@@ -772,10 +913,12 @@ function inspectRepository(cwd: string, agentCarryHomeDir?: string): SetupReposi
   } catch (error) {
     if (error instanceof NotAGitRepositoryError) {
       return {
-        cwd: resolvedCwd,
-        isGitRepo: false,
-        initialized: false,
-        scopeBound: false,
+        status: {
+          cwd: resolvedCwd,
+          isGitRepo: false,
+          initialized: false,
+          scopeBound: false,
+        },
       };
     }
     throw error;
@@ -785,12 +928,16 @@ function inspectRepository(cwd: string, agentCarryHomeDir?: string): SetupReposi
   const hasManifest = existsSync(manifestPath);
   if (!hasManifest) {
     return {
-      cwd: resolvedCwd,
-      isGitRepo: true,
-      repoRoot: git.worktreePath,
-      gitRef: git.gitRef,
-      initialized: false,
-      scopeBound: false,
+      status: {
+        cwd: resolvedCwd,
+        isGitRepo: true,
+        repoRoot: git.worktreePath,
+        gitRef: git.gitRef,
+        initialized: false,
+        scopeBound: false,
+      },
+      commonGitDir: git.commonGitDir,
+      cloneRootPath: git.cloneRootPath,
     };
   }
 
@@ -800,28 +947,40 @@ function inspectRepository(cwd: string, agentCarryHomeDir?: string): SetupReposi
       ...(agentCarryHomeDir ? { homeDir: agentCarryHomeDir } : {}),
     });
     return {
-      cwd: resolvedCwd,
-      isGitRepo: true,
-      repoRoot: git.worktreePath,
-      gitRef: git.gitRef,
-      initialized: true,
-      scopeBound: true,
-      projectId: bound.projectId,
-      scopeId: bound.scopeId,
-    };
-  } catch (error) {
-    if (error instanceof ScopeNotInitializedError) {
-      return {
+      status: {
         cwd: resolvedCwd,
         isGitRepo: true,
         repoRoot: git.worktreePath,
         gitRef: git.gitRef,
         initialized: true,
-        scopeBound: false,
+        scopeBound: true,
+        projectId: bound.projectId,
+        scopeId: bound.scopeId,
+      },
+      commonGitDir: git.commonGitDir,
+      cloneRootPath: git.cloneRootPath,
+    };
+  } catch (error) {
+    if (error instanceof ScopeNotInitializedError) {
+      return {
+        status: {
+          cwd: resolvedCwd,
+          isGitRepo: true,
+          repoRoot: git.worktreePath,
+          gitRef: git.gitRef,
+          initialized: true,
+          scopeBound: false,
+        },
+        commonGitDir: git.commonGitDir,
+        cloneRootPath: git.cloneRootPath,
       };
     }
     throw error;
   }
+}
+
+function inspectRepository(cwd: string, agentCarryHomeDir?: string): SetupRepositoryStatus {
+  return inspectRepositoryWithGit(cwd, agentCarryHomeDir).status;
 }
 
 function assertValidSetupCommand(rawCommand?: string): string {
@@ -839,7 +998,163 @@ function assertNoSecretInSetupPath(rawPath: string | undefined, label: string): 
   }
 }
 
-export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
+function snapshotApprovedPlan(plan: SetupInspectResult): SetupInspectResult {
+  const binding = plan.planBinding;
+  const rawNotes = plan.notes;
+  const rawStateHomeDir = plan.stateHomeDir;
+  const actionsSnapshot: SetupPlanAction[] = Array.from(plan.actions, (a) => {
+    const hostId = a.hostId;
+    const localOnlyInit = a.localOnlyInit;
+    const manualCommand = a.manualCommand;
+    const contentToWrite = a.contentToWrite;
+    const rawSnap = a.expectedSnapshot;
+    const authorizedRoot = a.authorizedRoot;
+    const relativeTarget = a.relativeTarget;
+    const nativeBinaryPath = a.nativeBinaryPath;
+    const rawBinId = a.nativeBinaryIdentity;
+    return {
+      id: a.id,
+      kind: a.kind,
+      ...(hostId !== undefined ? { hostId } : {}),
+      scope: a.scope,
+      targetPath: a.targetPath,
+      status: a.status,
+      summary: a.summary,
+      pathVisibility: a.pathVisibility,
+      uninstallNote: a.uninstallNote,
+      ...(localOnlyInit !== undefined ? { localOnlyInit } : {}),
+      ...(manualCommand !== undefined ? { manualCommand } : {}),
+      ...(contentToWrite !== undefined ? { contentToWrite } : {}),
+      ...(rawSnap !== undefined
+        ? {
+            expectedSnapshot: {
+              content: rawSnap.content,
+              bytes: Buffer.from(rawSnap.bytes),
+              dev: rawSnap.dev,
+              ino: rawSnap.ino,
+              fileMode: rawSnap.fileMode,
+              contentSha256: rawSnap.contentSha256,
+            },
+          }
+        : {}),
+      ...(authorizedRoot !== undefined ? { authorizedRoot } : {}),
+      ...(relativeTarget !== undefined ? { relativeTarget } : {}),
+      ...(nativeBinaryPath !== undefined ? { nativeBinaryPath } : {}),
+      ...(rawBinId !== undefined
+        ? {
+            nativeBinaryIdentity: {
+              canonicalPath: rawBinId.canonicalPath,
+              dev: rawBinId.dev,
+              ino: rawBinId.ino,
+              size: rawBinId.size,
+              mtimeNs: rawBinId.mtimeNs,
+              ctimeNs: rawBinId.ctimeNs,
+              contentSampleSha256: rawBinId.contentSampleSha256,
+            },
+          }
+        : {}),
+    };
+  });
+  let bindingSnapshot: SetupInspectResult["planBinding"];
+  if (binding !== undefined) {
+    const agentCarryHomeDir = binding.agentCarryHomeDir;
+    const rawExplicitHosts = binding.explicitHosts;
+    const canonicalRepoRoot = binding.canonicalRepoRoot;
+    const gitRef = binding.gitRef;
+    const manifestProjectId = binding.manifestProjectId;
+    const projectId = binding.projectId;
+    const rawLocalOnlyTrackedPaths = binding.localOnlyTrackedPaths;
+    const localOnlyIgnoredByGit = binding.localOnlyIgnoredByGit;
+    bindingSnapshot = {
+      intent: binding.intent,
+      profile: binding.profile,
+      cwd: binding.cwd,
+      command: binding.command,
+      homeDir: binding.homeDir,
+      ...(agentCarryHomeDir !== undefined ? { agentCarryHomeDir } : {}),
+      effectiveAgentCarryHome: binding.effectiveAgentCarryHome,
+      explicitHosts: rawExplicitHosts !== null ? [...rawExplicitHosts] : null,
+      includeInit: binding.includeInit,
+      includeSkill: binding.includeSkill,
+      includeGlobal: binding.includeGlobal,
+      actionSignature: binding.actionSignature,
+      ...(canonicalRepoRoot !== undefined ? { canonicalRepoRoot } : {}),
+      ...(gitRef !== undefined ? { gitRef } : {}),
+      manifestExists: binding.manifestExists,
+      ...(manifestProjectId !== undefined ? { manifestProjectId } : {}),
+      ...(projectId !== undefined ? { projectId } : {}),
+      ...(rawLocalOnlyTrackedPaths !== undefined
+        ? { localOnlyTrackedPaths: [...rawLocalOnlyTrackedPaths] }
+        : {}),
+      ...(localOnlyIgnoredByGit !== undefined ? { localOnlyIgnoredByGit } : {}),
+    };
+  }
+  return {
+    profile: plan.profile,
+    ...(rawStateHomeDir !== undefined ? { stateHomeDir: rawStateHomeDir } : {}),
+    repository: { ...plan.repository },
+    detectedHosts: Array.from(plan.detectedHosts, (h) => {
+      const { signals, ...restHost } = h;
+      return { ...restHost, signals: [...signals] };
+    }),
+    selectedHosts: [...plan.selectedHosts],
+    sharedSkill: { ...plan.sharedSkill },
+    actions: actionsSnapshot,
+    ...(rawNotes !== undefined ? { notes: [...rawNotes] } : {}),
+    ...(bindingSnapshot !== undefined ? { planBinding: bindingSnapshot } : {}),
+  };
+}
+
+function snapshotSetupOptions(options: SetupOptions): SetupOptions {
+  const cwd = options.cwd;
+  const homeDir = options.homeDir;
+  const agentCarryHomeDir = options.agentCarryHomeDir;
+  const pathEnv = options.pathEnv;
+  const pathextEnv = options.pathextEnv;
+  const platform = options.platform;
+  const rawEnv = options.env;
+  const env = rawEnv !== undefined ? { ...rawEnv } : undefined;
+  const command = options.command;
+  const profile = options.profile;
+  const planIntent = options.planIntent;
+  const rawHosts = options.hosts;
+  const hosts = rawHosts !== undefined ? Array.from(rawHosts) : undefined;
+  const includeInit = options.includeInit;
+  const includeSkill = options.includeSkill;
+  const includeGlobal = options.includeGlobal;
+  const probeGlobalHosts = options.probeGlobalHosts;
+  const globalWriteApproved = options.globalWriteApproved;
+  const skillWriteApproved = options.skillWriteApproved;
+  const rawApprovedPlan = options.approvedPlan;
+  const approvedPlan =
+    rawApprovedPlan !== undefined ? snapshotApprovedPlan(rawApprovedPlan) : undefined;
+  const bundledSkillPath = options.bundledSkillPath;
+
+  return {
+    ...(cwd !== undefined ? { cwd } : {}),
+    ...(homeDir !== undefined ? { homeDir } : {}),
+    ...(agentCarryHomeDir !== undefined ? { agentCarryHomeDir } : {}),
+    ...(pathEnv !== undefined ? { pathEnv } : {}),
+    ...(pathextEnv !== undefined ? { pathextEnv } : {}),
+    ...(platform !== undefined ? { platform } : {}),
+    ...(env !== undefined ? { env } : {}),
+    ...(command !== undefined ? { command } : {}),
+    ...(profile !== undefined ? { profile } : {}),
+    ...(planIntent !== undefined ? { planIntent } : {}),
+    ...(hosts !== undefined ? { hosts } : {}),
+    ...(includeInit !== undefined ? { includeInit } : {}),
+    ...(includeSkill !== undefined ? { includeSkill } : {}),
+    ...(includeGlobal !== undefined ? { includeGlobal } : {}),
+    ...(probeGlobalHosts !== undefined ? { probeGlobalHosts } : {}),
+    ...(globalWriteApproved !== undefined ? { globalWriteApproved } : {}),
+    ...(skillWriteApproved !== undefined ? { skillWriteApproved } : {}),
+    ...(approvedPlan !== undefined ? { approvedPlan } : {}),
+    ...(bundledSkillPath !== undefined ? { bundledSkillPath } : {}),
+  };
+}
+
+export function inspectSetup(rawOptions: SetupOptions = {}): SetupInspectResult {
+  const options = snapshotSetupOptions(rawOptions);
   assertNoSecretInSetupPath(options.cwd, "--cwd");
   assertNoSecretInSetupPath(options.homeDir, "homeDir");
   assertNoSecretInSetupPath(options.agentCarryHomeDir, "--home");
@@ -850,13 +1165,15 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
   const pathextEnv = options.pathextEnv ?? process.env.PATHEXT ?? ".EXE;.CMD;.BAT;.COM";
   const command = assertValidSetupCommand(options.command);
   const profile = validateSetupProfile(options.profile);
+  const planIntent = options.planIntent ?? "apply";
   const includeInit = options.includeInit ?? true;
   const includeSkill = options.includeSkill ?? true;
   const includeGlobal = options.includeGlobal ?? false;
   const probeGlobalHosts = options.probeGlobalHosts ?? includeGlobal;
   const bundledSkillPath = options.bundledSkillPath ?? DEFAULT_BUNDLED_SKILL_PATH;
 
-  const repository = inspectRepository(cwd, options.agentCarryHomeDir);
+  const repoInspection = inspectRepositoryWithGit(cwd, options.agentCarryHomeDir);
+  const repository = repoInspection.status;
   const detectedHosts = detectHosts({
     homeDir,
     ...(repository.repoRoot ? { repoRoot: repository.repoRoot } : {}),
@@ -869,6 +1186,7 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
     detectedHosts.map((h) => [h.hostId, h]),
   );
 
+  const normalizedExplicitHosts = normalizeExplicitHosts(options.hosts);
   const selectedHosts: SetupHostId[] =
     options.hosts !== undefined
       ? [...new Set(options.hosts)]
@@ -876,6 +1194,18 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
 
   const skillProbe = inspectSharedSkill(homeDir, bundledSkillPath);
   const actions: SetupPlanActionDraft[] = [];
+  const notes: string[] = [];
+
+  if (profile === "minimal" && normalizedExplicitHosts !== null && normalizedExplicitHosts.length > 0 && !includeGlobal) {
+    notes.push(
+      `Selected host(s) (${normalizedExplicitHosts.join(", ")}) skip repo-local host configs in --profile minimal; re-run with --profile repo (or add --global in an interactive TTY) to configure hosts.`,
+    );
+  }
+
+  let minimalLocalOnlyStateForBinding: {
+    readonly trackedPaths: readonly string[];
+    readonly ignoredByGit: boolean;
+  } | null = null;
 
   if (includeInit) {
     if (!repository.isGitRepo) {
@@ -888,10 +1218,35 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
         summary: "Current directory is not inside a Git repository; run inside a Git repo to initialize.",
       });
     } else if (profile === "minimal") {
-      let localOnlyState: { readonly trackedPaths: readonly string[]; readonly ignoredByGit: boolean } | null = null;
+      let localOnlyState: {
+        readonly trackedPaths: readonly string[];
+        readonly ignoredByGit: boolean;
+        readonly ignoreSource: LocalOnlyIgnoreSource;
+      } | null = null;
       let probeError: string | null = null;
       try {
-        localOnlyState = inspectLocalOnlyGitState(repository.repoRoot!);
+        assertValidAgentCarryHomeForInit({
+          ...(options.agentCarryHomeDir !== undefined
+            ? { overrideHomeDir: options.agentCarryHomeDir }
+            : {}),
+          worktreePath: repository.repoRoot!,
+          ...(repoInspection.cloneRootPath !== undefined
+            ? { cloneRootPath: repoInspection.cloneRootPath }
+            : {}),
+          ...(repoInspection.commonGitDir !== undefined
+            ? { commonGitDir: repoInspection.commonGitDir }
+            : {}),
+          ...(repository.projectId !== undefined ? { projectId: repository.projectId } : {}),
+          localOnly: true,
+        });
+        localOnlyState = inspectLocalOnlyGitState(
+          repository.repoRoot!,
+          repoInspection.commonGitDir,
+        );
+        minimalLocalOnlyStateForBinding = {
+          trackedPaths: localOnlyState.trackedPaths,
+          ignoredByGit: localOnlyState.ignoredByGit,
+        };
       } catch (error) {
         probeError = error instanceof Error ? error.message : String(error);
       }
@@ -903,7 +1258,7 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
           scope: "repo",
           targetPath: join(repository.repoRoot!, ".agentcarry", "project.toml"),
           status: "blocked",
-          summary: `Unable to inspect Git ignore/index state for --profile minimal: ${probeError ?? "unknown error"}`,
+          summary: `Unable to initialize --profile minimal (--local-only): ${probeError ?? "unknown error"}`,
         });
       } else if (localOnlyState.trackedPaths.length > 0) {
         actions.push({
@@ -915,16 +1270,24 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
           summary: `Cannot apply --profile minimal (--local-only): tracked/staged path(s) already exist in Git index (${localOnlyState.trackedPaths.join(", ")}). Untrack them explicitly or use --profile repo.`,
         });
       } else if (repository.initialized && repository.scopeBound && localOnlyState.ignoredByGit) {
+        const ignoreLabel =
+          localOnlyState.ignoreSource === "existing_ignore"
+            ? "existing Git ignore rules"
+            : ".git/info/exclude";
         actions.push({
           id: "init-repo",
           kind: "init_repo",
           scope: "repo",
           targetPath: join(repository.repoRoot!, ".agentcarry", "project.toml"),
           status: "already_configured",
-          summary: `Repository initialized (local-only via .git/info/exclude) and bound to scope ${repository.scopeId}.`,
+          summary: `Repository initialized (local-only via ${ignoreLabel}) and bound to scope ${repository.scopeId}.`,
           localOnlyInit: true,
         });
       } else {
+        const ignorePlan =
+          localOnlyState.ignoredByGit && localOnlyState.ignoreSource === "existing_ignore"
+            ? "local-only via existing Git ignore rules"
+            : "local-only via .git/info/exclude";
         actions.push({
           id: "init-repo",
           kind: "init_repo",
@@ -932,8 +1295,8 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
           targetPath: join(repository.repoRoot!, ".agentcarry", "project.toml"),
           status: "ready_to_apply",
           summary: repository.initialized
-            ? "Exclude /.agentcarry/ in .git/info/exclude and bind current worktree/branch scope (local-only)."
-            : "Initialize .agentcarry/project.toml (local-only via .git/info/exclude) and bind current Git worktree/branch scope.",
+            ? `Ensure /.agentcarry/ is ignored (${ignorePlan}) and bind current worktree/branch scope.`
+            : `Initialize .agentcarry/project.toml (${ignorePlan}) and bind current Git worktree/branch scope.`,
           manualCommand: "ac init --local-only",
           localOnlyInit: true,
         });
@@ -1556,14 +1919,25 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
     resolveAgentCarryHome(options.agentCarryHomeDir),
   );
 
+  const annotatedActions = annotateSetupActions(
+    actions,
+    repoRoot,
+    skillProbe.status.state,
+    repoInspection.commonGitDir,
+  );
+  const actionSignature = computeSetupActionSignature(annotatedActions);
+
   return {
     profile,
+    stateHomeDir: effectiveAgentCarryHome,
     repository,
     detectedHosts,
     selectedHosts,
     sharedSkill: skillProbe.status,
-    actions: annotateSetupActions(actions, repoRoot, skillProbe.status.state),
+    actions: annotatedActions,
+    ...(notes.length > 0 ? { notes } : {}),
     planBinding: {
+      intent: planIntent,
       profile,
       cwd,
       command,
@@ -1572,6 +1946,11 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
         ? { agentCarryHomeDir: resolve(options.agentCarryHomeDir) }
         : {}),
       effectiveAgentCarryHome,
+      explicitHosts: normalizedExplicitHosts,
+      includeInit,
+      includeSkill,
+      includeGlobal,
+      actionSignature,
       ...(repository.repoRoot !== undefined ? { canonicalRepoRoot: repository.repoRoot } : {}),
       ...(repository.gitRef !== undefined ? { gitRef: repository.gitRef } : {}),
       manifestExists: trackedManifestForBinding !== null,
@@ -1579,6 +1958,12 @@ export function inspectSetup(options: SetupOptions = {}): SetupInspectResult {
         ? { manifestProjectId: trackedManifestForBinding.manifest.projectId }
         : {}),
       ...(repository.projectId !== undefined ? { projectId: repository.projectId } : {}),
+      ...(minimalLocalOnlyStateForBinding !== null
+        ? {
+            localOnlyTrackedPaths: minimalLocalOnlyStateForBinding.trackedPaths,
+            localOnlyIgnoredByGit: minimalLocalOnlyStateForBinding.ignoredByGit,
+          }
+        : {}),
     },
   };
 }
@@ -1620,7 +2005,10 @@ function runReadOnlySelfCheck(cwd: string, agentCarryHomeDir?: string): SetupSel
   }
 }
 
-export function applySetup(options: SetupOptions = {}): SetupApplyResult {
+export function applySetup(rawOptions: SetupOptions = {}): SetupApplyResult {
+  // Snapshot all caller options + approvedPlan once at entry so dynamic getters or
+  // mutable arrays cannot flip hosts/actions between verification and execution (H3-03/H3-04).
+  const options = snapshotSetupOptions(rawOptions);
   assertNoSecretInSetupPath(options.cwd, "--cwd");
   assertNoSecretInSetupPath(options.homeDir, "homeDir");
   assertNoSecretInSetupPath(options.agentCarryHomeDir, "--home");
@@ -1628,6 +2016,10 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
   const command = assertValidSetupCommand(options.command);
   const profile = validateSetupProfile(options.profile);
   const homeDir = resolve(options.homeDir ?? homedir());
+  const includeInit = options.includeInit ?? true;
+  const includeSkill = options.includeSkill ?? true;
+  const includeGlobal = options.includeGlobal ?? false;
+  const normalizedExplicitHosts = normalizeExplicitHosts(options.hosts);
   if (options.approvedPlan !== undefined) {
     const binding = options.approvedPlan.planBinding;
     const expectedAcHome =
@@ -1635,21 +2027,29 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
     const liveEffectiveAcHome = resolveCanonicalPath(
       resolveAgentCarryHome(options.agentCarryHomeDir),
     );
+    const liveActionSignature = computeSetupActionSignature(options.approvedPlan.actions);
     if (
       !binding ||
+      binding.intent !== "apply" ||
       options.approvedPlan.profile !== profile ||
       binding.profile !== profile ||
       binding.cwd !== cwd ||
       binding.command !== command ||
       binding.homeDir !== homeDir ||
       binding.agentCarryHomeDir !== expectedAcHome ||
-      binding.effectiveAgentCarryHome !== liveEffectiveAcHome
+      binding.effectiveAgentCarryHome !== liveEffectiveAcHome ||
+      !sameStringArray(binding.explicitHosts, normalizedExplicitHosts) ||
+      binding.includeInit !== includeInit ||
+      binding.includeSkill !== includeSkill ||
+      binding.includeGlobal !== includeGlobal ||
+      binding.actionSignature !== liveActionSignature
     ) {
       throw new Error(
-        "APPROVED_PLAN_MISMATCH: Setup execution parameters differ from or lack binding on the approved preview plan.",
+        "APPROVED_PLAN_MISMATCH: Setup execution parameters or action set differ from or lack binding on the approved preview plan.",
       );
     }
-    const liveRepo = inspectRepository(cwd, options.agentCarryHomeDir);
+    const liveRepoInspection = inspectRepositoryWithGit(cwd, options.agentCarryHomeDir);
+    const liveRepo = liveRepoInspection.status;
     const liveManifest = liveRepo.repoRoot
       ? (() => {
           try {
@@ -1670,8 +2070,79 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
         "APPROVED_PLAN_MISMATCH: Repository root, git ref, or manifest identity changed since the approved preview plan.",
       );
     }
+    if (profile === "minimal" && includeInit && liveRepo.repoRoot) {
+      let liveLocalOnlyState;
+      try {
+        liveLocalOnlyState = inspectLocalOnlyGitState(
+          liveRepo.repoRoot,
+          liveRepoInspection.commonGitDir,
+        );
+      } catch {
+        throw new Error(
+          "APPROVED_PLAN_MISMATCH: Unable to re-verify Git local-only state for the approved minimal preview plan.",
+        );
+      }
+      if (
+        !sameStringArray(liveLocalOnlyState.trackedPaths, binding.localOnlyTrackedPaths) ||
+        liveLocalOnlyState.ignoredByGit !== binding.localOnlyIgnoredByGit
+      ) {
+        throw new Error(
+          "APPROVED_PLAN_MISMATCH: Git tracked/ignore state for .agentcarry/ changed since the approved minimal preview plan.",
+        );
+      }
+    }
   }
   const inspect = options.approvedPlan ?? inspectSetup(options);
+  if (profile === "minimal") {
+    const forbiddenRepoAction = inspect.actions.find((a) =>
+      MINIMAL_FORBIDDEN_REPO_ACTION_KINDS.has(a.kind),
+    );
+    if (forbiddenRepoAction) {
+      throw new Error(
+        `APPROVED_PLAN_MISMATCH: Profile "minimal" refuses repo-local configuration action "${forbiddenRepoAction.id}" (${forbiddenRepoAction.kind}).`,
+      );
+    }
+  }
+  // When executing an approvedPlan, ALWAYS re-derive trusted local/skill file-write payloads
+  // from live disk state and verify exact parity (never leaving the map null or falling back
+  // to caller-supplied mutable action payloads; closes H2-02/H-02 and H3-04).
+  let trustedLiveLocalActionById: Map<string, SetupPlanAction> | null = null;
+  if (options.approvedPlan !== undefined) {
+    const { approvedPlan: _dropApprovedPlan, ...liveInspectBaseOptions } = options;
+    const liveLocalPlan = inspectSetup({
+      ...liveInspectBaseOptions,
+      planIntent: "apply",
+      includeGlobal: false,
+      probeGlobalHosts: false,
+    });
+    trustedLiveLocalActionById = new Map(liveLocalPlan.actions.map((a) => [a.id, a]));
+    for (const action of inspect.actions) {
+      if (
+        action.status !== "ready_to_apply" ||
+        action.kind === "init_repo" ||
+        action.kind === "register_native_global_mcp" ||
+        action.kind === "manual_host_config"
+      ) {
+        continue;
+      }
+      const liveAction = trustedLiveLocalActionById.get(action.id);
+      if (
+        !liveAction ||
+        liveAction.status !== "ready_to_apply" ||
+        liveAction.kind !== action.kind ||
+        liveAction.scope !== action.scope ||
+        liveAction.targetPath !== action.targetPath ||
+        liveAction.authorizedRoot !== action.authorizedRoot ||
+        liveAction.relativeTarget !== action.relativeTarget ||
+        liveAction.contentToWrite !== action.contentToWrite ||
+        !sameExpectedSnapshot(liveAction.expectedSnapshot, action.expectedSnapshot)
+      ) {
+        throw new Error(
+          `APPROVED_PLAN_MISMATCH: Action "${action.id}" write payload or target snapshot no longer matches live repository/home state.`,
+        );
+      }
+    }
+  }
   const hasGlobalScope =
     Boolean(options.includeGlobal) ||
     inspect.actions.some((a) => a.scope === "global_host" && a.status === "ready_to_apply");
@@ -1775,6 +2246,19 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
       continue;
     }
 
+    if (repoInitFailed && action.kind !== "init_repo") {
+      failedCount += 1;
+      outcomes.push({
+        id: action.id,
+        kind: action.kind,
+        targetPath: action.targetPath,
+        outcome: "failed",
+        detail: "Skipped action because repository initialization failed or was blocked.",
+        ...(action.manualCommand ? { manualCommand: action.manualCommand } : {}),
+      });
+      continue;
+    }
+
     if (action.kind === "init_repo") {
       try {
         const useLocalOnly = action.localOnlyInit === true || inspect.profile === "minimal";
@@ -1784,13 +2268,17 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
           ...(useLocalOnly ? { localOnly: true } : {}),
         });
         appliedCount += 1;
+        const localDetail =
+          initRes.localOnlyIgnoreSource === "existing_ignore"
+            ? "local-only via existing Git ignore rules"
+            : `local-only via .git/info/exclude ${initRes.gitExcludeUpdated ? "updated" : "already ignored"}`;
         outcomes.push({
           id: action.id,
           kind: action.kind,
           targetPath: initRes.manifestPath,
           outcome: "applied",
           detail: useLocalOnly
-            ? `Initialized project ${initRes.projectId} (scope=${initRes.scopeId}, local-only via .git/info/exclude ${initRes.gitExcludeUpdated ? "updated" : "already ignored"}).`
+            ? `Initialized project ${initRes.projectId} (scope=${initRes.scopeId}, ${localDetail}).`
             : `Initialized project ${initRes.projectId} (scope=${initRes.scopeId}).`,
         });
       } catch (error) {
@@ -1914,36 +2402,45 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
       continue;
     }
 
+    const effectiveFileAction =
+      trustedLiveLocalActionById !== null
+        ? trustedLiveLocalActionById.get(action.id)
+        : action;
+    if (effectiveFileAction === undefined) {
+      throw new Error(
+        `APPROVED_PLAN_MISMATCH: Action "${action.id}" is missing from live-verified local setup actions.`,
+      );
+    }
     if (
-      action.expectedSnapshot &&
-      action.contentToWrite !== undefined &&
-      action.authorizedRoot &&
-      isAbsolute(action.authorizedRoot) &&
-      action.relativeTarget
+      effectiveFileAction.expectedSnapshot &&
+      effectiveFileAction.contentToWrite !== undefined &&
+      effectiveFileAction.authorizedRoot &&
+      isAbsolute(effectiveFileAction.authorizedRoot) &&
+      effectiveFileAction.relativeTarget
     ) {
       try {
         const { writtenPath } = replaceFileSafelyWithBackup({
-          authorizedRootPath: action.authorizedRoot,
-          relativeTarget: action.relativeTarget,
-          nextContent: action.contentToWrite,
-          expectedSnapshot: action.expectedSnapshot,
+          authorizedRootPath: effectiveFileAction.authorizedRoot,
+          relativeTarget: effectiveFileAction.relativeTarget,
+          nextContent: effectiveFileAction.contentToWrite,
+          expectedSnapshot: effectiveFileAction.expectedSnapshot,
           backupRun: ensureBackupRun(),
-          actionId: action.id,
+          actionId: effectiveFileAction.id,
         });
         appliedCount += 1;
         outcomes.push({
-          id: action.id,
-          kind: action.kind,
+          id: effectiveFileAction.id,
+          kind: effectiveFileAction.kind,
           targetPath: writtenPath,
           outcome: "applied",
-          detail: action.summary,
+          detail: effectiveFileAction.summary,
         });
       } catch (error) {
         failedCount += 1;
         outcomes.push({
-          id: action.id,
-          kind: action.kind,
-          targetPath: action.targetPath,
+          id: effectiveFileAction.id,
+          kind: effectiveFileAction.kind,
+          targetPath: effectiveFileAction.targetPath,
           outcome: "failed",
           detail: error instanceof Error ? error.message : String(error),
         });
@@ -1952,31 +2449,31 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
     }
 
     if (
-      action.contentToWrite !== undefined &&
-      action.authorizedRoot &&
-      isAbsolute(action.authorizedRoot) &&
-      action.relativeTarget
+      effectiveFileAction.contentToWrite !== undefined &&
+      effectiveFileAction.authorizedRoot &&
+      isAbsolute(effectiveFileAction.authorizedRoot) &&
+      effectiveFileAction.relativeTarget
     ) {
       try {
         const writtenPath = publishFileExclusiveUnderRoot({
-          authorizedRootPath: action.authorizedRoot,
-          relativeTarget: action.relativeTarget,
-          content: action.contentToWrite,
+          authorizedRootPath: effectiveFileAction.authorizedRoot,
+          relativeTarget: effectiveFileAction.relativeTarget,
+          content: effectiveFileAction.contentToWrite,
         });
         appliedCount += 1;
         outcomes.push({
-          id: action.id,
-          kind: action.kind,
+          id: effectiveFileAction.id,
+          kind: effectiveFileAction.kind,
           targetPath: writtenPath,
           outcome: "applied",
-          detail: action.summary,
+          detail: effectiveFileAction.summary,
         });
       } catch (error) {
         failedCount += 1;
         outcomes.push({
-          id: action.id,
-          kind: action.kind,
-          targetPath: action.targetPath,
+          id: effectiveFileAction.id,
+          kind: effectiveFileAction.kind,
+          targetPath: effectiveFileAction.targetPath,
           outcome: "failed",
           detail: error instanceof Error ? error.message : String(error),
         });
@@ -2047,7 +2544,10 @@ export function applySetup(options: SetupOptions = {}): SetupApplyResult {
  * marker/node removal — NEVER restoring stale full-file backups over subsequent user edits,
  * and NEVER deleting `.agentcarry/` or SQLite state.
  */
-export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult {
+export function uninstallSetup(rawOptions: SetupOptions = {}): SetupUninstallResult {
+  // Snapshot all caller options + approvedPlan once at entry so dynamic getters cannot
+  // widen uninstall scope after plan binding verification (closes H3-03).
+  const options = snapshotSetupOptions(rawOptions);
   assertNoSecretInSetupPath(options.cwd, "--cwd");
   assertNoSecretInSetupPath(options.homeDir, "homeDir");
   assertNoSecretInSetupPath(options.agentCarryHomeDir, "--home");
@@ -2059,7 +2559,13 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
   const command = assertValidSetupCommand(options.command);
   const validatedProfile =
     options.profile !== undefined ? validateSetupProfile(options.profile) : undefined;
+  if (validatedProfile === "minimal") {
+    throw new Error(
+      "APPROVED_PLAN_MISMATCH: Cannot combine profile \"minimal\" with setup uninstall.",
+    );
+  }
   const includeGlobal = options.includeGlobal ?? false;
+  const normalizedExplicitHosts = normalizeExplicitHosts(options.hosts);
   if (options.approvedPlan !== undefined) {
     const binding = options.approvedPlan.planBinding;
     const expectedAcHome =
@@ -2067,15 +2573,22 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
     const liveEffectiveAcHome = resolveCanonicalPath(
       resolveAgentCarryHome(options.agentCarryHomeDir),
     );
+    const liveActionSignature = computeSetupActionSignature(options.approvedPlan.actions);
     if (
       !binding ||
+      binding.intent !== "uninstall" ||
+      binding.profile === "minimal" ||
+      options.approvedPlan.profile === "minimal" ||
       binding.profile !== options.approvedPlan.profile ||
       (validatedProfile !== undefined && binding.profile !== validatedProfile) ||
       binding.cwd !== cwd ||
       binding.command !== command ||
       binding.homeDir !== homeDir ||
       binding.agentCarryHomeDir !== expectedAcHome ||
-      binding.effectiveAgentCarryHome !== liveEffectiveAcHome
+      binding.effectiveAgentCarryHome !== liveEffectiveAcHome ||
+      !sameStringArray(binding.explicitHosts, normalizedExplicitHosts) ||
+      binding.includeGlobal !== includeGlobal ||
+      binding.actionSignature !== liveActionSignature
     ) {
       throw new Error(
         "APPROVED_PLAN_MISMATCH: Setup uninstall parameters differ from or lack binding on the approved preview plan.",
@@ -2566,6 +3079,9 @@ export function uninstallSetup(options: SetupOptions = {}): SetupUninstallResult
 export function sanitizeSetupInspectForJson(inspect: SetupInspectResult): Record<string, unknown> {
   return {
     profile: inspect.profile,
+    ...(inspect.stateHomeDir
+      ? { stateHomeDir: sanitizeSafeErrorMessage(inspect.stateHomeDir) }
+      : {}),
     repository: {
       cwd: sanitizeSafeErrorMessage(inspect.repository.cwd),
       isGitRepo: inspect.repository.isGitRepo,
@@ -2610,5 +3126,8 @@ export function sanitizeSetupInspectForJson(inspect: SetupInspectResult): Record
         ? { manualCommand: sanitizeSafeErrorMessage(action.manualCommand) }
         : {}),
     })),
+    ...(inspect.notes && inspect.notes.length > 0
+      ? { notes: inspect.notes.map((n) => sanitizeSafeErrorMessage(n)) }
+      : {}),
   };
 }

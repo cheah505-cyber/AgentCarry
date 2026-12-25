@@ -63,7 +63,8 @@ export interface HumanApprovalRequest {
     | "memory.confirm.review"
     | "memory.retire.active"
     | "setup.apply.global"
-    | "setup.uninstall.global";
+    | "setup.uninstall.global"
+    | "restore.force";
   readonly summary: string;
   readonly details: readonly string[];
   /**

@@ -60,12 +60,24 @@ const RESTORE_SECURITY_WARNINGS: readonly string[] = [
   'If any "ac mcp", "ac ui", or host agent processes were running against this project, restart them so they reopen the restored database.',
 ];
 
+export interface RestoreExpectedTarget {
+  readonly projectId: string;
+  readonly canonicalHomeDir: string;
+  readonly canonicalTargetDbPath: string;
+  readonly homeDirIdentity?: { readonly dev: number; readonly ino: number };
+  readonly targetDbIdentity?: { readonly dev: number; readonly ino: number } | null;
+}
+
 export interface RestoreProjectBackupOptions {
   readonly backupPath: string;
   readonly manifestPath?: string;
   readonly force?: boolean;
+  /** Explicit human-approval gate required when `force: true` (SDK L3 fail-closed guard). */
+  readonly forceApproved?: boolean;
   readonly cwd?: string;
   readonly homeDir?: string;
+  /** Optional immutable target identity captured at confirmation time to prevent HOME/target drift (B3-03). */
+  readonly expectedTarget?: RestoreExpectedTarget;
 }
 
 export type RestorePreBackupKind = "consistent_snapshot" | "raw_quarantine";
@@ -1208,18 +1220,55 @@ function publishColdRestoreExclusive(
 export async function restoreProjectBackup(
   options: RestoreProjectBackupOptions,
 ): Promise<RestoreProjectBackupResult> {
+  // Snapshot caller options once at entry so dynamic getters cannot mutate `force` / `forceApproved`
+  // or target paths between validation gates and execution (closes M2-01/M-01 and B3-03).
+  const backupPathOption = options.backupPath;
+  const manifestPathOption = options.manifestPath;
+  const cwdOption = options.cwd;
+  const homeDirOption = options.homeDir;
+  const force = options.force === true;
+  const forceApproved = options.forceApproved === true;
+  const rawExpectedTarget = options.expectedTarget;
+  const expectedTarget: RestoreExpectedTarget | undefined =
+    rawExpectedTarget !== undefined
+      ? {
+          projectId: rawExpectedTarget.projectId,
+          canonicalHomeDir: rawExpectedTarget.canonicalHomeDir,
+          canonicalTargetDbPath: rawExpectedTarget.canonicalTargetDbPath,
+          ...(rawExpectedTarget.homeDirIdentity !== undefined
+            ? {
+                homeDirIdentity: {
+                  dev: rawExpectedTarget.homeDirIdentity.dev,
+                  ino: rawExpectedTarget.homeDirIdentity.ino,
+                },
+              }
+            : {}),
+          ...(rawExpectedTarget.targetDbIdentity !== undefined
+            ? {
+                targetDbIdentity:
+                  rawExpectedTarget.targetDbIdentity !== null
+                    ? {
+                        dev: rawExpectedTarget.targetDbIdentity.dev,
+                        ino: rawExpectedTarget.targetDbIdentity.ino,
+                      }
+                    : null,
+              }
+            : {}),
+        }
+      : undefined;
+
   // 1. Input safety and repository binding validation.
-  assertSafePathInput(options.backupPath, "backup path");
-  if (options.manifestPath !== undefined) {
-    assertSafePathInput(options.manifestPath, "--manifest");
+  assertSafePathInput(backupPathOption, "backup path");
+  if (manifestPathOption !== undefined) {
+    assertSafePathInput(manifestPathOption, "--manifest");
   }
-  if (options.cwd !== undefined) {
-    assertSafePathInput(options.cwd, "--cwd");
+  if (cwdOption !== undefined) {
+    assertSafePathInput(cwdOption, "--cwd");
   }
-  if (options.homeDir !== undefined) {
-    assertSafePathInput(options.homeDir, "--home");
+  if (homeDirOption !== undefined) {
+    assertSafePathInput(homeDirOption, "--home");
   }
-  const cwd = resolve(options.cwd ?? process.cwd());
+  const cwd = resolve(cwdOption ?? process.cwd());
   let cwdStat;
   try {
     cwdStat = statSync(cwd);
@@ -1230,14 +1279,14 @@ export async function restoreProjectBackup(
     throw new BackupError("BACKUP_UNSAFE_PATH", `Target working directory "${cwd}" is not a directory.`);
   }
 
-  const absBackupInput = isAbsolute(options.backupPath)
-    ? resolve(options.backupPath)
-    : resolve(cwd, options.backupPath);
+  const absBackupInput = isAbsolute(backupPathOption)
+    ? resolve(backupPathOption)
+    : resolve(cwd, backupPathOption);
   const absManifestInput =
-    options.manifestPath !== undefined
-      ? isAbsolute(options.manifestPath)
-        ? resolve(options.manifestPath)
-        : resolve(cwd, options.manifestPath)
+    manifestPathOption !== undefined
+      ? isAbsolute(manifestPathOption)
+        ? resolve(manifestPathOption)
+        : resolve(cwd, manifestPathOption)
       : undefined;
 
   let git;
@@ -1267,7 +1316,7 @@ export async function restoreProjectBackup(
     backupPath: absBackupInput,
     ...(absManifestInput !== undefined ? { manifestPath: absManifestInput } : {}),
     cwd,
-    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+    ...(homeDirOption !== undefined ? { homeDir: homeDirOption } : {}),
     expectedProjectId: trackedProjectId,
   });
   if (verified.actualSchemaVersion > SCHEMA_VERSION) {
@@ -1279,12 +1328,12 @@ export async function restoreProjectBackup(
   const manifest = verified.manifest;
 
   // 3. Target path safety and self-overwrite defense.
-  const acHome = resolveAgentCarryHome(options.homeDir);
+  const acHome = resolveAgentCarryHome(homeDirOption);
   assertSafePathInput(acHome, "AGENTCARRY_HOME");
   const canonicalAcHome = resolveCanonicalPath(acHome);
   let targetDbPath: string;
   try {
-    targetDbPath = resolveProjectDbPath(trackedProjectId, options.homeDir);
+    targetDbPath = resolveProjectDbPath(trackedProjectId, homeDirOption);
   } catch (error) {
     throw new BackupError(
       "BACKUP_UNSAFE_PATH",
@@ -1306,6 +1355,94 @@ export async function restoreProjectBackup(
 
   const canonicalBackupPath = resolveCanonicalPath(verified.backupPath);
   const canonicalTargetDbPath = resolveCanonicalPath(targetDbPath);
+
+  const assertTargetDbStatMatchesExpected = (
+    dbSt: ReturnType<typeof lstatOptional>,
+    phase: "pre-lock" | "locked" | "pre-swap" | "post-move",
+  ): void => {
+    if (expectedTarget === undefined || expectedTarget.targetDbIdentity === undefined) {
+      return;
+    }
+    if (expectedTarget.targetDbIdentity === null) {
+      if (dbSt !== null) {
+        throw new BackupError(
+          "RESTORE_TARGET_DRIFT",
+          `Target state.db appeared at "${targetDbPath}" since confirmation (${phase}).`,
+        );
+      }
+      return;
+    }
+    if (
+      !dbSt ||
+      dbSt.isSymbolicLink() ||
+      !dbSt.isFile() ||
+      dbSt.dev !== expectedTarget.targetDbIdentity.dev ||
+      dbSt.ino !== expectedTarget.targetDbIdentity.ino
+    ) {
+      throw new BackupError(
+        "RESTORE_TARGET_DRIFT",
+        `Target state.db identity changed at "${targetDbPath}" since confirmation (${phase}).`,
+      );
+    }
+  };
+
+  const assertExpectedTargetUnchanged = (phase: "pre-lock" | "locked" | "pre-swap"): void => {
+    if (expectedTarget === undefined) {
+      return;
+    }
+    if (trackedProjectId !== expectedTarget.projectId) {
+      throw new BackupError(
+        "RESTORE_TARGET_DRIFT",
+        `Restore target project changed since confirmation (${phase}): expected "${expectedTarget.projectId}", got "${trackedProjectId}".`,
+      );
+    }
+    const liveCanonicalHome = resolveCanonicalPath(acHome);
+    if (liveCanonicalHome !== expectedTarget.canonicalHomeDir) {
+      throw new BackupError(
+        "RESTORE_TARGET_DRIFT",
+        `Restore target HOME drifted since confirmation (${phase}): expected "${expectedTarget.canonicalHomeDir}", resolved "${liveCanonicalHome}".`,
+      );
+    }
+    const liveCanonicalDb = resolveCanonicalPath(targetDbPath);
+    if (liveCanonicalDb !== expectedTarget.canonicalTargetDbPath) {
+      throw new BackupError(
+        "RESTORE_TARGET_DRIFT",
+        `Restore target state.db path drifted since confirmation (${phase}): expected "${expectedTarget.canonicalTargetDbPath}", resolved "${liveCanonicalDb}".`,
+      );
+    }
+    if (expectedTarget.homeDirIdentity !== undefined) {
+      const homeStat = lstatOptional(expectedTarget.canonicalHomeDir);
+      if (
+        !homeStat ||
+        homeStat.isSymbolicLink() ||
+        !homeStat.isDirectory() ||
+        homeStat.dev !== expectedTarget.homeDirIdentity.dev ||
+        homeStat.ino !== expectedTarget.homeDirIdentity.ino
+      ) {
+        throw new BackupError(
+          "RESTORE_TARGET_DRIFT",
+          `Restore target HOME directory identity changed or became a symlink since confirmation (${phase}).`,
+        );
+      }
+      if (acHome === expectedTarget.canonicalHomeDir) {
+        const rawHomeStat = lstatOptional(acHome);
+        if (
+          !rawHomeStat ||
+          rawHomeStat.isSymbolicLink() ||
+          !rawHomeStat.isDirectory() ||
+          rawHomeStat.dev !== expectedTarget.homeDirIdentity.dev ||
+          rawHomeStat.ino !== expectedTarget.homeDirIdentity.ino
+        ) {
+          throw new BackupError(
+            "RESTORE_TARGET_DRIFT",
+            `Restore target HOME path "${acHome}" was replaced since confirmation (${phase}).`,
+          );
+        }
+      }
+    }
+    assertTargetDbStatMatchesExpected(lstatOptional(targetDbPath), phase);
+  };
+  assertExpectedTargetUnchanged("pre-lock");
   if (
     canonicalBackupPath === canonicalTargetDbPath ||
     isPathInsideRoot(canonicalBackupPath, targetDirCanonical)
@@ -1348,8 +1485,14 @@ export async function restoreProjectBackup(
   };
 
   // 4. Pre-lock overwrite gate (zero filesystem creation / zero backup before this passes).
+  if (force && !forceApproved) {
+    throw new BackupError(
+      "RESTORE_FORCE_NOT_APPROVED",
+      'Refusing forced restore without explicit human approval (forceApproved: true). Use an interactive TTY for "ac restore --force".',
+    );
+  }
   const initialPresence = inspectTargetPresence();
-  if (initialPresence.anyTargetOrSidecarExists && options.force !== true) {
+  if (initialPresence.anyTargetOrSidecarExists && !force) {
     throw new BackupError(
       "RESTORE_TARGET_EXISTS",
       `Target state.db or SQLite sidecar already exists at "${targetDbPath}". Re-run with --force to replace it (a forced pre-restore backup is created automatically before any change).`,
@@ -1364,11 +1507,12 @@ export async function restoreProjectBackup(
   let stagingStillPresent = false;
 
   try {
+    assertExpectedTargetUnchanged("locked");
     // Re-check presence under the project restore lock (closes pre-lock cold-restore race).
     const lockedPresence = inspectTargetPresence();
     const existingTargetStat = lockedPresence.existingTargetStat;
     const anyTargetOrSidecarExists = lockedPresence.anyTargetOrSidecarExists;
-    if (anyTargetOrSidecarExists && options.force !== true) {
+    if (anyTargetOrSidecarExists && !force) {
       throw new BackupError(
         "RESTORE_TARGET_EXISTS",
         `Target state.db or SQLite sidecar already exists at "${targetDbPath}". Re-run with --force to replace it (a forced pre-restore backup is created automatically before any change).`,
@@ -1409,7 +1553,7 @@ export async function restoreProjectBackup(
     let preBackupManifestPath: string | undefined;
     let preBackupTargetFingerprint: TargetGroupFingerprint | null = null;
 
-    if (anyTargetOrSidecarExists && options.force === true) {
+    if (anyTargetOrSidecarExists && force) {
       // Capture BEFORE pre-backup starts so any commit landing during or after snapshot is detected (closes R2 B-01).
       preBackupTargetFingerprint = captureTargetCoreFingerprint(targetDbPath);
       if (existingTargetStat !== null) {
@@ -1513,6 +1657,9 @@ export async function restoreProjectBackup(
       );
     }
 
+    // Distinguish target identity/HOME drift (RESTORE_TARGET_DRIFT) from same-inode concurrent SQLite commits (RESTORE_DB_BUSY).
+    assertExpectedTargetUnchanged("pre-swap");
+
     // Verify no commit/mutation landed on state.db / -wal / -journal since BEFORE pre-backup started (closes R2 B-01).
     if (preBackupTargetFingerprint) {
       const liveBeforeLock = captureTargetCoreFingerprint(targetDbPath);
@@ -1546,18 +1693,42 @@ export async function restoreProjectBackup(
     let publishedIdentity: { readonly dev: number; readonly ino: number } = stagedIdentity;
 
     try {
+      assertExpectedTargetUnchanged("pre-swap");
       const currentTargetStat = lstatOptional(targetDbPath);
+      // Re-verify the exact stat actually read for the swap against the authorized expected identity
+      // so a replacement occurring right after assertExpectedTargetUnchanged cannot slip through.
+      assertTargetDbStatMatchesExpected(currentTargetStat, "pre-swap");
       const anyCurrentSidecar = SIDECAR_SUFFIXES.some(
         (suffix) => lstatOptional(`${targetDbPath}${suffix}`) !== null,
       );
       if (!anyTargetOrSidecarExists) {
         if (currentTargetStat !== null || anyCurrentSidecar) {
+          if (expectedTarget?.targetDbIdentity === null && currentTargetStat !== null) {
+            throw new BackupError(
+              "RESTORE_TARGET_DRIFT",
+              `Target state.db appeared at "${targetDbPath}" since confirmation (pre-swap).`,
+            );
+          }
           throw new BackupError(
             "RESTORE_TARGET_EXISTS",
             `Target state.db or SQLite sidecar appeared concurrently at "${targetDbPath}"; refusing to overwrite without --force.`,
           );
         }
-        publishedIdentity = publishColdRestoreExclusive(stagingPath, targetDbPath, stagedIdentity);
+        try {
+          publishedIdentity = publishColdRestoreExclusive(stagingPath, targetDbPath, stagedIdentity);
+        } catch (pubErr) {
+          if (
+            expectedTarget?.targetDbIdentity === null &&
+            pubErr instanceof BackupError &&
+            pubErr.code === "RESTORE_TARGET_EXISTS"
+          ) {
+            throw new BackupError(
+              "RESTORE_TARGET_DRIFT",
+              `Target state.db appeared concurrently at "${targetDbPath}" since confirmation (post-move).`,
+            );
+          }
+          throw pubErr;
+        }
         stagingStillPresent = false;
         swappedNew = true;
         // Re-check that no sidecar appeared concurrently alongside our freshly linked DB.
@@ -1575,9 +1746,31 @@ export async function restoreProjectBackup(
               `Refusing to replace target state.db because "${targetDbPath}" became a symlink or non-regular file.`,
             );
           }
-          oldIdentity = { dev: currentTargetStat.dev, ino: currentTargetStat.ino };
+          const expectedBeforeMove = { dev: currentTargetStat.dev, ino: currentTargetStat.ino };
+          oldIdentity = expectedBeforeMove;
           renameSync(targetDbPath, oldTempPath);
           movedOld = true;
+          // Verify the actually moved object BEFORE publishing the new DB (closes post-check swap race):
+          // update oldIdentity to the moved file so catch-block non-overwriting rollback preserves it intact
+          // and never publishes or deletes an unauthorized inode.
+          const movedStat = lstatOptional(oldTempPath);
+          oldIdentity =
+            movedStat && !movedStat.isSymbolicLink() && movedStat.isFile()
+              ? { dev: movedStat.dev, ino: movedStat.ino }
+              : null;
+          assertTargetDbStatMatchesExpected(movedStat, "post-move");
+          if (
+            !movedStat ||
+            movedStat.isSymbolicLink() ||
+            !movedStat.isFile() ||
+            movedStat.dev !== expectedBeforeMove.dev ||
+            movedStat.ino !== expectedBeforeMove.ino
+          ) {
+            throw new BackupError(
+              "RESTORE_TARGET_DRIFT",
+              `Target state.db at "${targetDbPath}" changed identity while moving to pre-swap slot (post-move).`,
+            );
+          }
         }
         for (const suffix of SIDECAR_SUFFIXES) {
           const sidecarPath = `${targetDbPath}${suffix}`;
@@ -1597,7 +1790,21 @@ export async function restoreProjectBackup(
         }
         // Publish into the now-empty slot via non-overwriting linkSync so a concurrently created
         // third-party DB can NEVER be silently overwritten even in --force mode (closes R3 B-01).
-        publishedIdentity = publishColdRestoreExclusive(stagingPath, targetDbPath, stagedIdentity);
+        try {
+          publishedIdentity = publishColdRestoreExclusive(stagingPath, targetDbPath, stagedIdentity);
+        } catch (pubErr) {
+          if (
+            expectedTarget?.targetDbIdentity === null &&
+            pubErr instanceof BackupError &&
+            pubErr.code === "RESTORE_TARGET_EXISTS"
+          ) {
+            throw new BackupError(
+              "RESTORE_TARGET_DRIFT",
+              `Target state.db appeared concurrently at "${targetDbPath}" since confirmation (post-move).`,
+            );
+          }
+          throw pubErr;
+        }
         stagingStillPresent = false;
         swappedNew = true;
       }
@@ -1671,7 +1878,7 @@ export async function restoreProjectBackup(
         try {
           const bound = resolveBoundScope({
             cwd,
-            ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+            ...(homeDirOption !== undefined ? { homeDir: homeDirOption } : {}),
             busyTimeoutMs: 500,
           });
           if (
@@ -1810,6 +2017,7 @@ export async function restoreProjectBackup(
         error instanceof BackupError &&
         (error.code === "BACKUP_UNSAFE_PATH" ||
           error.code === "RESTORE_TARGET_EXISTS" ||
+          error.code === "RESTORE_TARGET_DRIFT" ||
           error.code === "BACKUP_PROJECT_MISMATCH")
       ) {
         throw new BackupError(error.code, `${error.message}${rollbackSuffix}`);

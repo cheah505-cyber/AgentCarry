@@ -9,6 +9,7 @@ import {
   type MemoryState,
   type MemoryTier,
 } from "../db/state-store.js";
+import { buildSanitizedGitEnv } from "../scope/git-scope.js";
 import { resolveBoundScope, type BoundScopeResolution } from "../scope/init.js";
 import {
   type MemoryAnchorSnapshot,
@@ -20,6 +21,7 @@ import {
 import { compilePathGlob, matchCompiledPathGlob } from "./path-glob.js";
 
 const MAX_TRACKED_FILES_OUTPUT_BYTES = 64 * 1024 * 1024;
+const GIT_LINT_TIMEOUT_MS = 5000;
 
 export type MemoryLintFindingCode =
   | "STALE_ANCHOR"
@@ -100,12 +102,13 @@ function loadLatestApprovalSnapshots(
 
 function listTrackedFiles(worktreePath: string): readonly string[] | null {
   try {
-    const raw = execFileSync("git", ["-c", "core.fsmonitor=false", "ls-files", "-z"], {
+    const raw = execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "gc.auto=0", "ls-files", "-z"], {
       cwd: worktreePath,
       encoding: "utf8",
       maxBuffer: MAX_TRACKED_FILES_OUTPUT_BYTES,
+      timeout: GIT_LINT_TIMEOUT_MS,
       stdio: ["ignore", "pipe", "ignore"],
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+      env: buildSanitizedGitEnv(),
     });
     return raw.split("\0").filter((path) => path.length > 0);
   } catch {

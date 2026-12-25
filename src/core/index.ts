@@ -158,12 +158,14 @@ export {
   assertPathWithinRoot,
   isPathInsideRoot,
   publishFileExclusiveUnderRoot,
+  publishFileExclusiveUnderRootWithIdentity,
   readSmallRegularBytesUnderRoot,
   readSmallRegularFileNoFollow,
   readSmallRegularFileUnderRoot,
   removeExistingFileUnderRoot,
   replaceExistingFileUnderRoot,
   resolveCanonicalPath,
+  type PublishedFileIdentity,
   type RegularFileReadResult,
 } from "./scope/path-safety.js";
 export {
@@ -206,6 +208,7 @@ export {
 } from "./scope/manifest.js";
 export {
   ScopeNotInitializedError,
+  assertValidAgentCarryHomeForInit,
   initProject,
   resolveAgentCarryHome,
   resolveBoundScope,
@@ -220,11 +223,16 @@ export {
   LOCAL_ONLY_EXCLUDE_START_MARKER,
   LocalOnlyExcludeError,
   MAX_GIT_EXCLUDE_BYTES,
-  ensureLocalOnlyGitExclude,
+  arePathsIgnoredByGit,
   inspectLocalOnlyGitState,
+  isPathIgnoredByGit,
+  validateCommonGitExcludeFile,
+  withCommonGitDirLocalOnlyLock,
+  type CommonGitDirLockHandle,
   type EnsureLocalOnlyExcludeResult,
   type LocalOnlyExcludeErrorCode,
   type LocalOnlyGitState,
+  type LocalOnlyIgnoreSource,
 } from "./scope/local-exclude.js";
 export {
   DEFAULT_GOVERNANCE_REDLINES,
@@ -518,6 +526,7 @@ export {
 } from "./backup/backup.js";
 export {
   restoreProjectBackup,
+  type RestoreExpectedTarget,
   type RestorePreBackupKind,
   type RestoreProjectBackupOptions,
   type RestoreProjectBackupResult,
