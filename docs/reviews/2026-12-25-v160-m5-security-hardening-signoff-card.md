@@ -3,7 +3,7 @@
 - **日期**：2026-12-25
 - **前置基线**：`M0`（`fb5677a`）、`M1`（`0922a79`，Schema v9）、`M2`（`e11fc47`，Schema v10）、`M3`（`b00181b`）、`M4`（`bde4da0`）均已本地提交并独立复核签收。
 - **关联决策卡**：`docs/reviews/2026-12-23-v160-cross-model-polish-decision-card.md`（决策 5：安全打磨硬门槛第二拍收口）。
-- **状态**：工程交付、双独立只读审计（R5 PASS）与高危模块人工签核（2026-12-25）均已完成；**待单独授权推送触发 3-OS GitHub Actions CI + CodeQL 及自用 Dogfooding 复验后定版发 `v1.6.0`**。
+- **状态**：工程交付、双独立只读审计（R5 PASS）、高危模块人工签核（2026-12-25）与 3-OS GitHub Actions CI + CodeQL（Run `51714860520` / `51714860504`）均已通过；**待完成 `DOGFOOD-14D` 复验及显式授权后打标发布 `v1.6.0`**。
 
 ---
 
@@ -60,5 +60,5 @@
 ## 四、人工签核与发布前待办（需项目作者确认）
 
 - [x] **高危模块人工签核**（2026-12-25 项目作者确认）：已审阅上方 12 个 `child_process` 文件与 M1–M4 写入面核查结果。
-- [ ] **授权推送触发 3-OS GitHub Actions CI**：本地 `main` 领先 `origin/main` 5+ 个提交（M0–M5）；获授权执行 `git push` 后，在 `ubuntu-latest` / `macos-latest` / `windows-latest` 三平台跑通 `ci.yml`（含 M5 反向变异测试与 `npm pack --dry-run`）及 `codeql.yml`。
+- [x] **授权推送触发 3-OS GitHub Actions CI**（Run `51714860520` / CodeQL Run `51714860504` 已全绿）：`ubuntu-latest` / `macos-latest` / `windows-latest` 三平台 `ci.yml`（含 M5 反向变异测试、`security-hygiene` 与 `npm pack --dry-run`）及 `codeql.yml` 全部 PASS。
 - [ ] **自用 Dogfooding 复验**：按 `DOGFOOD-14D` 周期（`2026-12-21..2027-01-03`，due `2027-01-04`）完成自用观察后再择机定版发布 `v1.6.0`（同步升级 `package.json` 版本号与双语 README/CAPABILITIES）。

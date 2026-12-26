@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=47a051fa06118a8bd929a91017a7c1dbaee95ceb2e56bac9ac67f4acec26a2e7 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=0c46876724609fdcdc6947332ac2b21e08490b20b18b098d31b952f62d08dd20 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -24,8 +24,8 @@
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_e54821fb-9b7f-42db-b228-dd26cee78e9a` (from: `cli:local`)
-- next_first_action: Monitor 3-OS GitHub Actions CI (ubuntu/macos/windows) and CodeQL on the newly pushed commit; confirm 3/3 OS PASS and src/ CodeQL real High alerts cleared before DOGFOOD-14D completion and v1.6.0 release.
+- handoff_id: `hoff_9f9887d6-27d3-4fee-aaab-4650f474ead7` (from: `cli:local`)
+- next_first_action: Run ac prime --changed; continue DOGFOOD-14D observation (2026-12-21..2027-01-03, due 2027-01-04) and confirm fresh agy/pi entries in ~/.agentcarry/dogfood-14d.jsonl. When ready to cut v1.6.0, get explicit authorization to bump package.json/docs to 1.6.0, check off 3-OS CI in M5 signoff card, refresh PROJECT_INDEX.md, commit, push, and tag v1.6.0.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
