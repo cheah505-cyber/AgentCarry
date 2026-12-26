@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=972406a24e7e637965e57c176b1f59c4d73b85e41bf5380701b623fb3f05148c -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=293153dfb3962067fed497f6e351092989e44a1749c28be55d617be1f751539e -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -23,8 +23,8 @@
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_d27651e2-afe6-4e38-9427-f3c87ddc5785` (from: `cli:local`)
-- next_first_action: Await explicit user confirmation to (1) commit TASKS.md & .agentcarry/PROJECT_INDEX.md sync, and (2) git push origin main (3-4 local commits). Continue DOGFOOD-14D through 2027-01-03 before tagging v1.6.0; then start APPROVAL-WAIT-01 in v1.6.1.
+- handoff_id: `hoff_d59b11e0-df51-46a1-b1f2-5c3db6c10e0d` (from: `cli:local`)
+- next_first_action: Keep main frozen & external pinned ac untouched. On 2026-12-28 (7D checkpoint) or 2027-01-04 (full d14.mjs gate), run DOGFOOD & SQLite calibration (C02 cap/reuse boundary, C09 trigger, C20 limit, MCP <6144B, host closure rate), release v1.6.0, then open v1.6.1 worktree for APPROVAL-WAIT-01 (+C01/C02/C24), V161-HYGIENE-01 (1x MCP PROC-01: C23/C05/C06/C07/C26 + C08/C12/C19/C20), and EVAL-HARDEN-01 (C15-C18/C21/C27).
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`

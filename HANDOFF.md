@@ -1,11 +1,19 @@
 # HANDOFF — AgentCarry（智续）
 
-- **Updated**: 2026-12-22 (+08:00)
+## 续接入口（2026-12-26）
+
+- 先跑 `ac prime --changed`、`ac handoff show`、`ac task list`。`main@78cbb89` 的 P0 仍是 `DOGFOOD-14D`。12 月 28 日是检查点，不等于通过 14 天验收；缩短窗口须另获人工批准。保持仓外 `ac` 和观察基线不变。
+- **接着做旧项目提取**：见 [决策接续迁移卡](docs/reviews/2026-12-26-decision-continuity-transfer-card.md)（`DOC-CONTINUITY-01`，P2）。先看 §2 的「显式保留 / 静默遗漏」对照，再用 §3 检查已决、转交和错误归因。只提取了方法与隔离实验，未启用自动继承、未改生产代码或冻结的 15 个场景。用 `ac task show DOC-CONTINUITY-01` 核对验收策略，缺失时须人工确认策略再 `verify` / `task done`。
+- **主线下一步**（保留原交接）：
+
+> Keep main frozen & external pinned ac untouched. On 2026-12-28 (7D checkpoint) or 2027-01-04 (full d14.mjs gate), run DOGFOOD & SQLite calibration (C02 cap/reuse boundary, C09 trigger, C20 limit, MCP <6144B, host closure rate), release v1.6.0, then open v1.6.1 worktree for APPROVAL-WAIT-01 (+C01/C02/C24), V161-HYGIENE-01 (1x MCP PROC-01: C23/C05/C06/C07/C26 + C08/C12/C19/C20), and EVAL-HARDEN-01 (C15-C18/C21/C27).
+
+## 历史发布基线（2026-12-22，以下非当前任务队列）
 - **Stage**: **`v1.5.0` 正式发版全线收官（§7.4 步骤 1–8 全部完成）**；`DOGFOOD-14D` 持续观察中（`2026-12-21..2027-01-03`，due `2027-01-04`，全局 `ac` 已钉住至仓外固定目录）
 - **Branch / Release**: `main` 已推送并打标 `v1.5.0`（`6f78323`），GitHub Release（`latest`）与 npm `@agentcarry/cli@1.5.0`（`latest`）均已发布；与已验收 `v1.5.0-rc.1` 保持零 `src/` 与 `test/` 差异
 - **Runtime**: `package.json` `1.5.0`；Schema v8；Node ≥24 LTS
 
-## 本次交接快照（2026-12-22）
+### 交接快照（2026-12-22）
 > 以 `ac handoff show` 为准；本文件为阶段性人类可读快照，不替代 AC SQLite，亦不强制每次微调双写。
 
 1. **§7.4 8 步终局清债与 `v1.5.0` 正式发版全部闭环**：
@@ -14,11 +22,11 @@
    - **Step 7（真模型反事实门禁）**：在 `deepseek-chat` 与 `deepseek-flash` 共 48 次真实模型执行中达成 **0/16 回归**；修复 `S15` 未绑定 worktree 提示后，`four-cell --strict --require-matrix v15` 获原生 **`PASS`（exit 0，0 警告）**，`S12` Token 降 50.2%（归档 `docs/reviews/2026-12-22-v150-rc1-step7-four-cell-report.md`）。
    - **Step 1/2/8（人工 TTY 收口 + 正式发版）**：完成 `mem_dec_readonly_secret` 确认（`ac memory lint` 0/0/0）、`DOGFOOD-14D` `maxVerifyAttempts=1`、全局 `ac` 仓外钉住与备份校验、以及 `DOC-ONBOARD-01` / `ONBOARD-BROWNFIELD-01` / `UPGRADE-REGRESSION-01` 三项 P2 版本绑定验收关闭（附 provenance trailers）；`v1.5.0`（`6f78323`）通过 3-OS CI Run `51059715892` 3/3 PASS 并完成 Git tag + GitHub Release + npm `latest` 发布。
 
-## 最近验证
+### 发布时验证
 - **3-OS GitHub Actions CI（`6f78323`，Run `51059715892`）**：`ubuntu-latest` / `macos-latest` / `windows-latest` **3/3 PASS**（`typecheck`, `test`, `evals` 6/6, `test:eval-gates` 11/11 + 10/10）。
 - **本地发布前检查**：`npm run demo` PASS，`npm pack --dry-run`（210 files / 505.5 kB / shasum `81cf2df93e63...`），`staticPrefixSha256` 逐字节稳定（`9daa8535765dbbb78725f599a418f1695fc46a36fd01bb03eaea8ca13f3fd15e`），`ac doctor --strict` **0/0/0 OK**，`ac memory lint` **0/0/0 OK**。
 
-## 下一步（Post-`v1.5.0`）
+### 当时的下一步（Post-`v1.5.0`）
 1. 持续推进 `DOGFOOD-14D`（`2026-12-21..2027-01-03`），于 `2027-01-04` 验收后将全局 `ac` 切换至正式版 `1.5.0`。
 2. 保留 `~/.agentcarry/backups/` 的离机备份副本；按后续实测数据推进 `ADOPTION-RISK-01` 剩余项（`B2` 跨进程维护锁 `ac restore`、P1–P3 风险收敛与热点模块拆分）。
 3. `AC-014`（Pro E2EE 云同步）继续保持 `suspended`，待触发社区/自用唤醒条件后重启。
