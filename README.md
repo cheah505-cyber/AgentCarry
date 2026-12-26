@@ -103,6 +103,8 @@ You should see your handoff in the dynamic tail of `ac prime`:
 
 Commit `.agentcarry/project.toml` in a real repository so collaborators and worktrees share the same project ID.
 
+> **Pi Coding Agent users (`pi-package`)**: install directly as a Pi package via `pi install npm:@agentcarry/cli` (loads the cache-safe AgentCarry extension with `/ac` commands, footer status, and bundled `agentcarry` skill — no global `ac` binary required). If you also installed `~/.agents/skills/agentcarry/SKILL.md` via `ac setup --apply`, run `pi config` to disable one duplicate skill entry.
+
 > **One-command onboarding for your installed AI hosts**: run `ac setup` (strictly read-only preview) inside any Git repo to detect installed hosts and shared `SKILL.md` status. Run `ac setup --apply` to create/merge missing repository configs without overwriting existing user files and optionally install user-level `SKILL.md` (`--no-skill` skips Skill installation). To register user-level global MCP entries explicitly, pass opt-in `ac setup --apply --global` (and `--uninstall --global` to undo): automatic global writes cover **7 audited hosts** (`codex-cli`, `opencode`, `antigravity`, `pi`, `claude-code`, `gemini-cli`, `github-copilot`), require interactive TTY `[y/N]` confirmation with preview, and back up existing host configs under `~/.agentcarry/backups/setup/<runId>/` (`0700`/`0600`); **`grok-build` stays probe-only (`manual_only`)** and non-TTY invocations fail closed.
 
 ### Add a Verified Task Gate

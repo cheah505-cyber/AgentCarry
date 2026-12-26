@@ -30,7 +30,10 @@
     "prompt-caching",
     "developer-tools",
     "local-first",
-    "sqlite"
+    "sqlite",
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent"
   ],
   "repository": {
     "type": "git",
@@ -53,10 +56,28 @@
     "dist",
     "evals/run-benchmarks.mjs",
     "skills",
+    "CHANGELOG.md",
     "LICENSE",
     "README.md",
     "README.zh-CN.md"
   ],
+  "pi": {
+    "extensions": [
+      "./dist/pi/extension.js"
+    ],
+    "skills": [
+      "./skills"
+    ],
+    "changelogPath": "./CHANGELOG.md"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  },
   "scripts": {
     "build": "tsc -p tsconfig.json && node -e \"import('node:fs').then(fs => { try { fs.chmodSync('dist/cli/index.js', 0o755); } catch {} })\"",
     "typecheck": "npm run build && tsc --noEmit -p tsconfig.typecheck.json",
