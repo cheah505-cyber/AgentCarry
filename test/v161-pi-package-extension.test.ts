@@ -172,7 +172,13 @@ describe("PI-PACKAGE-01: Pi package manifest & cache-safe extension", () => {
     const pkg = JSON.parse(readFileSync(join(REPO_ROOT, "package.json"), "utf8")) as {
       keywords: string[];
       files: string[];
-      pi?: { extensions?: string[]; skills?: string[]; changelogPath?: string };
+      pi?: {
+        extensions?: string[];
+        skills?: string[];
+        changelogPath?: string;
+        image?: string;
+        video?: string;
+      };
       peerDependencies?: Record<string, string>;
       peerDependenciesMeta?: Record<string, { optional?: boolean }>;
     };
@@ -186,10 +192,24 @@ describe("PI-PACKAGE-01: Pi package manifest & cache-safe extension", () => {
     assert.deepEqual(pkg.pi?.extensions, ["./dist/pi/extension.js"]);
     assert.deepEqual(pkg.pi?.skills, ["./skills"]);
     assert.equal(pkg.pi?.changelogPath, "./CHANGELOG.md");
+    assert.equal(
+      pkg.pi?.image,
+      "https://raw.githubusercontent.com/cheah505-cyber/AgentCarry/main/assets/pi-preview.png",
+    );
+    assert.equal(
+      pkg.pi?.video,
+      "https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.2.0/agentcarry-demo-60s.mp4",
+    );
 
     assert.ok(existsSync(join(REPO_ROOT, "dist/pi/extension.js")));
     assert.ok(existsSync(join(REPO_ROOT, "skills/agentcarry/SKILL.md")));
     assert.ok(existsSync(join(REPO_ROOT, "CHANGELOG.md")));
+    const previewBytes = readFileSync(join(REPO_ROOT, "assets/pi-preview.png"));
+    assert.deepEqual(
+      [...previewBytes.subarray(0, 8)],
+      [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a],
+      "assets/pi-preview.png must be a valid PNG image",
+    );
 
     assert.equal(pkg.peerDependencies?.["@earendil-works/pi-coding-agent"], "*");
     assert.equal(pkg.peerDependenciesMeta?.["@earendil-works/pi-coding-agent"]?.optional, true);

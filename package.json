@@ -68,7 +68,9 @@
     "skills": [
       "./skills"
     ],
-    "changelogPath": "./CHANGELOG.md"
+    "changelogPath": "./CHANGELOG.md",
+    "image": "https://raw.githubusercontent.com/cheah505-cyber/AgentCarry/main/assets/pi-preview.png",
+    "video": "https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.2.0/agentcarry-demo-60s.mp4"
   },
   "peerDependencies": {
     "@earendil-works/pi-coding-agent": "*"

@@ -96,6 +96,5 @@
 ---
 
 ## 五、后续阶段（不在本卡范围）
-- **画廊封面图 `pi.image`**：发版 `v1.6.1` 前补充静态 SVG/PNG 预览图并填入 `pi.image`。
 - **Pi 压缩/退出自动恢复 Checkpoint**：随 `v1.7.0` Schema v11 统一扩展 `recovery_checkpoints.trigger_source` 后补齐。
 - **Pi TUI 内 `/ac approve`**：待 `v1.6.1` `APPROVAL-WAIT-01` 落地并经 `PROC-01` 双盲审计后按需衔接。
