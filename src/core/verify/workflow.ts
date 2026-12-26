@@ -89,6 +89,7 @@ export interface SaveScopedHandoffOptions extends ScopedCommandBaseOptions {
   readonly nextFirstAction: string;
   readonly openQuestions?: string;
   readonly blockers?: string;
+  readonly expectedHandoffId?: string;
 }
 
 export function saveScopedHandoff(
@@ -108,6 +109,9 @@ export function saveScopedHandoff(
       ...(options.blockers !== undefined ? { blockers: options.blockers } : {}),
       actor: options.actor ?? defaultCliActor("cli:handoff:save"),
       ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+      ...(options.expectedHandoffId !== undefined
+        ? { expectedHandoffId: options.expectedHandoffId }
+        : {}),
     });
     return { ...result, scope: bound };
   } finally {
@@ -141,6 +145,9 @@ export function saveScopedHandoffWithLessons(
       actor: options.actor ?? defaultCliActor("cli:handoff:save"),
       ...(options.lessons !== undefined ? { lessons: options.lessons } : {}),
       ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
+      ...(options.expectedHandoffId !== undefined
+        ? { expectedHandoffId: options.expectedHandoffId }
+        : {}),
     });
     return { ...result, scope: bound };
   } finally {

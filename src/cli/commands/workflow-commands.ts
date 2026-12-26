@@ -152,6 +152,8 @@ Save Options:
   --lesson <text>          Capture a lesson as a proposed L1 memory candidate (repeatable)
   --actor-id <id>          Actor identifier (default: cli:local)
   --idempotency-key <key>  Optional idempotency key for safe retries
+  --expected-handoff-id <id|none>
+                           Optional optimistic-lock guard matching the active handoff ID (or "none")
   --cwd <path>             Target directory inside an initialized Git repository
   --home <path>            Override AgentCarry home directory
   --json                   Emit machine-readable JSON output
@@ -318,6 +320,7 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
           lesson: { type: "string", multiple: true },
           "actor-id": { type: "string" },
           "idempotency-key": { type: "string" },
+          "expected-handoff-id": { type: "string" },
           cwd: { type: "string" },
           home: { type: "string" },
           json: { type: "boolean", default: false },
@@ -344,7 +347,7 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
     if (
       rejectEmptyStringFlags(
         parsed.values,
-        ["cwd", "home", "task", "actor-id", "idempotency-key"],
+        ["cwd", "home", "task", "actor-id", "idempotency-key", "expected-handoff-id"],
         io,
       )
     ) {
@@ -402,6 +405,9 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
         actor,
         ...(typeof parsed.values["idempotency-key"] === "string"
           ? { idempotencyKey: parsed.values["idempotency-key"] }
+          : {}),
+        ...(typeof parsed.values["expected-handoff-id"] === "string"
+          ? { expectedHandoffId: parsed.values["expected-handoff-id"] }
           : {}),
       };
       const coreResult =

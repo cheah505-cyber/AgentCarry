@@ -537,6 +537,8 @@ export interface SaveHandoffInput {
   readonly tokenCount?: number;
   readonly actor: ActorContext;
   readonly idempotencyKey?: string;
+  /** Optional optimistic-lock guard: expected active handoff ID (or "none" when expecting no active handoff). */
+  readonly expectedHandoffId?: string;
 }
 
 export interface SaveHandoffWithLessonsInput extends SaveHandoffInput {

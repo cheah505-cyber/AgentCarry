@@ -40,6 +40,9 @@ export class HandoffRepository {
     if (input.handoffId !== undefined) {
       validateEntityId(input.handoffId, "handoffId");
     }
+    if (input.expectedHandoffId !== undefined && input.expectedHandoffId !== "none") {
+      validateEntityId(input.expectedHandoffId, "expectedHandoffId");
+    }
     const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
     const workspaceId = input.workspaceId ?? "local-default";
     const openQuestions = input.openQuestions ?? "";
@@ -93,6 +96,9 @@ export class HandoffRepository {
       tokenCount: enforcedTokenCount,
       actor: actorFingerprint(input.actor),
       ...(normalizedLessons.length > 0 ? { lessons: normalizedLessons } : {}),
+      ...(input.expectedHandoffId !== undefined
+        ? { expectedHandoffId: input.expectedHandoffId }
+        : {}),
     });
 
     type HandoffTxOutcome =
@@ -161,6 +167,20 @@ export class HandoffRepository {
           [input.projectId, input.scopeId],
         )
         .map(mapHandoffRow);
+
+      if (input.expectedHandoffId !== undefined) {
+        const currentActiveId = activeRows.at(-1)?.handoffId ?? null;
+        const expected = input.expectedHandoffId === "none" ? null : input.expectedHandoffId;
+        if (currentActiveId !== expected) {
+          return {
+            kind: "throw",
+            error: new StoreError(
+              "HANDOFF_CONFLICT",
+              `Active handoff mismatch: expected ${input.expectedHandoffId}, found ${currentActiveId ?? "none"}`,
+            ),
+          };
+        }
+      }
 
       for (const prev of activeRows) {
         const nextRev = prev.revision + 1;
