@@ -2,8 +2,9 @@
 
 > **状态标注（`v1.6.0` M1–M5 阶段收口 / `PROC-02` 强制要求已 `superseded` · 2026-12-26）**：
 > 1. **已落地 P0 收口（`v1.5.0` → `v1.6.0`）**：完整威胁模型、L0–L3 放行表与不保证事项已写入 [SECURITY.md](../SECURITY.md)；`ac backup` / `ac backup verify` 与极简安全 `ac restore`（含 `.ac-restore.lock`、覆盖前强制前置备份、防漂移身份校验、交互 TTY `--force` 门禁）已交付（见 [docs/offline-backup-restore.md](offline-backup-restore.md)）；异步审批票据队列 + 本地 Web UI 审批 + Linux `zenity` 弹窗（M1）、确定性中断恢复与只读恢复快照（M2）、`ac setup --profile minimal|repo` 与 `ac init --local-only`（M4）、6/6 反向变异负面测试与密钥扫描扩展（M5）、以及可选 CLI 专属 `ac handoff save --expected-handoff-id` 乐观锁（`HANDOFF-CAS-01`，随 `v1.6.0` 交付，`4322a81`）均已通过 3-OS CI 与 CodeQL；三档分级宿主矩阵已写入双语 `README` 与 `docs/CAPABILITIES*.md`。
-> 2. **`superseded` 条款**：文末原“每一项产品化能力都必须遵循 `PROC-02`（七文档/文档门禁）”与默认 7 根级文档要求已于 2026-12-16 裁决降级为可选参考并 **`superseded`**（见 `docs/reviews/2026-12-16-ac-architecture-and-capability-roadmap-review-card.md` §6）。
-> 3. **未落地 / 后续跟进**：P1–P3 中的多人协作、Monorepo 目录级作用域与 10k+ 文件超大仓性能基准、团队级外部审批身份与跨机同步（`AC-014` 挂起）仍按实测数据后置推进，不声称已具备相关保障。
+> 2. **已收敛 `v1.6.1` 审批体验与受保护路径收口方向（2026-12-26）**：经双盲独立审查裁决（[2026-12-26-tty-approval-friction-decision-card.md](reviews/2026-12-26-tty-approval-friction-decision-card.md)），冻结 `v1.6.0`（Schema v10 不变），将结构化审批回执、独立只读 `ac approvals wait`、`ac ui` 多项目待批导航微调及 `PROTECTED_PATH_RES` 补盲归口 `APPROVAL-WAIT-01`（`v1.6.1`，零迁移）；否决 S3/S4-WebAuthn/S5/无 TTY 后台审批守护。
+> 3. **`superseded` 条款**：文末原“每一项产品化能力都必须遵循 `PROC-02`（七文档/文档门禁）”与默认 7 根级文档要求已于 2026-12-16 裁决降级为可选参考并 **`superseded`**（见 `docs/reviews/2026-12-16-ac-architecture-and-capability-roadmap-review-card.md` §6）。
+> 4. **未落地 / 后续跟进**：P1–P3 中的多人协作、Monorepo 目录级作用域、超大规模脏树/慢速 FS 性能压测、团队级外部审批身份与跨机同步（`AC-014` 挂起）仍按实测数据后置推进，不声称已具备相关保障。
 
 ## 优先级总览
 
@@ -40,6 +41,7 @@
 - **多分支/多 worktree 合并**：分支切换、合并、删除 worktree 后，任务 ID、handoff、验证证据如何关联？旧提交证据如何引用？冲突如何解决？
 - **路径与文件系统兼容**：Submodule、symlink、大小写不敏感 FS、Windows 路径、CRLF、Unicode 文件名的解析与摘要一致性。
 - **超大仓库性能**：`ac prime --changed`、`git status`、文件摘要、`ac doctor` 在 10k+ 文件仓库中超时/延迟会诱发执行者跳过 AC；需实测预算、超时、增量扫描与部分范围。
+  - *合成 10,000 文件基线（2026-12-26，Linux 本地 SSD 隔离临时仓，100 packages × 100 `.ts` files，单次初始提交）*：`ac init` `290ms`、`ac prime --changed`（干净树 cold/warm `323ms`/`357ms`；15 脏文件 `230ms`，`489 tokens`）、`ac doctor --json`（干净/15 脏文件 `269ms`/`200ms`）、`ac handoff save` `196ms`、`ac backup` `188ms`，均远低于 `recovery.ts` `2000ms` 预算。**边界说明**：上述数据仅覆盖本地 SSD + 中小脏树，尚未覆盖 100k+ 文件、数千脏文件、巨型二进制或网络挂载 FS。
 - **已有生态**：`.gitignore`、LFS、大二进制、生成文件、build artifact、monorepo 依赖清理，以及现有 CI/pre-commit/CODEOWNERS 协作。
 
 **建议**：提供目录/子项目 scope 与性能基准；大型项目 onboarding 必须包含“扫描耗时/内存/超时”验收和合并/清理策略。

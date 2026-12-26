@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=0c46876724609fdcdc6947332ac2b21e08490b20b18b098d31b952f62d08dd20 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=f1c202dc093ed937419a23501f674ae894d8e4df71df3b288e9a1db903fc729a -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -16,16 +16,17 @@
 
 ## 2. Active Focus
 - [in_progress][P0] `DOGFOOD-14D` 14-day personal Dogfooding baseline (reset 2026-12-21 after old laptop loss)
-- [ready][P2] `ADOPTION-RISK-01` AC 采用安全/状态/多作用域/协作/验证/UX 风险登记与优先级收口
-- [ready][P2] `BRIDGE-COMPACT-01` v1.6.1: Compact AGENTS.md bridge template (~45% shorter) with DOC-07 and DEC-07 eval-bench zero-regression check
-- [ready][P2] `HANDOFF-CAS-01` v1.6.1: Optional optimistic-lock guard (--expected-handoff-id) for concurrent same-branch handoff saves (cross-machine sync stays under AC-014)
+- [in_progress][P2] `ADOPTION-RISK-01` AC 采用安全/状态/多作用域/协作/验证/UX 风险登记与优先级收口
+- [in_progress][P2] `BRIDGE-COMPACT-01` v1.6.1: Compact AGENTS.md bridge template (~45% shorter) with DOC-07 and DEC-07 eval-bench zero-regression check
+- [ready][P2] `APPROVAL-WAIT-01` v1.6.1: Async approval receipt, read-only ac approvals wait, UI multi-project polish, and PROTECTED_PATH_RES tightening (zero-migration)
+- [ready][P2] `ADOPTION-RISK-P1-P3` Post-v1.6.0 backlog: P1-P3 adoption risks (Monorepo dir-scope, 100k+/slow-FS perf, multi-user collab, oc-new maturity)
 
 ## 3. Suspended Watchlist
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_9f9887d6-27d3-4fee-aaab-4650f474ead7` (from: `cli:local`)
-- next_first_action: Run ac prime --changed; continue DOGFOOD-14D observation (2026-12-21..2027-01-03, due 2027-01-04) and confirm fresh agy/pi entries in ~/.agentcarry/dogfood-14d.jsonl. When ready to cut v1.6.0, get explicit authorization to bump package.json/docs to 1.6.0, check off 3-OS CI in M5 signoff card, refresh PROJECT_INDEX.md, commit, push, and tag v1.6.0.
+- handoff_id: `hoff_2bf3c39c-4309-4bdb-91be-46ec23259083` (from: `cli:local`)
+- next_first_action: Run ac prime --changed and git status --short. Ask user for explicit authorization to commit (and optionally push) the 11 modified files plus docs/reviews/2026-12-26-handoff-cas-docs-and-ux-review-card.md. Optionally start desktop 'ac approvals watch --dialog' for one-click Linux zenity approvals. Continue DOGFOOD-14D through 2027-01-03 (due 2027-01-04) before bumping package.json/lock and tagging v1.6.0.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`

@@ -8,6 +8,7 @@ import { describe, it } from "node:test";
 
 import {
   AGENTS_MEMORY_BOUNDARY_RULE,
+  LEGACY_AGENTS_RULES_BRIDGES,
   MEMORY_BOUNDARY_RULE_MARKER,
   applySetup,
   handleClaudeSessionStartHook,
@@ -112,9 +113,36 @@ describe("MEM-COEXIST-01: Memory Boundary rule bridge, MCP hints, and DOC-07 rea
     const cursorMdc = renderCursorRulesMdc();
     assert.ok(hasActiveMemoryBoundaryRule(agentsBridge));
     assert.ok(hasActiveMemoryBoundaryRule(cursorMdc));
+    // Legacy v1.5.0 bridge must still satisfy DOC-07 Memory Boundary check for unmigrated repos
+    assert.ok(LEGACY_AGENTS_RULES_BRIDGES.length >= 1);
+    for (const legacyBridge of LEGACY_AGENTS_RULES_BRIDGES) {
+      assert.ok(hasActiveMemoryBoundaryRule(legacyBridge));
+    }
+    // BRIDGE-COMPACT-01: preserve heading, markers, core commands, and compact size (~40%+ shorter)
+    assert.match(agentsBridge, /^## AgentCarry Continuity & Governance Bridge\n/m);
+    for (const token of [
+      "ac prime --changed",
+      "carry_prime",
+      "project_id",
+      "ac task claim <id>",
+      "ac verify <id>",
+      "ac task done <id>",
+      "ac memory add --tier L1_HOT --propose",
+      "carry_memory_propose",
+      "ac handoff save",
+      "Memory Boundary",
+      "external memory",
+    ]) {
+      assert.ok(agentsBridge.includes(token), `Expected compact bridge to preserve "${token}"`);
+    }
+    const bridgeWords = agentsBridge.trim().split(/\s+/).length;
     assert.ok(
-      estimateBilingualTokens(agentsBridge) <= 375,
-      `Expected full AGENTS bridge <= 375 tokens, got ${estimateBilingualTokens(agentsBridge)}`,
+      bridgeWords <= 125,
+      `Expected compact AGENTS bridge <= 125 words, got ${bridgeWords}`,
+    );
+    assert.ok(
+      estimateBilingualTokens(agentsBridge) <= 250,
+      `Expected compact AGENTS bridge <= 250 tokens, got ${estimateBilingualTokens(agentsBridge)}`,
     );
 
     // Commented or fenced occurrences of "Memory Boundary" must NOT count as active

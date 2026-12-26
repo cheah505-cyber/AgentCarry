@@ -22,7 +22,7 @@ export const MEMORY_BOUNDARY_RULE_MARKER = "Memory Boundary";
 export const DOC07_MEMORY_BOUNDARY_MARKER = MEMORY_BOUNDARY_RULE_MARKER;
 
 export const AGENTS_MEMORY_BOUNDARY_RULE =
-  "6. **Memory Boundary**: Follow repo docs and approved AgentCarry rules for project conventions, and bound AgentCarry state for tasks/verify/handoffs (re-run `ac prime`). Send rule proposals/handoffs only to `ac` / `carry_memory_propose` / `carry_handoff_save`, never external memory; personal preferences may stay there.";
+  "6. **Memory Boundary**: Keep project rules/tasks/verify/handoffs in repo docs and `ac` (`carry_memory_propose`/`carry_handoff_save`), never external memory; personal preferences may stay there.";
 
 export const MAX_MCP_CONFIG_PROBE_BYTES = 128 * 1024;
 export const MAX_CLAUDE_MEMORY_PROBE_BYTES = 64 * 1024;

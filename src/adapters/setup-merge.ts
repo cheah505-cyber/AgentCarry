@@ -22,7 +22,7 @@ import {
   resolveCanonicalPath,
 } from "../core/index.js";
 import { scanTextForSecrets } from "../security/index.js";
-import { renderAgentsRulesBridge } from "./codex-cli.js";
+import { LEGACY_AGENTS_RULES_BRIDGES, renderAgentsRulesBridge } from "./codex-cli.js";
 
 export const AGENTS_BRIDGE_START_MARKER = "<!-- agentcarry:bridge:start -->";
 export const AGENTS_BRIDGE_END_MARKER = "<!-- agentcarry:bridge:end -->";
@@ -225,6 +225,13 @@ function isExactCurrentBridgeInner(innerRaw: string): boolean {
   return normActual === normExpected;
 }
 
+function isLegacyManagedBridgeInner(innerRaw: string): boolean {
+  const normActual = innerRaw.replace(/\r\n/g, "\n").trim();
+  return LEGACY_AGENTS_RULES_BRIDGES.some(
+    (legacy) => normActual === legacy.replace(/\r\n/g, "\n").trim(),
+  );
+}
+
 /**
  * Inspects an existing AGENTS.md file and determines whether the managed AgentCarry
  * continuity bridge can be safely appended without altering user bytes (closes B-05, M1, M2, M3, R2-H4).
@@ -266,6 +273,21 @@ export function inspectAgentsMdMerge(existingContent: string): MergeInspectionRe
     const currentInner = existingContent.slice(startM.nextLineOffset, endM.lineStartOffset);
     if (isExactCurrentBridgeInner(currentInner)) {
       return { status: "already_configured" };
+    }
+    if (isLegacyManagedBridgeInner(currentInner)) {
+      // Lossless in-place upgrade of an unmodified legacy managed bridge; bytes outside
+      // the markers (including mixed EOL and BOM) are preserved verbatim.
+      const nextInner = formatBlockWithEol(
+        `${renderAgentsRulesBridge().replace(/\r\n/g, "\n").trimEnd()}\n`,
+        eol,
+      );
+      const mergedContent = `${existingContent.slice(0, startM.nextLineOffset)}${nextInner}${existingContent.slice(endM.lineStartOffset)}`;
+      return {
+        status: "ready_to_merge",
+        mergedContent,
+        summary:
+          "Upgrade managed AgentCarry continuity bridge in AGENTS.md to compact template (preserves user text).",
+      };
     }
 
     // Refuse to overwrite a customized managed block (B-05 / M2).
@@ -344,7 +366,7 @@ export function inspectAgentsMdUninstall(existingContent: string): UninstallInsp
   const startM = starts[0]!;
   const endM = ends[0]!;
   const currentInner = existingContent.slice(startM.nextLineOffset, endM.lineStartOffset);
-  if (!isExactCurrentBridgeInner(currentInner)) {
+  if (!isExactCurrentBridgeInner(currentInner) && !isLegacyManagedBridgeInner(currentInner)) {
     return {
       status: "manual_required",
       reason:

@@ -2798,4 +2798,94 @@ process.exit(1);
       rmSync(home, { recursive: true, force: true });
     }
   });
+
+  it("BRIDGE-COMPACT-01: losslessly upgrades legacy managed AGENTS.md bridge, stays idempotent, supports direct uninstall, and fails closed on user edits", () => {
+    const legacyInner = adaptersBarrel.LEGACY_AGENTS_RULES_BRIDGES[0]!.trimEnd();
+    const currentInner = adaptersBarrel.renderAgentsRulesBridge().trimEnd();
+    assert.notEqual(legacyInner, currentInner);
+
+    // 1. Mixed-EOL + UTF-8 BOM + surrounding user text around an unmodified legacy managed block
+    const prefix = "\uFEFF# Team Rules\r\nLine LF\nKeep exact bytes.\r\n\r\n";
+    const suffix = "\r\n## Footer\nKeep footer.\n";
+    const legacyCrlf = legacyInner.replace(/\n/g, "\r\n");
+    const legacyDoc = `${prefix}<!-- agentcarry:bridge:start -->\r\n${legacyCrlf}\r\n<!-- agentcarry:bridge:end -->\r\n${suffix}`;
+
+    const upgradePlan = inspectAgentsMdMerge(legacyDoc);
+    assert.equal(upgradePlan.status, "ready_to_merge");
+    if (upgradePlan.status === "ready_to_merge") {
+      assert.ok(upgradePlan.mergedContent.startsWith(prefix));
+      assert.ok(upgradePlan.mergedContent.endsWith(suffix));
+      assert.ok(upgradePlan.mergedContent.includes(currentInner.replace(/\n/g, "\r\n")));
+      assert.equal(upgradePlan.mergedContent.includes("Session Start"), false);
+      // Idempotent on second inspect
+      assert.equal(inspectAgentsMdMerge(upgradePlan.mergedContent).status, "already_configured");
+      // Lossless uninstall after upgrade preserves exact surrounding bytes
+      const uninstAfter = inspectAgentsMdUninstall(upgradePlan.mergedContent);
+      assert.equal(uninstAfter.status, "ready_to_uninstall");
+      if (uninstAfter.status === "ready_to_uninstall") {
+        assert.equal(uninstAfter.nextContent, "\uFEFF# Team Rules\r\nLine LF\nKeep exact bytes.\r\n" + suffix);
+      }
+    }
+
+    // 2. Unmodified legacy managed block can also be uninstalled directly without upgrading first
+    const directUninst = inspectAgentsMdUninstall(legacyDoc);
+    assert.equal(directUninst.status, "ready_to_uninstall");
+    if (directUninst.status === "ready_to_uninstall") {
+      assert.equal(directUninst.nextContent, "\uFEFF# Team Rules\r\nLine LF\nKeep exact bytes.\r\n" + suffix);
+    }
+
+    // 3. Single-character user customization inside legacy managed block fails closed on both merge & uninstall
+    const editedLegacyDoc = legacyDoc.replace("Scope Isolation", "Custom Scope Isolation");
+    assert.equal(inspectAgentsMdMerge(editedLegacyDoc).status, "manual_merge_required");
+    assert.equal(inspectAgentsMdUninstall(editedLegacyDoc).status, "manual_required");
+
+    // 4. End-to-end applySetup upgrade + idempotent re-run in a real temp repo
+    const repo = createTempGitRepo("ac-bridge-compact-");
+    const fakeHome = mkdtempSync(join(tmpdir(), "ac-bridge-home-"));
+    const fakeAcHome = mkdtempSync(join(tmpdir(), "ac-bridge-achome-"));
+    try {
+      const userHeader = "# Project Notes\nCustom line.\n\n";
+      writeFileSync(
+        join(repo, "AGENTS.md"),
+        `${userHeader}<!-- agentcarry:bridge:start -->\n${legacyInner}\n<!-- agentcarry:bridge:end -->\n`,
+        "utf8",
+      );
+
+      const first = applySetup({
+        cwd: repo,
+        homeDir: fakeHome,
+        agentCarryHomeDir: fakeAcHome,
+        pathEnv: "",
+        env: createIsolatedTestEnv(fakeHome),
+        includeSkill: false,
+        hosts: ["claude-code"],
+      });
+      assert.equal(first.failedCount, 0);
+      assert.equal(first.manualCount, 0);
+      assert.equal(first.outcomes.find((o) => o.id === "repo-agents-bridge")?.outcome, "applied");
+      assert.ok(first.backupDir && existsSync(join(first.backupDir, "manifest.json")));
+
+      const upgraded = readFileSync(join(repo, "AGENTS.md"), "utf8");
+      assert.ok(upgraded.startsWith(userHeader));
+      assert.ok(upgraded.includes(currentInner));
+
+      const second = applySetup({
+        cwd: repo,
+        homeDir: fakeHome,
+        agentCarryHomeDir: fakeAcHome,
+        pathEnv: "",
+        env: createIsolatedTestEnv(fakeHome),
+        includeSkill: false,
+        hosts: ["claude-code"],
+      });
+      assert.equal(second.appliedCount, 0);
+      assert.equal(second.failedCount, 0);
+      assert.equal(second.backupDir, undefined);
+      assert.equal(second.inspect.actions.find((a) => a.id === "repo-agents-bridge")?.status, "already_configured");
+    } finally {
+      rmSync(repo, { recursive: true, force: true });
+      rmSync(fakeHome, { recursive: true, force: true });
+      rmSync(fakeAcHome, { recursive: true, force: true });
+    }
+  });
 });

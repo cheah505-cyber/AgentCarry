@@ -232,6 +232,7 @@ export {
 } from "./claude-code.js";
 export {
   AGENTS_MEMORY_BOUNDARY_RULE,
+  LEGACY_AGENTS_RULES_BRIDGES,
   MEMORY_BOUNDARY_RULE_MARKER,
   renderAgentsRulesBridge,
   renderCodexMcpConfig,
