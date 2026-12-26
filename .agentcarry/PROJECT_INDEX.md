@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=972406a24e7e637965e57c176b1f59c4d73b85e41bf5380701b623fb3f05148c -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_eac7ca2ec9694b3c source_rev=1:1 content_sha256=465d153dfff5406975caf81c2a510660f9893c7a458ad19ff205bf44b29a5517 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -10,21 +10,19 @@
 - workspace_id: `local-default`
 - project_state: `ACTIVE`
 - token_budget: `2400`
-- scope_id: `scope_cab4d677356c2010`
-- git_ref: `refs/heads/main`
+- scope_id: `scope_eac7ca2ec9694b3c`
+- git_ref: `refs/heads/feat/pi-package-v161`
 - source_revision: `project:1, scope:1`
 
 ## 2. Active Focus
-- [in_progress][P0] `DOGFOOD-14D` 14-day personal Dogfooding baseline (reset 2026-12-21 after old laptop loss)
-- [ready][P2] `APPROVAL-WAIT-01` v1.6.1: Async approval receipt, read-only ac approvals wait, UI multi-project polish, and PROTECTED_PATH_RES tightening (zero-migration)
-- [ready][P2] `ADOPTION-RISK-P1-P3` Post-v1.6.0 backlog: P1-P3 adoption risks (Monorepo dir-scope, 100k+/slow-FS perf, multi-user collab, oc-new maturity)
+- [in_progress][P2] `PI-PACKAGE-01` v1.6.1: Package @agentcarry/cli as a pi-package with cache-safe Pi extension
 
 ## 3. Suspended Watchlist
-- [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
+- (none)
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_d27651e2-afe6-4e38-9427-f3c87ddc5785` (from: `cli:local`)
-- next_first_action: Await explicit user confirmation to (1) commit TASKS.md & .agentcarry/PROJECT_INDEX.md sync, and (2) git push origin main (3-4 local commits). Continue DOGFOOD-14D through 2027-01-03 before tagging v1.6.0; then start APPROVAL-WAIT-01 in v1.6.1.
+- handoff_id: `hoff_7bbf3bc6-58b3-446e-9c14-a7b4b859402d` (from: `cli:local`)
+- next_first_action: Keep main frozen until DOGFOOD-14D completes on 2027-01-04; after tagging v1.6.0, merge feat/pi-package-v161 into v1.6.1, publish @agentcarry/cli to npm, and verify pi.dev/packages gallery listing + pi.image rendering.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
