@@ -4,7 +4,7 @@
   <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.md">English</a> | <strong>简体中文</strong> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/README.zh-CN.md">返回 README</a>
 </p>
 
-> 本手册介绍 AgentCarry `v1.5.0`（`Schema v8`，Node.js `>= 24.0.0`）已支持的工作流、代码强制检查、分级宿主支持与已知限制。尚在评估中的功能单独列于路线图。
+> 本手册覆盖 AgentCarry `v1.5.0`（npm 已发版基线，`Schema v8`）及 `main` 分支 `v1.6.0` 加固能力（`Schema v10`，Node.js `>= 24.0.0`，待 `DOGFOOD-14D` 到期后正式打标 `v1.6.0`）。尚在评估中的方向单独列于文末路线图。
 
 ---
 
@@ -114,16 +114,17 @@
 - **治理护栏 ≠ 操作系统沙箱 / 密码学强身份认证**：仅守护受控的 `ac` CLI / MCP / setup / backup / 本地 UI 入口，不限制同 UID 下的任意 Shell 命令，TTY `APPROVE` 也不能在密码学意义上证明操作人身份。详见 [SECURITY.md](../SECURITY.md)。
 - **不做通用个人记忆或向量 RAG 引擎**：刻意不引入向量库、云端强依赖（`v1.x` 纯单机本地优先）与后台大模型自动摘要调用。
 - **不静默修改宿主全局配置**：`ac adapter` 只打印片段；`ac setup` 默认只读；`ac setup --apply` 永不覆盖已有用户文件；修改全局宿主 MCP 必须显式传 `--apply --global`、在交互终端确认 `[y/N]` 并留存备份（仅限 7 个已审计宿主，`grok-build` 仅探测）。
-- **同机备份边界与手工离线恢复**：`~/.agentcarry/backups/` 下的本地快照须另行拷至离机加密存储方可抵御设备丢失；恢复目前遵循经过实跑演练的手工离线手册（[docs/offline-backup-restore.md](offline-backup-restore.md)）。
+- **同机备份边界与安全恢复**：`~/.agentcarry/backups/` 下的本地快照须另行拷至离机加密存储方可抵御设备丢失；`main`（`v1.6.0` M3）已交付带 `.ac-restore.lock`、SHA-256 校验的 `ac restore`（覆盖已有目标时需交互 `--force` 确认并强制前置备份；手工离线流程仍见 [docs/offline-backup-restore.md](offline-backup-restore.md)）。
 - **分级宿主覆盖透明披露**：Tier 1 跨宿主实机签收覆盖 Claude Code、Codex CLI、Google Antigravity、Cursor CLI、OpenCode、OMP、Pi、Hermes Agent 与 OpenClaw；Gemini CLI 与 GitHub Copilot CLI 已通过隔离二进制验证（跨宿主切换待签收）；Cursor 桌面版 IDE 未实测；`grok-build` 保持仅探测（`manual_only`）。
 
 ---
 
-## 四、后续演进路线（正在评估 — 尚未包含在 `v1.5.0` 中）
+## 四、后续演进路线（正在评估）
 
-*以下方向正在评估，尚未包含在 `v1.5.0` 中。具体范围与时间将根据实测结果调整，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 反馈建议：*
+*已在 `main` 分支实现（待 `DOGFOOD-14D` 到期后随 `v1.6.0` 打标）：* `Schema v9` 异步审批票据队列与本地 Web UI / Linux `zenity` 弹窗审批（M1）、`Schema v10` 确定性中断恢复快照与 Claude 检查点 Hook（M2）、带 `.ac-restore.lock` 的极简安全 `ac restore`（M3）、`ac init --local-only` 与 `ac setup --profile minimal|repo`（M4）、6/6 反向变异负面测试与密钥扫描扩展（M5），以及可选 CLI 专属 `ac handoff save --expected-handoff-id` 乐观锁（`HANDOFF-CAS-01`）。
 
-1. **带跨进程维护锁的自动化 `ac restore`**：完成跨进程维护锁验证后，将已实跑的离线恢复流程产品化为 v1.5 之后的一等命令。
-2. **直连 API Prompt Cache 采样**：采集厂商真实 `cached_tokens` / `prompt_cache_hit_tokens` 命中数据。
-3. **可选生命周期 Hook 评估**：仅在基线依从度数据证实满足 **`DEC-07` 质量零退化前提**且具明确净收益后，再谨慎评估支持 Hook 宿主的 opt-in `Stop` 或限定路径 `PreToolUse` 片段。
-4. **本地优先跨机加密同步**：在不破坏单机本地优先默认体验的前提下，规划可选的端到端加密多机同步。
+*仍在评估中（尚未在 `main` 实现）：*
+
+1. **直连 API Prompt Cache 采样**：采集厂商真实 `cached_tokens` / `prompt_cache_hit_tokens` 命中数据。
+2. **可选生命周期 Hook 评估**：仅在基线依从度数据证实满足 **`DEC-07` 质量零退化前提**且具明确净收益后，再谨慎评估其他宿主或额外治理用途的 opt-in Hook（不含已实现的 Claude Code M2 `Stop` 恢复检查点）。
+3. **本地优先跨机加密同步**：在不破坏单机本地优先默认体验的前提下，规划可选的端到端加密多机同步。

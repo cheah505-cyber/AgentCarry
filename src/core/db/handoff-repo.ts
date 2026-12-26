@@ -118,6 +118,9 @@ export class HandoffRepository {
 
       const handoffSecrets = scanFieldsForSecrets({
         ...(input.handoffId ? { handoffId: input.handoffId } : {}),
+        ...(input.expectedHandoffId !== undefined
+          ? { expectedHandoffId: input.expectedHandoffId }
+          : {}),
         ...(taskId ? { taskId } : {}),
         doneSummary: input.doneSummary,
         nextFirstAction: input.nextFirstAction,
@@ -163,7 +166,7 @@ export class HandoffRepository {
       const now = new Date().toISOString();
       const activeRows = this.#core.db
         .all(
-          "SELECT * FROM handoffs WHERE project_id = ? AND scope_id = ? AND state = 'active' ORDER BY created_at ASC",
+          "SELECT * FROM handoffs WHERE project_id = ? AND scope_id = ? AND state = 'active' ORDER BY created_at ASC, handoff_id ASC",
           [input.projectId, input.scopeId],
         )
         .map(mapHandoffRow);
@@ -176,7 +179,7 @@ export class HandoffRepository {
             kind: "throw",
             error: new StoreError(
               "HANDOFF_CONFLICT",
-              `Active handoff mismatch: expected ${input.expectedHandoffId}, found ${currentActiveId ?? "none"}`,
+              `[HANDOFF_CONFLICT] Active handoff mismatch (found ${currentActiveId ?? "none"}).`,
             ),
           };
         }

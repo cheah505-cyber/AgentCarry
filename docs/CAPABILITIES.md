@@ -4,7 +4,7 @@
   <strong>English</strong> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.zh-CN.md">简体中文</a> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/README.md">Back to README</a>
 </p>
 
-> This guide covers AgentCarry `v1.5.0` (`Schema v8`, Node.js `>= 24.0.0`): supported workflows, code-enforced checks, integration requirements, tiered host coverage, and known limitations. Features under consideration are listed separately in the roadmap.
+> This guide covers AgentCarry `v1.5.0` (published npm baseline, `Schema v8`) plus `main`-branch `v1.6.0` hardening (`Schema v10`, Node.js `>= 24.0.0`, pending `DOGFOOD-14D` completion before tagging `v1.6.0`). Features still under consideration are listed separately in the roadmap.
 
 ---
 
@@ -114,16 +114,17 @@ Inspect verification attempts, read-only history, governance events, and workspa
 - **Not an OS sandbox or cryptographic identity system**: Guards `ac` CLI, MCP, setup, backup, and local UI entrypoints; does not block arbitrary same-UID shell commands or cryptographically prove who typed `APPROVE` in a TTY. See [SECURITY.md](../SECURITY.md).
 - **Not a general personal memory or vector RAG engine**: Intentionally omits vector embeddings, cloud sync (`v1.x` is single-machine local-first), and background LLM summarization calls.
 - **Not a silent global host mutator**: `ac adapter` only prints snippets; `ac setup` is read-only by default; `ac setup --apply` never overwrites existing user files; global host MCP mutations require explicit `--apply --global`, interactive TTY `[y/N]` confirmation, and backups (limited to 7 audited hosts; `grok-build` is probe-only).
-- **Same-machine backup boundary & manual offline restore**: Local backups under `~/.agentcarry/backups/` must be copied to off-device encrypted storage for hardware-loss resilience; restoration currently uses the verified manual offline procedure in [docs/offline-backup-restore.md](offline-backup-restore.md).
+- **Same-machine backup boundary & safe restore**: Local backups under `~/.agentcarry/backups/` must be copied to off-device encrypted storage for hardware-loss resilience. On `main` (`v1.6.0` M3), `ac restore` adds a locked, SHA-256-verified restore wrapper (requiring interactive `--force` TTY confirmation and a pre-restore backup when replacing an existing target; manual procedure remains documented in [docs/offline-backup-restore.md](offline-backup-restore.md)).
 - **Tiered host coverage honesty**: Live cross-host signoffs cover Claude Code, Codex CLI, Google Antigravity, Cursor CLI, OpenCode, OMP, Pi, Hermes Agent, and OpenClaw; Gemini CLI and GitHub Copilot CLI have isolated binary verification (cross-host handoff pending); Cursor Desktop IDE is untested; `grok-build` is probe-only (`manual_only`).
 
 ---
 
-## 4. Roadmap (Under Consideration — Not Shipped in `v1.5.0`)
+## 4. Roadmap (Under Consideration)
 
-*Under consideration — not shipped in `v1.5.0`. Scope and timing may change based on evaluation results; share feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1):*
+*Already implemented on `main` (queued for `v1.6.0` tag after `DOGFOOD-14D`):* `Schema v9` async approval ticket queue & local Web UI/Linux `zenity` approvals (`M1`), `Schema v10` deterministic interrupt recovery snapshot & Claude checkpoint hooks (`M2`), minimal safe `ac restore` with `.ac-restore.lock` (`M3`), `ac init --local-only` & `ac setup --profile minimal|repo` (`M4`), 6/6 reverse mutation negative tests & expanded secret scanner (`M5`), and optional CLI-only `ac handoff save --expected-handoff-id` CAS guard (`HANDOFF-CAS-01`).
 
-1. **Automated `ac restore` with Cross-Process Maintenance Lock**: Post-v1.5 CLI wrapper over the verified offline restore procedure once cross-process locking is validated.
-2. **Direct API Cache Sampling**: Real provider `cached_tokens` / `prompt_cache_hit_tokens` measurements across live coding sessions.
-3. **Optional Lifecycle Hooks**: Evaluating opt-in host hooks (`Stop` / targeted `PreToolUse`) only if baseline compliance data confirms clear net benefit under `DEC-07` (quality-first).
-4. **Local-First Multi-Machine Sync**: Optional end-to-end encrypted synchronization across personal machines without compromising single-machine local-first defaults.
+*Still under consideration — not yet implemented on `main`:*
+
+1. **Direct API Cache Sampling**: Real provider `cached_tokens` / `prompt_cache_hit_tokens` measurements across live coding sessions.
+2. **Optional Lifecycle Hooks**: Evaluating additional opt-in host hooks (beyond Claude Code's `M2` `Stop` recovery checkpoint) only if baseline compliance data confirms clear net benefit under `DEC-07` (quality-first).
+3. **Local-First Multi-Machine Sync**: Optional end-to-end encrypted synchronization across personal machines without compromising single-machine local-first defaults.

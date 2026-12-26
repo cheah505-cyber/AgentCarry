@@ -1,9 +1,9 @@
 # AC 采用风险登记与多视角建议
 
 > **状态标注（`v1.6.0` M1–M5 阶段收口 / `PROC-02` 强制要求已 `superseded` · 2026-12-26）**：
-> 1. **已落地 P0 收口（`v1.5.0` → `v1.6.0`）**：完整威胁模型、L0–L3 放行表与不保证事项已写入 [SECURITY.md](../SECURITY.md)；`ac backup` / `ac backup verify` 与极简安全 `ac restore`（含 `.ac-restore.lock`、强制前置备份、防漂移身份校验、交互 TTY `--force` 门禁）已交付（见 [docs/offline-backup-restore.md](offline-backup-restore.md)）；异步审批票据队列 + 本地 Web UI 审批 + Linux `zenity` 弹窗（M1）、确定性中断恢复与只读恢复快照（M2）、`ac setup --profile minimal|repo` 与 `ac init --local-only`（M3–M4）、6/6 反向变异负面测试与密钥扫描扩展（M5）均已通过 3-OS CI 与 CodeQL；三档分级宿主矩阵已写入双语 `README` 与 `docs/CAPABILITIES*.md`。
+> 1. **已落地 P0 收口（`v1.5.0` → `v1.6.0`）**：完整威胁模型、L0–L3 放行表与不保证事项已写入 [SECURITY.md](../SECURITY.md)；`ac backup` / `ac backup verify` 与极简安全 `ac restore`（含 `.ac-restore.lock`、覆盖前强制前置备份、防漂移身份校验、交互 TTY `--force` 门禁）已交付（见 [docs/offline-backup-restore.md](offline-backup-restore.md)）；异步审批票据队列 + 本地 Web UI 审批 + Linux `zenity` 弹窗（M1）、确定性中断恢复与只读恢复快照（M2）、`ac setup --profile minimal|repo` 与 `ac init --local-only`（M4）、6/6 反向变异负面测试与密钥扫描扩展（M5）、以及可选 CLI 专属 `ac handoff save --expected-handoff-id` 乐观锁（`HANDOFF-CAS-01`，随 `v1.6.0` 交付，`4322a81`）均已通过 3-OS CI 与 CodeQL；三档分级宿主矩阵已写入双语 `README` 与 `docs/CAPABILITIES*.md`。
 > 2. **`superseded` 条款**：文末原“每一项产品化能力都必须遵循 `PROC-02`（七文档/文档门禁）”与默认 7 根级文档要求已于 2026-12-16 裁决降级为可选参考并 **`superseded`**（见 `docs/reviews/2026-12-16-ac-architecture-and-capability-roadmap-review-card.md` §6）。
-> 3. **未落地 / 后续跟进**：P1–P3 中的多人协作、Monorepo 目录级作用域与 10k+ 文件超大仓性能基准、团队级外部审批身份与跨机同步（`AC-014` 挂起）仍按实测数据后置推进，不声称已具备相关保障；`v1.6.1` 同分支并发 handoff 乐观锁归口 `HANDOFF-CAS-01`。
+> 3. **未落地 / 后续跟进**：P1–P3 中的多人协作、Monorepo 目录级作用域与 10k+ 文件超大仓性能基准、团队级外部审批身份与跨机同步（`AC-014` 挂起）仍按实测数据后置推进，不声称已具备相关保障。
 
 ## 优先级总览
 

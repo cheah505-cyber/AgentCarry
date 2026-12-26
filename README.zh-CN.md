@@ -269,7 +269,7 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 8. **为什么设置了 `XDG_CONFIG_HOME`（或 `CODEX_HOME` / `CLAUDE_CONFIG_DIR`）时 `ac setup --apply --global` 拒绝修改宿主配置？**
    这是刻意设计的 fail-closed 安全边界。当宿主配置重定向环境变量（`XDG_CONFIG_HOME`、`CODEX_HOME`、`OPENCODE_CONFIG`、`OPENCODE_CONFIG_DIR`、`GEMINI_CLI_HOME`、`PI_CODING_AGENT_DIR`、`CLAUDE_CONFIG_DIR`、`COPILOT_HOME`、`GROK_HOME`）指向默认家目录之外，或为纯空白值时，`ac setup` 会拒绝自动修改全局配置，防止绕过备份静默改动未知目标文件。取消自定义重定向，或按打印的手动命令自行配置即可。
 9. **如何备份和跨机恢复 `~/.agentcarry/` 本地状态？**
-   在已绑定仓库运行 `ac backup` 即可使用 Node 24 原生 `node:sqlite` 在线备份接口生成 WAL 一致单文件快照与 SHA-256 manifest（位于 `~/.agentcarry/backups/<project_id>/`），用 `ac backup verify <备份文件>` 校验后将两文件（**保留原 `.db` 文件名**）一并拷至加密离机存储。自动化 `ac restore` 延后至 v1.5 之后；原作用域恢复与新 clone 校验重建的双场景实跑手册见 [docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)。
+   在已绑定仓库运行 `ac backup` 即可使用 Node 24 原生 `node:sqlite` 在线备份接口生成 WAL 一致单文件快照与 SHA-256 manifest（位于 `~/.agentcarry/backups/<project_id>/`），用 `ac backup verify <备份文件>` 校验后将两文件（**保留原 `.db` 文件名**）一并拷至加密离机存储。已发布的 `v1.5.0` 使用经实跑验证的手工离线恢复手册（[docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)）；`main`（`v1.6.0` M3）另已实现 `ac restore`，支持校验后的冷恢复及经人工明确批准的强制覆盖恢复。
 
 ---
 
@@ -278,7 +278,7 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 - **治理护栏 ≠ OS 沙箱 / 强身份认证**：仅在受支持的 `ac` CLI / MCP / UI / setup / backup 入口强制执行检查，不限制同 UID 下的任意 Shell 命令，交互终端 `APPROVE` 也不能替代密码学身份证明或防同 UID 伪造，亦无法阻止模型在 `ac task done` 之外的普通聊天中自行宣称完成。`AGENTS.md` / `.cursor/rules/agentcarry.mdc` 中的 `Memory Boundary` 条款属于 Prompt 侧软约束，AgentCarry 不会拦截宿主向内置或外部记忆库的写入。
 - **按分支初始化**：新分支或新 worktree 需运行 `ac init`（带上下文迁移走 `ac hibernate` → `ac wake`）。
 - **平台与宿主覆盖**：`v1.5.0` 已在 CI 完成 Linux / macOS / Windows 三平台实测（Node 24；Windows 按设计跳过 POSIX 专用 PTY 用例）。Cursor 桌面版 IDE 未实测；Gemini CLI 与 GitHub Copilot CLI 已完成隔离二进制验证（跨宿主切换待签收）；`grok-build` 保持仅探测（`manual_only`）。
-- **单机本地优先与手工离线恢复**：跨机器云同步归入后续阶段；本地 `ac backup` 快照默认存放在同机目录，须另行拷至离机存储，恢复流程目前以经过实跑演练的手工离线手册为准（[docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)）。
+- **单机本地优先与离线恢复**：跨机器云同步归入后续阶段；本地 `ac backup` 快照默认存放在同机目录，须另行拷至离机存储。`v1.5.0` 恢复以手工离线手册为准（[docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)）；`main`（`v1.6.0` M3）已新增带锁 `ac restore`（手册保留为离线兜底）。
 
 ---
 
@@ -355,11 +355,13 @@ npm run demo
 
 ## 后续演进路线（正在评估）
 
-*以下方向正在评估，尚未包含在 `v1.5.0` 中。具体范围与时间将根据实测结果调整，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 反馈建议：*
+*已在 `main` 分支实现、待 `DOGFOOD-14D` 周期结束后随 `v1.6.0` 正式发版：*
+- **`Schema v9–v10` 与 `v1.6.0` 打磨加固（M1–M5）**：异步审批票据队列 + 本地 Web UI 审批 + Linux `zenity` 弹窗（M1）、确定性中断恢复快照 + `--all-refs` + Claude 检查点 Hook（M2）、带 `.ac-restore.lock` 与 `--force` 交互门禁的极简安全 `ac restore`（M3）、`ac init --local-only` 与 `ac setup --profile minimal|repo`（M4）、6/6 反向变异负面测试与密钥扫描扩展（M5），以及可选 CLI 专属 `ac handoff save --expected-handoff-id` 乐观锁（`HANDOFF-CAS-01`）。
 
-- **带跨进程维护锁的自动化 `ac restore`**：在完成跨进程锁验证后，将已演练的离线恢复流程封装为 v1.5 之后的一等 CLI 命令。
+*以下方向仍在评估，尚未在 `v1.5.0` 或当前 `main` 实现：*
+
 - **直连 API `usage` / Prompt Cache 实测采样**：采集真实厂商 `cached_tokens` / `prompt_cache_hit_tokens` 命中数据。
-- **可选生命周期 Hook 评估**：仅在真实依从度数据证实满足 **`DEC-07` 质量零退化前提**且具明确净收益后，再谨慎评估支持 Hook 宿主的 opt-in `Stop` 或限定路径 `PreToolUse` 片段。
+- **可选生命周期 Hook 评估**：仅在真实依从度数据证实满足 **`DEC-07` 质量零退化前提**且具明确净收益后，再谨慎评估其他宿主或额外治理用途的 opt-in Hook（不含已实现的 Claude Code M2 `Stop` 恢复检查点）。
 - **本地优先跨机加密同步**：在不破坏单机本地优先默认体验的前提下，规划可选的端到端加密多机同步。
 
 ---

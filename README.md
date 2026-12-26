@@ -269,7 +269,7 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 8. **Why did `ac setup --apply --global` refuse to modify a host when `XDG_CONFIG_HOME` (or `CODEX_HOME` / `CLAUDE_CONFIG_DIR`) is set?**
    By design (fail-closed safety). When a host config redirection environment variable (`XDG_CONFIG_HOME`, `CODEX_HOME`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `GEMINI_CLI_HOME`, `PI_CODING_AGENT_DIR`, `CLAUDE_CONFIG_DIR`, `COPILOT_HOME`, or `GROK_HOME`) points outside the expected default home location—or is whitespace-only—`ac setup` refuses automatic global edits so it cannot silently mutate an unbacked file. Unset the custom redirect (or configure that host manually using the printed command).
 9. **How do I back up and restore `~/.agentcarry/` state across machines?**
-   Run `ac backup` inside your repo to create a WAL-consistent single-file SQLite snapshot + SHA-256 manifest under `~/.agentcarry/backups/<project_id>/`, verify it with `ac backup verify <backup-file>`, and copy both files to encrypted off-device storage (preserving the original `.db` filename). Automated `ac restore` is deferred to post-v1.5; see the verified manual restore procedure for both same-scope recovery and fresh-clone rebuilds in [docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md).
+   Run `ac backup` inside your repo to create a WAL-consistent single-file SQLite snapshot + SHA-256 manifest under `~/.agentcarry/backups/<project_id>/`, verify it with `ac backup verify <backup-file>`, and copy both files to encrypted off-device storage (preserving the original `.db` filename). The published `v1.5.0` release uses the verified manual offline restore procedure ([docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)); `main` (`v1.6.0` M3) additionally implements `ac restore` for verified cold recovery and explicitly approved forced replacement.
 
 ---
 
@@ -278,7 +278,7 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 - **Governance guardrail, not an OS sandbox or cryptographic identity system**: Enforces checks on supported `ac` CLI / MCP / UI / setup / backup entrypoints; does not sandbox arbitrary same-UID shell commands, cannot cryptographically authenticate who sat at an interactive TTY (`APPROVE`), and cannot prevent an agent from claiming success in plain chat outside `ac task done`. The `Memory Boundary` rule in `AGENTS.md` / `.cursor/rules/agentcarry.mdc` is prompt-level guidance—AgentCarry does not intercept host writes to built-in or external memory stores.
 - **Per-branch initialization**: New branches or worktrees require `ac init` (or `ac hibernate` → `ac wake` to transfer context).
 - **Platform & host coverage**: `v1.5.0` verified across Linux, macOS, and Windows in CI (Node 24; Windows skips POSIX-only PTY tests). Cursor Desktop IDE is untested; Gemini CLI and GitHub Copilot CLI have isolated binary checks (cross-host handoff signoff pending); `grok-build` is probe-only (`manual_only`).
-- **Local-first & manual offline restore**: Multi-machine cloud sync is deferred; `v1.x` is single-machine local-first. Local backups (`ac backup`) live on the same machine unless copied off-device, and restoration currently follows the manual offline runbook ([docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)).
+- **Local-first & offline restore**: Multi-machine cloud sync is deferred; `v1.x` is single-machine local-first. Local backups (`ac backup`) live on the same machine unless copied off-device. On `v1.5.0`, restoration follows the manual offline runbook ([docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)); `main` (`v1.6.0` M3) adds locked `ac restore` (keeping the runbook as offline fallback).
 
 ---
 
@@ -355,11 +355,13 @@ Recorded release baseline (`v1.5.0`, 3-OS GitHub Actions CI verified on Node 24)
 
 ## Roadmap (Under Consideration)
 
-*Under consideration — not yet shipped in `v1.5.0`. Scope and timing may change based on evaluation results; share feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1):*
+*Implemented on `main` ahead of the `v1.6.0` release (pending `DOGFOOD-14D` completion):*
+- **`Schema v9–v10` & `v1.6.0` hardening (M1–M5)**: Async approval ticket queue + local Web UI approvals + Linux `zenity` dialog (`M1`), deterministic interrupt recovery snapshot + `--all-refs` + Claude checkpoint hooks (`M2`), minimal safe `ac restore` with `.ac-restore.lock` and `--force` TTY gate (`M3`), `ac init --local-only` & `ac setup --profile minimal|repo` (`M4`), 6/6 reverse mutation negative tests & expanded secret scanner (`M5`), and optional CLI-only `ac handoff save --expected-handoff-id` CAS guard (`HANDOFF-CAS-01`).
 
-- **Automated `ac restore` with cross-process maintenance lock**: Post-v1.5 CLI wrapper over the verified offline restore procedure once cross-process locking is validated.
+*Under consideration — not yet shipped in `v1.5.0` or `main`:*
+
 - **Direct API `usage` / provider prompt-cache sampling**: Real provider `cached_tokens` / `prompt_cache_hit_tokens` telemetry sampling across live coding sessions.
-- **Optional lifecycle hooks**: Evaluating opt-in host hooks (`Stop` / targeted `PreToolUse`) only where real compliance data confirms clear net benefit under `DEC-07` (quality-first).
+- **Optional lifecycle hooks**: Evaluating additional opt-in host hooks (beyond Claude Code's `M2` `Stop` recovery checkpoint) only where real compliance data confirms clear net benefit under `DEC-07` (quality-first).
 - **Local-first multi-machine sync**: Optional encrypted synchronization across personal machines without compromising local-first defaults.
 
 ---

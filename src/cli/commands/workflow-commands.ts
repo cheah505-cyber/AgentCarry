@@ -353,6 +353,22 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
     ) {
       return 2;
     }
+    const expectedHandoffId =
+      typeof parsed.values["expected-handoff-id"] === "string"
+        ? parsed.values["expected-handoff-id"]
+        : undefined;
+    if (
+      expectedHandoffId !== undefined &&
+      expectedHandoffId !== "none" &&
+      !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(expectedHandoffId) &&
+      scanFieldsForSecrets({ expectedHandoffId }).length === 0
+    ) {
+      io.stderr(
+        `"ac handoff save" invalid --expected-handoff-id: must be "none" or match ^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$\n`,
+      );
+      return 2;
+    }
+
     const rawLessons = Array.isArray(parsed.values.lesson)
       ? parsed.values.lesson.filter((value): value is string => typeof value === "string")
       : [];
@@ -406,9 +422,7 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
         ...(typeof parsed.values["idempotency-key"] === "string"
           ? { idempotencyKey: parsed.values["idempotency-key"] }
           : {}),
-        ...(typeof parsed.values["expected-handoff-id"] === "string"
-          ? { expectedHandoffId: parsed.values["expected-handoff-id"] }
-          : {}),
+        ...(expectedHandoffId !== undefined ? { expectedHandoffId } : {}),
       };
       const coreResult =
         lessons.length > 0
@@ -611,7 +625,22 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
     return result.evidence.passed ? 0 : 1;
   } catch (error) {
     io.stderr(`ac verify failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
-    if (error instanceof VerificationGateError && error.details) {
+    if (
+      error instanceof VerificationGateError &&
+      error.code === "MISSING_ACCEPTANCE_COMMAND"
+    ) {
+      const safeId = sanitizeTerminalInline(taskId);
+      io.stderr("  Next steps:\n");
+      io.stderr(
+        `    Human (TTY): ac task set-policy ${safeId} --acceptance "<cmd>" --human-approved-policy\n`,
+      );
+      io.stderr(
+        `    Agent (non-TTY): run the same command to park a 5-minute ticket (PENDING_HUMAN_APPROVAL; never self-approve).\n`,
+      );
+      io.stderr(
+        '    Approve via: "ac approve <code>", "ac approvals watch --dialog" (Linux zenity), or "ac ui --enable-approvals".\n',
+      );
+    } else if (error instanceof VerificationGateError && error.details) {
       const ev = error.details.evidence;
       if (
         ev !== null &&

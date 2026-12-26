@@ -1,6 +1,6 @@
 # Offline Backup & Manual Restore Runbook
 
-> **Status**: Verified manual offline procedure for AgentCarry `v1.5.0-rc.1` (`Schema v8`, Node.js `>= 24.0.0`). An automated cross-process `ac restore` CLI command is intentionally deferred to post-v1.5 until maintenance locking is validated separately.
+> **Status**: Verified manual offline procedure for AgentCarry `v1.5.0` (`Schema v8`, Node.js `>= 24.0.0`). On `main` (`v1.6.0` M3, not yet published to npm), an automated locked `ac restore` CLI command is implemented for verified cold recovery and explicitly approved forced replacement; this manual runbook remains the supported path for `v1.5.0` and offline fallback.
 
 AgentCarry stores all project state locally in `<AGENTCARRY_HOME>/projects/<project_id>/state.db` (default `~/.agentcarry/projects/<project_id>/state.db`). Because this database stays outside Git, **local backups in `~/.agentcarry/backups/<project_id>/` do not protect against hardware loss or disk failure**. Always copy verified backups to encrypted off-device storage.
 
