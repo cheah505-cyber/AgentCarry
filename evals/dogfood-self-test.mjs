@@ -369,3 +369,216 @@ test('report settles launches the journal alone cannot: killed, crashed or pre-r
   // The journal stays an observation log: report never writes an end on its behalf.
   assert.equal(lines().length, 5);
 });
+
+test('pi and omp shell activation prefers global extensions, keeps subcommands native, and falls back for custom dirs', t => {
+  if (process.platform === 'win32') {
+    t.skip('[win32-skip] requires POSIX bash/zsh shell functions');
+    return;
+  }
+  const { root, dir, env } = fixture(t);
+  const cleanEnv = { ...env };
+  delete cleanEnv.AC_DOGFOOD;
+  const extPath = fileURLToPath(new URL('./dogfood-extension.mjs', import.meta.url));
+  const stub = '#!/bin/sh\nprintf "%s|%s\\n" "${AC_DOGFOOD-<unset>}" "$*"\n';
+  writeFileSync(join(root, 'pi'), stub, { mode: 0o700 });
+  writeFileSync(join(root, 'omp'), stub, { mode: 0o700 });
+
+  const shells = ['bash'];
+  if (spawnSync('zsh', ['--version'], { encoding: 'utf8' }).status === 0) shells.push('zsh');
+
+  for (const sh of shells) {
+    const home = join(root, `home-${sh}`);
+    const custom = join(root, `custom-${sh}`);
+    const customWithExt = join(root, `custom-ext-${sh}`);
+    mkdirSync(home, { recursive: true });
+    mkdirSync(custom, { recursive: true });
+    mkdirSync(join(customWithExt, 'extensions'), { recursive: true });
+    writeFileSync(join(customWithExt, 'extensions', 'agentcarry-dogfood.js'), '// custom\n');
+    const shEnv = { ...cleanEnv, HOME: home };
+
+    const invoke = cmd => {
+      const res = spawnSync(sh, ['-u', '-c', `eval "$(node "$1" shell)"; ${cmd}`, sh, script], {
+        cwd: dir, env: shEnv, encoding: 'utf8', timeout: 10000,
+      });
+      assert.equal(res.status, 0, `${sh} (${cmd}): ${res.stderr}`);
+      return res.stdout.trim();
+    };
+
+    // Without global extension: sessions fall back to tracked dogfood-extension.mjs, native subcommands/flags do not.
+    assert.equal(invoke('pi'), `1|-e ${extPath}`);
+    assert.equal(invoke('pi -p list'), `1|-e ${extPath} -p list`);
+    assert.equal(invoke('pi -- list'), `1|-e ${extPath} -- list`);
+    for (const sub of ['list', 'install pkg', 'remove pkg', 'uninstall pkg', 'update', 'config', 'auth status', 'mcp list', '--help', '-h', '--version', '-v', '--list-models', '--no-extensions', '-ne']) {
+      assert.equal(invoke(`pi ${sub}`), `<unset>|${sub}`, `${sh}: pi ${sub}`);
+    }
+    assert.equal(invoke(`pi --agent-dir "${custom}" list`), `<unset>|--agent-dir ${custom} list`);
+
+    assert.equal(invoke('omp'), `1|-e ${extPath}`);
+    assert.equal(invoke('omp -p plugin'), `1|-e ${extPath} -p plugin`);
+    for (const sub of ['plugin list', 'config path', 'auth --help', 'models', '--help', '--version', '--no-extensions', '--no-tools']) {
+      assert.equal(invoke(`omp ${sub}`), `<unset>|${sub}`, `${sh}: omp ${sub}`);
+    }
+    assert.equal(invoke('omp --profile work config path'), '<unset>|--profile work config path');
+
+    // With global extensions installed: default sessions invoke native binary without -e.
+    mkdirSync(join(home, '.pi', 'agent', 'extensions'), { recursive: true });
+    writeFileSync(join(home, '.pi', 'agent', 'extensions', 'agentcarry-dogfood.js'), '// pi\n');
+    mkdirSync(join(home, '.omp', 'agent', 'extensions'), { recursive: true });
+    writeFileSync(join(home, '.omp', 'agent', 'extensions', 'agentcarry-dogfood.js'), '// omp\n');
+    mkdirSync(join(home, '.omp', 'profiles', 'with-ext', 'agent', 'extensions'), { recursive: true });
+    writeFileSync(join(home, '.omp', 'profiles', 'with-ext', 'agent', 'extensions', 'agentcarry-dogfood.js'), '// profile\n');
+
+    assert.equal(invoke('pi'), '<unset>|');
+    assert.equal(invoke('pi "hello world"'), '<unset>|hello world');
+    assert.equal(invoke('pi list'), '<unset>|list');
+    assert.equal(invoke('omp'), '<unset>|');
+    assert.equal(invoke('omp "hello world"'), '<unset>|hello world');
+    assert.equal(invoke('omp plugin list'), '<unset>|plugin list');
+
+    // Custom agent dir / profile without agentcarry-dogfood.js still falls back to -e; with it skips -e.
+    assert.equal(invoke(`PI_CODING_AGENT_DIR="${custom}" pi`), `1|-e ${extPath}`);
+    assert.equal(invoke(`pi --agent-dir "${custom}"`), `1|-e ${extPath} --agent-dir ${custom}`);
+    assert.equal(invoke(`pi --agent-dir "${customWithExt}"`), `<unset>|--agent-dir ${customWithExt}`);
+    assert.equal(invoke(`PI_CODING_AGENT_DIR="${custom}" omp`), `1|-e ${extPath}`);
+    assert.equal(invoke('PI_CONFIG_DIR=.custom-omp omp'), `1|-e ${extPath}`);
+    assert.equal(invoke('OMP_PROFILE=work omp'), `1|-e ${extPath}`);
+    assert.equal(invoke('omp --profile work'), `1|-e ${extPath} --profile work`);
+    assert.equal(invoke('omp --profile=work'), `1|-e ${extPath} --profile=work`);
+    assert.equal(invoke('omp --profile with-ext'), '<unset>|--profile with-ext');
+  }
+});
+
+test('AC_DOGFOOD=0 disables shell activation, direct run launcher, and installed extensions; nested launches pass through', t => {
+  if (process.platform === 'win32') {
+    t.skip('[win32-skip] requires POSIX shell wrappers');
+    return;
+  }
+  const { root, dir, env, report } = fixture(t);
+  writeFileSync(join(root, 'ac'), '#!/bin/sh\nexit 0\n', { mode: 0o700 });
+  writeFileSync(join(root, 'pi'), '#!/bin/sh\nprintf "%s|%s\\n" "${AC_DOGFOOD-<unset>}" "$*"\n', { mode: 0o700 });
+  writeFileSync(join(root, 'omp'), '#!/bin/sh\nprintf "%s|%s\\n" "${AC_DOGFOOD-<unset>}" "$*"\n', { mode: 0o700 });
+  writeFileSync(join(root, 'codex'), '#!/bin/sh\nprintf "%s|%s|%s\\n" "${AC_DOGFOOD-<unset>}" "${AC_DOGFOOD_RUN-<unset>}" "$*"\nac prime --changed\n', { mode: 0o700 });
+
+  const shRun = cmd => {
+    const res = spawnSync('bash', ['-u', '-c', `eval "$(node "$1" shell)"; ${cmd}`, 'bash', script], {
+      cwd: dir, env: { ...env, AC_DOGFOOD: '1' }, encoding: 'utf8', timeout: 10000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+    return res.stdout.trim();
+  };
+
+  // AC_DOGFOOD=0 must never be overwritten to 1 or inject -e / wrap launchers.
+  assert.equal(shRun('AC_DOGFOOD=0 pi'), '0|');
+  assert.equal(shRun('AC_DOGFOOD=0 omp'), '0|');
+  assert.equal(shRun('AC_DOGFOOD=0 codex mcp list'), '0|<unset>|mcp list');
+  // Direct `dogfood.mjs run` also honors AC_DOGFOOD=0 without recording.
+  const direct = spawnSync(process.execPath, [script, 'run', 'codex', 'mcp', 'list'], {
+    cwd: dir, env: { ...env, AC_DOGFOOD: '0' }, encoding: 'utf8', timeout: 10000,
+  });
+  assert.equal(direct.status, 0, direct.stderr);
+  assert.equal(direct.stdout.trim(), '0|<unset>|mcp list');
+  // Nested shell wrapper inside an existing launch passes through verbatim instead of throwing.
+  assert.equal(shRun('AC_DOGFOOD_RUN=existing codex mcp list'), '1|existing|mcp list');
+  // Installed extension honors AC_DOGFOOD=0 too.
+  const extDisabled = spawnSync(process.execPath, ['--input-type=module', '-e', `
+    import extension from ${JSON.stringify(extension)};
+    const events = {};
+    extension({ on: (name, handler) => { events[name] = handler; } }, 'pi');
+    if (Object.keys(events).length !== 0) throw new Error('expected no listeners when AC_DOGFOOD=0');
+  `], { cwd: dir, env: { ...env, AC_DOGFOOD: '0' }, encoding: 'utf8', timeout: 10000 });
+  assert.equal(extDisabled.status, 0, extDisabled.stderr);
+
+  assert.deepEqual(report(), { sessions: [], launches: [], herdrPanes: [] });
+  // Normal codex subcommand invocation still forwards verbatim args and records a launch.
+  assert.match(shRun('codex mcp list'), /^1\|[^|]+\|mcp list$/);
+  const { launches } = report();
+  assert.deepEqual(launches.map(l => [l.host, l.primed, l.ended]), [['codex', true, true]]);
+});
+
+test('dogfood extension deduplicates installed/fallback registrations and honors custom agent dirs and profiles', t => {
+  const { root, dir, env, report } = fixture(t);
+  mkdirSync(join(root, '.pi', 'agent', 'extensions'), { recursive: true });
+  writeFileSync(join(root, '.pi', 'agent', 'extensions', 'agentcarry-dogfood.js'), '// pi\n');
+  mkdirSync(join(root, '.omp', 'agent', 'extensions'), { recursive: true });
+  writeFileSync(join(root, '.omp', 'agent', 'extensions', 'agentcarry-dogfood.js'), '// omp\n');
+
+  const execExt = (code, extraEnv = {}) => {
+    const res = spawnSync(process.execPath, ['--input-type=module', '-e', code], {
+      cwd: dir, env: { ...env, ...extraEnv }, encoding: 'utf8', timeout: 10000,
+    });
+    assert.equal(res.status, 0, res.stderr);
+  };
+
+  // 1) Installed + fallback loaded in the same process (even under custom PI_CODING_AGENT_DIR) -> records once.
+  execExt(`
+    import extension from ${JSON.stringify(extension)};
+    const listeners = [];
+    const makePi = () => {
+      const h = {};
+      listeners.push(h);
+      return { on: (name, fn) => { h[name] = fn; } };
+    };
+    extension(makePi());
+    extension(makePi(), 'pi');
+    const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 'dedup-pi' } };
+    for (const h of listeners) h.before_agent_start?.({}, ctx);
+    for (const h of listeners) h.tool_result?.({ toolName: 'bash', isError: true, input: { command: 'ac prime' }, content: [{ type: 'text', text: 'err' }] }, ctx);
+    for (const h of listeners) h.session_shutdown?.();
+  `, { PI_CODING_AGENT_DIR: join(root, 'custom-pi') });
+
+  // 2) Two fallback copies in the same process -> records once.
+  execExt(`
+    import extension from ${JSON.stringify(extension)};
+    const listeners = [];
+    const makePi = () => {
+      const h = {};
+      listeners.push(h);
+      return { on: (name, fn) => { h[name] = fn; } };
+    };
+    extension(makePi());
+    extension(makePi());
+    const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 'dedup-fallback-pi' } };
+    for (const h of listeners) h.before_agent_start?.({}, ctx);
+    for (const h of listeners) h.tool_result?.({ toolName: 'bash', isError: true, input: { command: 'ac prime' }, content: [{ type: 'text', text: 'err' }] }, ctx);
+    for (const h of listeners) h.session_shutdown?.();
+  `, { PI_CODING_AGENT_DIR: join(root, 'empty-pi') });
+
+  // 3) Fallback alone with default global ext on disk -> yields to global ext (records nothing).
+  execExt(`
+    import extension from ${JSON.stringify(extension)};
+    const h = {};
+    extension({ on: (name, fn) => { h[name] = fn; } });
+    const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 'yield-pi' } };
+    h.before_agent_start({}, ctx);
+    h.session_shutdown();
+  `);
+
+  // 4) Fallback alone with --agent-dir pointing to custom dir without agentcarry-dogfood.js -> records session.
+  execExt(`
+    import extension from ${JSON.stringify(extension)};
+    process.argv.push('--agent-dir', ${JSON.stringify(join(root, 'empty-pi'))});
+    const h = {};
+    extension({ on: (name, fn) => { h[name] = fn; } });
+    const ctx = { cwd: process.cwd(), sessionManager: { getSessionId: () => 'custom-agent-dir-pi' } };
+    h.before_agent_start({}, ctx);
+    h.session_shutdown();
+  `);
+
+  // 5) Fallback alone with OMP_PROFILE / --profile pointing to isolated profile without agentcarry-dogfood.js -> records session.
+  execExt(`
+    import extension from ${JSON.stringify(extension)};
+    const h = {};
+    extension({ on: (name, fn) => { h[name] = fn; } });
+    const ctx = { cwd: process.cwd(), agent: { kind: 'main' }, sessionManager: { getSessionId: () => 'custom-profile-omp' } };
+    h.before_agent_start({}, ctx);
+    h.session_shutdown();
+  `, { OMP_PROFILE: 'work' });
+
+  const { sessions } = report();
+  assert.deepEqual(sessions.map(s => [s.host, s.failed, s.ended]), [
+    ['pi', 1, true],
+    ['pi', 1, true],
+    ['pi', 0, true],
+    ['omp', 0, true],
+  ]);
+});

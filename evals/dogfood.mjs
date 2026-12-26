@@ -178,6 +178,10 @@ export function forward(file) {
 }
 
 function run(command, args) {
+  if (process.env.AC_DOGFOOD === '0') {
+    finish(spawnSync(command, args, { stdio: 'inherit' }));
+    return;
+  }
   if (process.platform === 'win32') throw new Error('The PATH launcher requires POSIX; use a native extension on Windows');
   if (process.env.AC_DOGFOOD_RUN) throw new Error('Already inside a dogfood launch');
   const id = randomUUID();
@@ -209,13 +213,65 @@ function run(command, args) {
 // Print shell-local functions only. No rc file or host settings are changed.
 function shell() {
   const script = fileURLToPath(import.meta.url);
-  const extension = resolve(dirname(script), '../.omp/extensions/dogfood.js');
+  const extension = resolve(dirname(script), 'dogfood-extension.mjs');
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
+  const extArg = quote(extension);
+  const nodeBin = quote(process.execPath);
+  const scriptArg = quote(script);
   for (const name of hosts) {
-    if (name === 'omp' || name === 'pi') {
-      console.log(`${name}() { AC_DOGFOOD=1 command ${name} -e ${quote(extension)} "$@"; }`);
+    if (name === 'pi') {
+      console.log([
+        'pi() {',
+        '  if [ "${AC_DOGFOOD-}" = 0 ]; then command pi "$@"; return; fi',
+        '  local _ac_dir="${PI_CODING_AGENT_DIR:-${HOME-}/.pi/agent}" _ac_inject=1 _ac_cmd=1 _ac_next=0 _ac_arg=""',
+        '  for _ac_arg in "$@"; do',
+        '    if [ "$_ac_next" = 1 ]; then _ac_dir="$_ac_arg"; _ac_next=0; continue; fi',
+        '    case "$_ac_arg" in',
+        '      --) break ;;',
+        '      --agent-dir) _ac_next=1 ;;',
+        '      --agent-dir=*) _ac_dir="${_ac_arg#--agent-dir=}" ;;',
+        '      -h|--help|-v|--version|--list-models|--export|--no-extensions|-ne) _ac_inject=0; break ;;',
+        '      -*) _ac_cmd=0 ;;',
+        '      install|remove|uninstall|update|list|config|auth|mcp) if [ "$_ac_cmd" = 1 ]; then _ac_inject=0; break; fi; _ac_cmd=0 ;;',
+        '      *) _ac_cmd=0 ;;',
+        '    esac',
+        '  done',
+        '  if [ "$_ac_inject" = 1 ] && [ ! -f "$_ac_dir/extensions/agentcarry-dogfood.js" ]; then',
+        `    AC_DOGFOOD=1 command pi -e ${extArg} "$@"`,
+        '  else',
+        '    command pi "$@"',
+        '  fi',
+        '}',
+      ].join('\n'));
+    } else if (name === 'omp') {
+      console.log([
+        'omp() {',
+        '  if [ "${AC_DOGFOOD-}" = 0 ]; then command omp "$@"; return; fi',
+        '  local _ac_prof="${OMP_PROFILE-}" _ac_cfg="${PI_CONFIG_DIR:-.omp}" _ac_dir="" _ac_inject=1 _ac_cmd=1 _ac_next=0 _ac_arg=""',
+        '  for _ac_arg in "$@"; do',
+        '    if [ "$_ac_next" = 1 ]; then _ac_prof="$_ac_arg"; _ac_next=0; continue; fi',
+        '    case "$_ac_arg" in',
+        '      --) break ;;',
+        '      --profile) _ac_next=1 ;;',
+        '      --profile=*) _ac_prof="${_ac_arg#--profile=}" ;;',
+        '      -h|--help|-v|--version|--no-extensions|--no-tools|--export|--export=*|--alias|--alias=*) _ac_inject=0; break ;;',
+        '      -*) _ac_cmd=0 ;;',
+        '      plugin|install|config|auth|auth-broker|auth-gateway|login|token|secrets|models|update|setup|agents|session|skill|ssh|stats|usage|completions|gc|ps|worktree|acp|bash|sh|zsh) if [ "$_ac_cmd" = 1 ]; then _ac_inject=0; break; fi; _ac_cmd=0 ;;',
+        '      *) _ac_cmd=0 ;;',
+        '    esac',
+        '  done',
+        '  if [ -n "$_ac_prof" ]; then _ac_dir="${HOME-}/${_ac_cfg#/}/profiles/$_ac_prof/agent"',
+        '  elif [ -n "${PI_CODING_AGENT_DIR-}" ]; then _ac_dir="$PI_CODING_AGENT_DIR"',
+        '  else _ac_dir="${HOME-}/${_ac_cfg#/}/agent"; fi',
+        '  if [ "$_ac_inject" = 1 ] && [ ! -f "$_ac_dir/extensions/agentcarry-dogfood.js" ]; then',
+        `    AC_DOGFOOD=1 command omp -e ${extArg} "$@"`,
+        '  else',
+        '    command omp "$@"',
+        '  fi',
+        '}',
+      ].join('\n'));
     } else {
-      console.log(`${name}() { command ${quote(process.execPath)} ${quote(script)} run ${name} "$@"; }`);
+      console.log(`${name}() { if [ "\${AC_DOGFOOD-}" = 0 ] || [ -n "\${AC_DOGFOOD_RUN-}" ]; then command ${name} "$@"; else command ${nodeBin} ${scriptArg} run ${name} "$@"; fi; }`);
     }
   }
 }
