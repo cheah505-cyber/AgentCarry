@@ -12,12 +12,13 @@ import {
   redactApprovalRecordForRead,
   resolveBoundScope,
   runMigrations,
+  type ApprovalExecutionResult,
   type ApprovalRequestRecord,
   type ApprovalResolutionResult,
   type BoundScopeResolution,
   type ScopeRecord,
 } from "../../core/index.js";
-import { sanitizeTerminalInline } from "../../security/index.js";
+import { sanitizeTerminalInline, scanFieldsForSecrets } from "../../security/index.js";
 import {
   buildDialogArgs,
   buildDialogText,
@@ -44,10 +45,13 @@ const APPROVALS_HELP_TEXT = `Usage:
   ac approvals approve <codeOrId> [--cwd <path>] [--home <path>] [--json]
   ac approvals reject <codeOrId> [--reason <text>] [--cwd <path>] [--home <path>] [--json]
   ac approvals watch [--dialog] [--interval-ms <n>] [--cwd <path>] [--home <path>]
+  ac approvals wait <requestId> [--timeout-sec <n>] [--interval-ms <n>] [--action-hash <sha256>] [--cwd <path>] [--home <path>] [--json]
 
 Resolve human-approval tickets parked by non-interactive callers
 ("--human-approved-policy" without a TTY). One pending queue is shared by the CLI,
-"ac approvals watch --dialog", and "ac ui --enable-approvals".
+"ac approvals watch --dialog" (single-project desktop/terminal helper), and
+"ac ui --enable-approvals" (cross-project aggregated console on 127.0.0.1; supports
+SSH port forwarding via "ssh -L 47890:127.0.0.1:47890 <host>" and Windows ConPTY).
 
 Subcommands:
   list                 Read-only. Pending tickets by default; --all includes resolved ones.
@@ -56,10 +60,16 @@ Subcommands:
                        action_hash/revision, asks [y/N] (default N), then atomically
                        executes and marks the ticket consumed. Empty input declines.
   reject               Must run in a real interactive terminal ([y/N], default N).
-  watch                Must run in a real interactive terminal. Polls for new pending
-                       tickets; prompts [y] Approve / [r] Reject / [s] Skip (default Skip).
+  watch                Must run in a real interactive terminal (single bound project).
+                       Polls for new pending tickets; prompts [y] Approve / [r] Reject / [s] Skip.
                        --dialog: Linux zenity popup (--no-markup --default-cancel, focus Reject);
                        falls back to terminal prompts when no desktop session/binary exists.
+  wait                 Strictly read-only bounded poll for a full "apr_..." request ID
+                       (default --timeout-sec 20, max 60; --interval-ms 100..5000, default 500).
+                       Never re-executes write commands or mutates SQLite rows.
+                       Exit codes: 0=completed (consumed), 1=error/mismatch/unverified,
+                       2=invalid args, 3=timeout (still pending; timeout !== cancellation),
+                       4=rejected, 5=expired.
 
 Exit status is non-zero whenever nothing was approved or executed.
 `;
@@ -67,9 +77,18 @@ Exit status is non-zero whenever nothing was approved or executed.
 const DEFAULT_WATCH_INTERVAL_MS = 2000;
 const MIN_WATCH_INTERVAL_MS = 250;
 const MAX_WATCH_INTERVAL_MS = 60_000;
+const DEFAULT_WAIT_TIMEOUT_SEC = 20;
+const MIN_WAIT_TIMEOUT_SEC = 1;
+const MAX_WAIT_TIMEOUT_SEC = 60;
+const DEFAULT_WAIT_INTERVAL_MS = 500;
+const MIN_WAIT_INTERVAL_MS = 100;
+const MAX_WAIT_INTERVAL_MS = 5000;
+const FULL_APPROVAL_REQUEST_ID_RE = /^apr_[A-Za-z0-9._:-]{1,120}$/;
+const ACTION_HASH_HEX_RE = /^[0-9a-f]{64}$/;
 const APPROVE_ACTOR_ID = "human:local";
 
 type WatchDecision = "approve" | "reject" | "skip";
+type ApprovalWaitOutcome = "completed" | "timeout" | "rejected" | "expired";
 
 const UNSAFE_JSON_CHAR_RE = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
@@ -155,6 +174,14 @@ function openWritableApprovalStore(bound: BoundScopeResolution): {
   }
 }
 
+function safeEchoUntrustedArg(raw: string): string {
+  const withoutIdPrefix = raw.replace(/^[A-Za-z0-9]{1,16}[_:-]/, "");
+  if (scanFieldsForSecrets({ arg: raw, withoutIdPrefix }).length > 0) {
+    return "[REDACTED]";
+  }
+  return sanitizeTerminalInline(raw.slice(0, 128));
+}
+
 function readTicket(
   bound: BoundScopeResolution,
   idOrShortCode: string,
@@ -163,6 +190,28 @@ function readTicket(
   const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
   try {
     return new AgentCarryStore(db).getApprovalRequest(bound.projectId, idOrShortCode, now);
+  } finally {
+    db.close();
+  }
+}
+
+function readTicketWithExecution(
+  bound: BoundScopeResolution,
+  idOrShortCode: string,
+  now: Date,
+): { readonly record: ApprovalRequestRecord; readonly execution: ApprovalExecutionResult | null } | undefined {
+  const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
+  try {
+    const store = new AgentCarryStore(db);
+    const record = store.getApprovalRequest(bound.projectId, idOrShortCode, now);
+    if (!record) {
+      return undefined;
+    }
+    const execution =
+      record.effectiveState === "consumed"
+        ? store.getConsumedApprovalExecution(bound.projectId, record.requestId, now)
+        : null;
+    return { record, execution };
   } finally {
     db.close();
   }
@@ -707,13 +756,15 @@ export function handleApprovalsCommand(args: readonly string[], io: CliIo): numb
     if (!bound) {
       return 1;
     }
-    const record = readTicket(bound, codeOrId.trim(), new Date());
-    if (!record) {
-      io.stderr(`APPROVAL_NOT_FOUND: no approval ticket "${sanitizeTerminalInline(codeOrId)}" in project ${bound.slug}.\n`);
+    const now = io.now ? io.now() : new Date();
+    const loaded = readTicketWithExecution(bound, codeOrId.trim(), now);
+    if (!loaded) {
+      io.stderr(`APPROVAL_NOT_FOUND: no approval ticket "${safeEchoUntrustedArg(codeOrId)}" in project ${bound.slug}.\n`);
       return 1;
     }
+    const { record, execution } = loaded;
     if (parsed.values.json) {
-      io.stdout(`${stringifySafeJson(publicView(record), 2)}\n`);
+      io.stdout(`${stringifySafeJson({ ...publicView(record), execution }, 2)}\n`);
       return 0;
     }
     const safeRecord = redactApprovalRecordForRead(record);
@@ -815,8 +866,276 @@ export function handleApprovalsCommand(args: readonly string[], io: CliIo): numb
     });
   }
 
+  if (sub === "wait") {
+    let parsed: ReturnType<typeof parseArgs>;
+    try {
+      parsed = parseArgs({
+        args: [...rest],
+        allowPositionals: true,
+        options: {
+          "timeout-sec": { type: "string" },
+          "interval-ms": { type: "string" },
+          "action-hash": { type: "string" },
+          cwd: { type: "string" },
+          home: { type: "string" },
+          json: { type: "boolean", default: false },
+          help: { type: "boolean", short: "h", default: false },
+        },
+      });
+    } catch {
+      return emitInvalidArgsError("ac approvals wait", io);
+    }
+    if (parsed.values.help) {
+      io.stdout(APPROVALS_HELP_TEXT);
+      return 0;
+    }
+    if (
+      rejectEmptyStringFlags(
+        parsed.values,
+        ["cwd", "home", "timeout-sec", "interval-ms", "action-hash"],
+        io,
+      )
+    ) {
+      return 2;
+    }
+    const rawRequestId = parsed.positionals[0]?.trim();
+    if (!rawRequestId || parsed.positionals.length !== 1) {
+      io.stderr(`"ac approvals wait" requires exactly one full <requestId> (apr_...).\n`);
+      return 2;
+    }
+    if (!FULL_APPROVAL_REQUEST_ID_RE.test(rawRequestId)) {
+      io.stderr(
+        `INVALID_APPROVAL_REQUEST_ID: "ac approvals wait" requires a full "apr_..." request ID (6-char short codes are rejected to prevent collisions; got "${safeEchoUntrustedArg(rawRequestId)}").\n`,
+      );
+      return 2;
+    }
+    let timeoutSec = DEFAULT_WAIT_TIMEOUT_SEC;
+    if (typeof parsed.values["timeout-sec"] === "string") {
+      const value = parsePositiveIntFlag(parsed.values["timeout-sec"], "timeout-sec", io);
+      if (value === null) {
+        return 2;
+      }
+      if (value < MIN_WAIT_TIMEOUT_SEC || value > MAX_WAIT_TIMEOUT_SEC) {
+        io.stderr(
+          `Invalid --timeout-sec value (must be between ${MIN_WAIT_TIMEOUT_SEC} and ${MAX_WAIT_TIMEOUT_SEC})\n`,
+        );
+        return 2;
+      }
+      timeoutSec = value;
+    }
+    let intervalMs = DEFAULT_WAIT_INTERVAL_MS;
+    if (typeof parsed.values["interval-ms"] === "string") {
+      const value = parsePositiveIntFlag(parsed.values["interval-ms"], "interval-ms", io);
+      if (value === null) {
+        return 2;
+      }
+      if (value < MIN_WAIT_INTERVAL_MS || value > MAX_WAIT_INTERVAL_MS) {
+        io.stderr(
+          `Invalid --interval-ms value (must be between ${MIN_WAIT_INTERVAL_MS} and ${MAX_WAIT_INTERVAL_MS})\n`,
+        );
+        return 2;
+      }
+      intervalMs = value;
+    }
+    const expectedActionHash =
+      typeof parsed.values["action-hash"] === "string"
+        ? parsed.values["action-hash"].trim()
+        : undefined;
+    return runWaitFlow({
+      requestId: rawRequestId,
+      timeoutSec,
+      intervalMs,
+      ...(expectedActionHash !== undefined ? { expectedActionHash } : {}),
+      io,
+      json: parsed.values.json === true,
+      ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
+      ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
+    });
+  }
+
   io.stderr(
     `Unknown approvals subcommand: ${sanitizeCliErrorMessage(sub)}\nRun "ac approvals --help" for usage.\n`,
   );
   return 2;
+}
+
+function emitWaitResult(args: {
+  readonly io: CliIo;
+  readonly json: boolean;
+  readonly record: ApprovalRequestRecord;
+  readonly outcome: ApprovalWaitOutcome;
+  readonly execution: ApprovalExecutionResult | null;
+}): void {
+  const safeId = safeEchoUntrustedArg(args.record.requestId);
+  const effectiveState = args.outcome === "expired" ? "expired" : args.record.effectiveState;
+  if (args.json) {
+    args.io.stdout(
+      `${stringifySafeJson(
+        {
+          schemaVersion: 1,
+          requestId: safeId,
+          action: args.record.action,
+          actionHash: args.record.actionHash,
+          scopeId: args.record.scopeId,
+          effectiveState,
+          waitOutcome: args.outcome,
+          execution: args.execution,
+        },
+        2,
+      )}\n`,
+    );
+    return;
+  }
+  if (args.outcome === "completed" && args.execution) {
+    args.io.stdout(
+      `Approval ${safeId} completed (${args.record.action}): ${args.execution.kind} ${sanitizeTerminalInline(args.execution.entityId)} (rev=${args.execution.revision}).\n`,
+    );
+    return;
+  }
+  if (args.outcome === "timeout") {
+    args.io.stderr(
+      `APPROVAL_WAIT_TIMEOUT: ticket ${safeId} is still pending (timeout !== cancellation; do NOT re-submit the write command — re-run "ac approvals wait ${safeId}" within remaining TTL).\n`,
+    );
+    return;
+  }
+  if (args.outcome === "rejected") {
+    args.io.stderr(`APPROVAL_REJECTED: ticket ${safeId} was rejected.\n`);
+    return;
+  }
+  args.io.stderr(`APPROVAL_EXPIRED: ticket ${safeId} expired without approval.\n`);
+}
+
+function runWaitFlow(args: {
+  readonly requestId: string;
+  readonly timeoutSec: number;
+  readonly intervalMs: number;
+  readonly expectedActionHash?: string;
+  readonly io: CliIo;
+  readonly json: boolean;
+  readonly cwd?: string;
+  readonly homeDir?: string;
+}): number {
+  const { io } = args;
+  const readNow = (): Date => (io.now ? io.now() : new Date());
+  const sleep = io.watchSleep ?? sleepSyncMs;
+
+  const initialBound = resolveBoundScopeForCli(args, io, "ac approvals wait");
+  if (!initialBound) {
+    return 1;
+  }
+  const startMs = readNow().getTime();
+
+  for (let polls = 1; ; polls += 1) {
+    const liveBound = resolveBoundScopeForCli(args, io, "ac approvals wait");
+    if (!liveBound) {
+      return 1;
+    }
+    if (
+      liveBound.projectId !== initialBound.projectId ||
+      liveBound.scopeId !== initialBound.scopeId ||
+      liveBound.dbPath !== initialBound.dbPath
+    ) {
+      io.stderr("APPROVAL_SCOPE_MISMATCH: bound project or worktree scope drifted while waiting.\n");
+      return 1;
+    }
+
+    const now = readNow();
+    let record: ApprovalRequestRecord | undefined;
+    let consumedExecution: ApprovalExecutionResult | null = null;
+    try {
+      const db = openNodeSqliteAdapter(liveBound.dbPath, { readOnly: true });
+      try {
+        const store = new AgentCarryStore(db);
+        record = store.getApprovalRequest(liveBound.projectId, args.requestId, now);
+        if (
+          record &&
+          record.projectId === liveBound.projectId &&
+          (record.scopeId === null || record.scopeId === liveBound.scopeId) &&
+          record.effectiveState === "consumed"
+        ) {
+          consumedExecution = store.getConsumedApprovalExecution(
+            liveBound.projectId,
+            record.requestId,
+            now,
+          );
+        }
+      } finally {
+        db.close();
+      }
+    } catch (error) {
+      io.stderr(`ac approvals wait failed: ${describeError(error)}\n`);
+      return 1;
+    }
+
+    if (!record) {
+      io.stderr(
+        `APPROVAL_NOT_FOUND: no approval ticket "${safeEchoUntrustedArg(args.requestId)}" in project ${liveBound.slug}.\n`,
+      );
+      return 1;
+    }
+    if (
+      record.projectId !== liveBound.projectId ||
+      (record.scopeId !== null && record.scopeId !== liveBound.scopeId)
+    ) {
+      io.stderr(
+        `APPROVAL_SCOPE_MISMATCH: ticket ${safeEchoUntrustedArg(record.requestId)} is bound to another scope.\n`,
+      );
+      return 1;
+    }
+    if (
+      args.expectedActionHash !== undefined &&
+      (!ACTION_HASH_HEX_RE.test(args.expectedActionHash) ||
+        args.expectedActionHash !== record.actionHash)
+    ) {
+      io.stderr(
+        `APPROVAL_HASH_MISMATCH: ticket ${safeEchoUntrustedArg(record.requestId)} action_hash does not match --action-hash.\n`,
+      );
+      return 1;
+    }
+
+    if (record.effectiveState === "consumed") {
+      if (!consumedExecution) {
+        io.stderr(
+          `APPROVAL_EXECUTION_UNVERIFIED: ticket ${safeEchoUntrustedArg(record.requestId)} is consumed, but verified approval.consumed execution evidence is missing or mismatched.\n`,
+        );
+        return 1;
+      }
+      emitWaitResult({
+        io,
+        json: args.json,
+        record,
+        outcome: "completed",
+        execution: consumedExecution,
+      });
+      return 0;
+    }
+    if (record.effectiveState === "rejected") {
+      emitWaitResult({ io, json: args.json, record, outcome: "rejected", execution: null });
+      return 4;
+    }
+    if (record.effectiveState === "expired") {
+      emitWaitResult({ io, json: args.json, record, outcome: "expired", execution: null });
+      return 5;
+    }
+
+    const expiresMs = Date.parse(record.expiresAt);
+    if (!Number.isFinite(expiresMs) || now.getTime() >= expiresMs) {
+      emitWaitResult({ io, json: args.json, record, outcome: "expired", execution: null });
+      return 5;
+    }
+
+    const effectiveDeadlineMs = Math.min(startMs + args.timeoutSec * 1000, expiresMs);
+    const hitPollLimit = io.watchPollLimit !== undefined && polls >= io.watchPollLimit;
+    if (now.getTime() >= effectiveDeadlineMs || hitPollLimit) {
+      if (now.getTime() >= expiresMs) {
+        emitWaitResult({ io, json: args.json, record, outcome: "expired", execution: null });
+        return 5;
+      }
+      emitWaitResult({ io, json: args.json, record, outcome: "timeout", execution: null });
+      return 3;
+    }
+
+    const sleepMs = Math.max(1, Math.min(args.intervalMs, effectiveDeadlineMs - now.getTime()));
+    sleep(sleepMs);
+  }
 }

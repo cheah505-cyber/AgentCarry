@@ -192,6 +192,13 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
         task_id: { type: "string", minLength: 1 },
         open_questions: { type: "string" },
         blockers: { type: "string" },
+        expected_handoff_id: {
+          type: "string",
+          minLength: 1,
+          maxLength: 128,
+          description:
+            'Optimistic CAS lock: active handoff_id to replace, or "none" when expecting no active handoff.',
+        },
         idempotency_key: { type: "string", minLength: 1 },
       },
     },
@@ -292,6 +299,7 @@ const TOOL_ALLOWED_KEYS: Readonly<Record<string, ReadonlySet<string>>> = {
     "task_id",
     "open_questions",
     "blockers",
+    "expected_handoff_id",
     "idempotency_key",
   ]),
   carry_task_list: new Set(["status"]),
@@ -806,6 +814,18 @@ export function createAgentCarryMcpServer(
           if (!openQuestions.ok) return openQuestions.result;
           const blockers = optionalStringArg(args, "blockers");
           if (!blockers.ok) return blockers.result;
+          const expectedHandoffId = optionalNonEmptyStringArg(args, "expected_handoff_id");
+          if (!expectedHandoffId.ok) return expectedHandoffId.result;
+          if (
+            expectedHandoffId.value !== undefined &&
+            expectedHandoffId.value !== "none" &&
+            !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(expectedHandoffId.value)
+          ) {
+            return mcpError(
+              "INVALID_MCP_ARGUMENT",
+              'Invalid expected_handoff_id (must be "none" or a valid handoff ID)',
+            );
+          }
           const idempotencyKey = optionalNonEmptyStringArg(args, "idempotency_key");
           if (!idempotencyKey.ok) return idempotencyKey.result;
 
@@ -816,6 +836,9 @@ export function createAgentCarryMcpServer(
             ...(taskId.value !== undefined ? { taskId: taskId.value } : {}),
             ...(openQuestions.value !== undefined ? { openQuestions: openQuestions.value } : {}),
             ...(blockers.value !== undefined ? { blockers: blockers.value } : {}),
+            ...(expectedHandoffId.value !== undefined
+              ? { expectedHandoffId: expectedHandoffId.value }
+              : {}),
             ...(idempotencyKey.value !== undefined ? { idempotencyKey: idempotencyKey.value } : {}),
             actor: MCP_AGENT_ACTOR,
           });

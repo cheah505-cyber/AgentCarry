@@ -1,10 +1,10 @@
 # HANDOFF — AgentCarry（智续）
 
-## 续接入口（2026-12-26）
+## 续接入口（2026-12-27，`feat/v161-approval-wait-01`）
 
-- 先跑 `ac prime --changed`、`ac handoff show`、`ac task list`。`main@78cbb89` 的 P0 仍是 `DOGFOOD-14D`。12 月 28 日是检查点，不等于通过 14 天验收；缩短窗口须另获人工批准。保持仓外 `ac` 和观察基线不变。
-- **接着做旧项目提取**：见 [决策接续迁移卡](docs/reviews/2026-12-26-decision-continuity-transfer-card.md)（`DOC-CONTINUITY-01`，P2）。先看 §2 的「显式保留 / 静默遗漏」对照，再用 §3 检查已决、转交和错误归因。只提取了方法与隔离实验，未启用自动继承、未改生产代码或冻结的 15 个场景。用 `ac task show DOC-CONTINUITY-01` 核对验收策略，缺失时须人工确认策略再 `verify` / `task done`。
-- **主线下一步**（保留原交接）：
+- 先跑 `ac prime --changed`、`ac handoff show`、`ac task list`。`main@0f18fda` 保持严格冻结，P0 仍是 `DOGFOOD-14D`（12 月 28 日是 7D 检查点，不等于通过 14 天验收；保持仓外钉住 `ac` 和观察基线不变）。
+- **本分支已完成交付（待 `PROC-01` 双盲代码审计签收）**：在独立分支 `feat/v161-approval-wait-01` 完成 `APPROVAL-WAIT-01` 全量实现（只读有界等待 `ac approvals wait` 退出码 `0..5` + 第 122 秒长审批三路径恢复 + 入队机器回执 + `ac ui` 跨项目总待批计数与跳转 + `PROTECTED_PATH_RES` 5 类补盲 + `S0` 双语文档纠偏 + 历史官方 `SKILL.md` 原地备份升级与阶段性交接规范 + MCP `carry_handoff_save` `expected_handoff_id` 乐观锁 `C23` + `.cursor/rules/agentcarry.mdc` 自漂移守卫 `C25` + `C26` 7 工具断言）；Schema v10 零迁移、MCP `< 6144B`、`staticPrefixSha256` 逐字节不变，`259/259` 单测 + `6/6` evals + `13/13` eval-gates + `demo` 全绿。
+- **待跟进（保留既有未决/后续事项）**：① 对 `feat/v161-approval-wait-01` 执行 `PROC-01` 独立双盲代码审计（含 `src/core/verify/`、`src/core/db/`、`src/ui/`、`src/mcp/`）；② 见 [决策接续迁移卡](docs/reviews/2026-12-26-decision-continuity-transfer-card.md)（`DOC-CONTINUITY-01`，P2）；③ `2026-12-28`（7D 检查点）/ `2027-01-04`（`d14.mjs` 结案）校准并发布 `v1.6.0` 后，再合入 `feat/v161-approval-wait-01` 并推进 `V161-HYGIENE-01` 剩余项与 `EVAL-HARDEN-01`。
 
 > Keep main frozen & external pinned ac untouched. On 2026-12-28 (7D checkpoint) or 2027-01-04 (full d14.mjs gate), run DOGFOOD & SQLite calibration (C02 cap/reuse boundary, C09 trigger, C20 limit, MCP <6144B, host closure rate), release v1.6.0, then open v1.6.1 worktree for APPROVAL-WAIT-01 (+C01/C02/C24), V161-HYGIENE-01 (1x MCP PROC-01: C23/C05/C06/C07/C26 + C08/C12/C19/C20), and EVAL-HARDEN-01 (C15-C18/C21/C27).
 

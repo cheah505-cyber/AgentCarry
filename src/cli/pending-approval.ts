@@ -30,7 +30,7 @@ function describeApprovalQueueError(error: unknown): string {
 
 export function formatPendingApprovalNotice(record: ApprovalRequestRecord): string {
   const ttlMinutes = Math.max(1, Math.round((Date.parse(record.expiresAt) - Date.parse(record.createdAt)) / 60_000));
-  return `PENDING_HUMAN_APPROVAL (code=${record.shortCode}, expires=${ttlMinutes}m): run "ac approve ${record.shortCode}" in your terminal, "ac approvals watch --dialog", or approve in "ac ui --enable-approvals".`;
+  return `PENDING_HUMAN_APPROVAL (code=${record.shortCode}, expires=${ttlMinutes}m): run "ac approve ${record.shortCode}" in your terminal, "ac approvals watch --dialog", or approve in "ac ui --enable-approvals". [request_id=${record.requestId} action_hash=${record.actionHash}; wait read-only via "ac approvals wait ${record.requestId} --timeout-sec 20 --json"]`;
 }
 
 /**

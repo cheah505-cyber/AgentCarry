@@ -1168,6 +1168,91 @@ export class ApprovalRepository {
   }
 
   /**
+   * Strictly read-only extraction of the verified business execution summary recorded by
+   * `approval.consumed` in `audit_events`. Returns `null` whenever the ticket is missing,
+   * not `consumed`, lacks a matching `approval.consumed` event, has a mismatched `actionHash`,
+   * or carries malformed/secret-tainted execution metadata.
+   */
+  getConsumedApprovalExecution(
+    projectId: string,
+    requestId: string,
+    now: Date = new Date(),
+  ): ApprovalExecutionResult | null {
+    if (!this.hasApprovalRequestsTable()) {
+      return null;
+    }
+    const key = requestId.trim();
+    if (!key) {
+      return null;
+    }
+    const ticketRow = this.#core.db.get<Record<string, unknown>>(
+      "SELECT * FROM approval_requests WHERE project_id = ? AND request_id = ?",
+      [projectId, key],
+    );
+    if (!ticketRow) {
+      return null;
+    }
+    const ticket = mapApprovalRow(ticketRow, now);
+    if (ticket.effectiveState !== "consumed") {
+      return null;
+    }
+    const eventRow = this.#core.db.get<{ payload_json?: unknown }>(
+      `SELECT payload_json FROM audit_events
+       WHERE project_id = ? AND entity_type = 'approval' AND entity_id = ? AND event_type = 'approval.consumed'
+       ORDER BY seq DESC
+       LIMIT 1`,
+      [projectId, key],
+    );
+    if (!eventRow || typeof eventRow.payload_json !== "string") {
+      return null;
+    }
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(eventRow.payload_json);
+    } catch {
+      return null;
+    }
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
+    const root = parsed as Record<string, unknown>;
+    if (typeof root.actionHash !== "string" || root.actionHash !== ticket.actionHash) {
+      return null;
+    }
+    const execRaw = root.execution;
+    if (!execRaw || typeof execRaw !== "object" || Array.isArray(execRaw)) {
+      return null;
+    }
+    const exec = execRaw as Record<string, unknown>;
+    const kind = exec.kind;
+    if (kind !== "task" && kind !== "task_policy" && kind !== "memory") {
+      return null;
+    }
+    const entityId = exec.entityId;
+    if (
+      typeof entityId !== "string" ||
+      entityId.trim().length === 0 ||
+      entityId.length > 256 ||
+      sanitizeTerminalInline(entityId) !== entityId ||
+      scanFieldsForSecrets({
+        entityId,
+        withoutIdPrefix: entityId.replace(/^[A-Za-z0-9]{1,16}[_:-]/, ""),
+      }).length > 0
+    ) {
+      return null;
+    }
+    const revision = exec.revision;
+    if (typeof revision !== "number" || !Number.isSafeInteger(revision) || revision < 1) {
+      return null;
+    }
+    return {
+      kind,
+      entityId,
+      revision,
+    };
+  }
+
+  /**
    * Atomic resolve. `approve` = CAS `pending -> approved`, run `execute` (any throw rolls
    * the whole transaction back, leaving the ticket `pending`), then `approved -> consumed`.
    * `reject` = single CAS `pending -> rejected`. Both write audit events in-transaction.

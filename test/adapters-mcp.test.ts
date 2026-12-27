@@ -138,7 +138,7 @@ describe("AC-008: host capability adapters, strict stdio MCP server, delta remin
         // 1. Tool count & schema hygiene check (NO-03 / low token schema tax).
         const { tools } = await client.listTools();
         assert.equal(tools.length, AGENTCARRY_MCP_TOOLS.length);
-        assert.ok(tools.length <= 8, "MCP tool surface must stay compact (<=8 tools)");
+        assert.equal(tools.length, 7, "MCP tool surface must stay strictly at 7 tools (DEC-06)");
         const schemaBytes = Buffer.byteLength(JSON.stringify(tools), "utf8");
         assert.ok(schemaBytes < 6 * 1024, `MCP tool schemas should stay compact (got ${schemaBytes} bytes)`);
 

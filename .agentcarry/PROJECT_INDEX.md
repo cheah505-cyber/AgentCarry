@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=293153dfb3962067fed497f6e351092989e44a1749c28be55d617be1f751539e -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=66f20b5f7c8e4f862bff665eae60159e1bdea5420e52fbf7ff4df315c90568ed -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -16,15 +16,17 @@
 
 ## 2. Active Focus
 - [in_progress][P0] `DOGFOOD-14D` 14-day personal Dogfooding baseline (reset 2026-12-21 after old laptop loss)
-- [ready][P2] `APPROVAL-WAIT-01` v1.6.1: Async approval receipt, read-only ac approvals wait, UI multi-project polish, and PROTECTED_PATH_RES tightening (zero-migration)
+- [in_progress][P2] `APPROVAL-WAIT-01` v1.6.1: Async approval receipt, read-only ac approvals wait, UI multi-project polish, and PROTECTED_PATH_RES tightening (zero-migration)
 - [ready][P2] `ADOPTION-RISK-P1-P3` Post-v1.6.0 backlog: P1-P3 adoption risks (Monorepo dir-scope, 100k+/slow-FS perf, multi-user collab, oc-new maturity)
 
 ## 3. Suspended Watchlist
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
+- [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_d59b11e0-df51-46a1-b1f2-5c3db6c10e0d` (from: `cli:local`)
-- next_first_action: Keep main frozen & external pinned ac untouched. On 2026-12-28 (7D checkpoint) or 2027-01-04 (full d14.mjs gate), run DOGFOOD & SQLite calibration (C02 cap/reuse boundary, C09 trigger, C20 limit, MCP <6144B, host closure rate), release v1.6.0, then open v1.6.1 worktree for APPROVAL-WAIT-01 (+C01/C02/C24), V161-HYGIENE-01 (1x MCP PROC-01: C23/C05/C06/C07/C26 + C08/C12/C19/C20), and EVAL-HARDEN-01 (C15-C18/C21/C27).
+- handoff_id: `hoff_496d7a71-03d3-41ce-b799-fad7e6e540de` (from: `cli:local`)
+- next_first_action: 对 feat/v161-approval-wait-01 执行 PROC-01 独立双盲代码审计；保持 main@0f18fda 与仓外 ac 冻结至 12-28 检查 / 2027-01-04 DOGFOOD-14D 验收发布 v1.6.0 后合入，并推进 V161-HYGIENE-01 剩余项、EVAL-HARDEN-01 与 DOC-CONTINUITY-01。
+- blockers: 严禁未经明确授权 git push、打标、改动冻结的 main@0f18fda 或升级仓外钉住 ac。
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`

@@ -703,10 +703,30 @@ function probeRepoFilePresence(
   }
 }
 
+/**
+ * Normalized (LF) SHA-256 digests of prior official bundled `skills/agentcarry/SKILL.md`
+ * releases recognized verbatim by `ac setup` for lossless in-place upgrades with backup
+ * (customized user Skill files stay `manual_merge_required` and are never overwritten).
+ */
+export const LEGACY_BUNDLED_SKILL_SHA256S: ReadonlySet<string> = new Set([
+  "e7cb57646b6a27c02568d3796bde84bbc65eec80d2ab349b77bbc2b7ea57e98c", // v1.6.0-m5 / de01bc936ff8
+  "c7caf55a5838b6474f370b2e42a17fb8f72a61da7960e5e2d2dfa0b83aa51faf", // v1.5.0 / 35e024c8bc40
+  "e53e42ea74b4937b8c403bc60547d06dc7f40754af11016b78fc31aa89940d8e", // v1.3-v1.4 / 2a19fe8c0473
+  "639cc7a6803d1dd8dcf1e71bb0e4af60525f6680fde362d1aa4507f59175588b", // v1.2 / e6b4e1799ed5
+]);
+
+function sha256NormalizedText(content: string): string {
+  return createHash("sha256").update(normalizeLineEndings(content), "utf8").digest("hex");
+}
+
 function inspectSharedSkill(
   homeDir: string,
   bundledSkillPath: string,
-): { readonly status: SetupSharedSkillStatus; readonly bundledContent?: string } {
+): {
+  readonly status: SetupSharedSkillStatus;
+  readonly bundledContent?: string;
+  readonly legacySnapshot?: ExistingFileSnapshot;
+} {
   const canonicalHome = existsSync(homeDir) ? resolveCanonicalPath(homeDir) : resolve(homeDir);
   const relativeTarget = ".agents/skills/agentcarry/SKILL.md";
   const targetPath = join(canonicalHome, ".agents", "skills", "agentcarry", "SKILL.md");
@@ -777,19 +797,28 @@ function inspectSharedSkill(
   }
 
   try {
-    const existing = readSmallRegularFileUnderRoot(
-      canonicalHome,
-      relativeTarget,
-      MAX_CONFIG_PROBE_BYTES,
-      { allowEmpty: true },
+    const snap = readRegularFileSnapshotUnderRoot(canonicalHome, relativeTarget);
+    const normalizedExisting = normalizeLineEndings(snap.content);
+    const matches = normalizedExisting === normalizeLineEndings(bundledContent);
+    if (matches) {
+      return {
+        status: {
+          targetPath,
+          state: "installed",
+        },
+        bundledContent,
+      };
+    }
+    const isKnownLegacyOfficial = LEGACY_BUNDLED_SKILL_SHA256S.has(
+      sha256NormalizedText(snap.content),
     );
-    const matches = normalizeLineEndings(existing) === normalizeLineEndings(bundledContent);
     return {
       status: {
         targetPath,
-        state: matches ? "installed" : "custom_or_outdated",
+        state: "custom_or_outdated",
       },
       bundledContent,
+      ...(isKnownLegacyOfficial ? { legacySnapshot: snap } : {}),
     };
   } catch {
     return {
@@ -1353,14 +1382,31 @@ export function inspectSetup(rawOptions: SetupOptions = {}): SetupInspectResult 
         relativeTarget: relSkill,
       });
     } else if (skillProbe.status.state === "custom_or_outdated") {
-      actions.push({
-        id: "shared-skill",
-        kind: "install_shared_skill",
-        scope: "user_skill",
-        targetPath: skillProbe.status.targetPath,
-        status: "manual_merge_required",
-        summary: "Existing SKILL.md differs from bundled version; refusing to overwrite automatically.",
-      });
+      if (skillProbe.legacySnapshot && skillProbe.bundledContent) {
+        actions.push({
+          id: "shared-skill",
+          kind: "install_shared_skill",
+          scope: "user_skill",
+          targetPath: skillProbe.status.targetPath,
+          status: "ready_to_apply",
+          summary:
+            "Upgrade prior official AgentCarry SKILL.md in place (pre-change backup saved).",
+          contentToWrite: skillProbe.bundledContent,
+          authorizedRoot: canonicalHome,
+          relativeTarget: relSkill,
+          expectedSnapshot: skillProbe.legacySnapshot,
+        });
+      } else {
+        actions.push({
+          id: "shared-skill",
+          kind: "install_shared_skill",
+          scope: "user_skill",
+          targetPath: skillProbe.status.targetPath,
+          status: "manual_merge_required",
+          summary:
+            "Existing SKILL.md differs from bundled version; refusing to overwrite automatically.",
+        });
+      }
     } else {
       actions.push({
         id: "shared-skill",

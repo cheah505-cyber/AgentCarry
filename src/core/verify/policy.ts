@@ -528,9 +528,13 @@ const PROTECTED_PATH_RES: readonly RegExp[] = [
   /(?:^|\/)tsconfig(?:\.[^/]+)?\.json$/i,
   /(?:^|\/)(?:\.eslintrc(?:\.[^/]+)?|eslint\.config\.[^/]+)$/i,
   /(?:^|\/)(?:vitest|jest|playwright|cypress|babel)\.(?:config|setup|workspace)\.[^/]+$/i,
+  /(?:^|\/)vite\.config\.[^/]+$/i,
+  /(?:^|\/)(?:turbo|nx)\.json$/i,
   /(?:^|\/)(?:\.babelrc(?:\.[^/]+)?|\.mocharc(?:\.[^/]+)?|setupTests\.[^/]+|requirements[^/]*\.txt)$/i,
   /^\.github\/workflows\/.+$/i,
   /(?:^|\/)(?:test|tests|__tests__|__snapshots__|spec|specs)\/.+$/i,
+  /(?:^|\/)[^/]+_test\.go$/i,
+  /(?:^|\/)conftest\.py$/i,
   /\.(?:test|spec)\.[^/]+$/i,
   /\.snap$/i,
 ];

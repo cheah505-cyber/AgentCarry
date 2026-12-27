@@ -70,7 +70,7 @@
   - **写前密钥扫描与 MemoryTrap 隔离**：对受支持的受控写入字段（含 `ac handoff save --lesson`）执行高置信度密钥模式扫描（`SECRET_DETECTED`），拒绝命中内容并写入零明文审计事件（`handoff.write_blocked_secret`），将低信任来源中可疑的提示词注入提案隔离为 `quarantined`。
   - **显式信任边界**：动态交接与任务正文位于 `TRUST_BOUNDARY_NOTICE` 之后，明示模型将其视为待核实的普通工作上下文而非高权限系统指令。
   - **受控宿主 CLI 执行与重定向 fail-closed**：`ac setup` 通过 `spawnSync(..., { shell: false })` 配合 10 秒超时与二进制身份绑定调用宿主 CLI，修改全局配置前在仓外留存 `0700`/`0600` 备份；当 `XDG_CONFIG_HOME` 或宿主重定向环境变量指向预期家目录之外时严格 fail-closed 拒绝自动修改。
-  - **纯本机 Web 面板（`ac ui`）**：严格仅监听 `127.0.0.1`（默认端口 `47890`，冲突自动顺延），默认只读，内置单快照只读 **Governance Stats & Prime Budget** 面板（`/api/projects/:id` 与 `/api/projects/:id/stats` 各自在单一只读连接与 `BEGIN DEFERRED ... ROLLBACK` 事务中聚合，严格零写入、零历史库迁移）；显式开启审批（`--enable-approvals`）需要启动时输出的审批密钥（不在网页中提供）、`Host`/`Origin` 校验与乐观修订锁。
+  - **纯本机 Web 面板（`ac ui`）**：严格仅监听 `127.0.0.1`（默认端口 `47890`，冲突自动顺延），默认只读，内置单快照只读 **Governance Stats & Prime Budget** 面板（`/api/projects/:id` 与 `/api/projects/:id/stats` 各自在单一只读连接与 `BEGIN DEFERRED ... ROLLBACK` 事务中聚合，严格零写入、零历史库迁移）；显式开启审批（`--enable-approvals`）即作为**跨项目聚合审批台**（含顶栏跨项目待批计数与快捷跳转，支持 SSH 端口转发 `ssh -L 47890:127.0.0.1:47890 <host>` 与 Windows ConPTY；`ac approvals watch [--dialog]` 则绑定单项目），需要启动时输出的带外审批密钥（不在网页中提供）、`Host`/`Origin` 校验与乐观修订锁。非交互 Agent 可通过只读 `ac approvals wait <requestId> --timeout-sec 20 --json`（退出码 `0..5`，超时 `3` 保留待批票据且不重发写命令）等待续跑。
 
 ### 6. 本机治理可观测、多仓体检与外部记忆分层共存
 纯本机查看验收尝试、只读历史、拒绝原因与工作区健康状态，零遥测、零外发。

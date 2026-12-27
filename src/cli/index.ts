@@ -82,7 +82,7 @@ Commands:
   handoff          Save or inspect scoped <=500-token handoff (save --lesson | show | list --all)
   memory           Manage L1/L2 memory entries with write-gate, revisions, review, retirement, and anti-rot lint (add | list | show | history | search | promote | quarantine | revise | confirm | retire | lint)
   approve           Resolve a pending human-approval ticket from a real interactive terminal (ac approve <code>)
-  approvals         Inspect and resolve the shared pending-approval queue (list | show | approve | reject | watch [--dialog])
+  approvals         Inspect and resolve the shared pending-approval queue (list | show | approve | reject | watch [--dialog] | wait)
   task             Manage scoped tasks and version-bound verification (add | list | show | log | update | set-policy | cancel | claim | suspend | resume | verify | done)
   scope            List registered clone/worktree/branch scopes with current-worktree visibility (list)
   events           Read-only sanitized audit event history (--jsonl | --all-scopes)

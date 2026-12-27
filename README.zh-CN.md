@@ -287,7 +287,7 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 - **MCP 作用域隔离与 Standby**：MCP 客户端无法指定 `project_id`、`scope_id`、`cwd` 或 `actor`，任务与交接严格锁死在当前 `(clone, worktree, git_ref)`；在未初始化目录启动 `ac mcp` 会显式进入只读 **Standby 模式（`SCOPE_UNINITIALIZED`）**。
 - **写前安检**：对受支持的写入字段（含 `ac handoff save --lesson`）执行高置信度密钥模式扫描（命中拒绝并写入零明文 `handoff.write_blocked_secret` 等审计事件），并隔离低信任来源中可疑的 MemoryTrap 提示词注入提案。
 - **受控全局接入与备份**：`ac setup --apply --global` 仅对 7 个已审计宿主自动写入全局 MCP，强制交互终端确认、仓外备份（`0700`/`0600`）、10 秒无 Shell 子进程超时及 `XDG_CONFIG_HOME` / 重定向 fail-closed 检查（`grok-build` 仅探测）。
-- **本地面板边界**：`ac ui` 严格仅监听 `127.0.0.1`，默认只读（读取无需登录）；开启写审批需显式加 `--enable-approvals`，并配合启动时输出的审批密钥（不在网页中提供）、`Host`/`Origin` 校验与乐观修订锁。
+- **本地面板边界**：`ac ui` 严格仅监听 `127.0.0.1`，默认只读（读取无需登录）；显式开启写审批（`ac ui --enable-approvals`）即提供**跨项目聚合审批台**（支持 Windows ConPTY 及远端 SSH 端口转发 `ssh -L 47890:127.0.0.1:47890 <host>`；`ac approvals watch [--dialog]` 则为绑定单项目的可选终端/桌面辅助），强制要求终端带外启动密钥（永不内嵌网页）、`Host`/`Origin` 校验与乐观修订锁。非交互 Agent 可通过只读 `ac approvals wait <requestId> --timeout-sec 20 --json` 等待消费结果并续跑，无需重发写命令。
 - 完整威胁模型与漏洞披露见 [SECURITY.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/SECURITY.md)，备份恢复手册见 [docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)。
 
 ---

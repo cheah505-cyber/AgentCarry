@@ -24,6 +24,7 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
     header h1 { margin: 0; font-size: 16px; letter-spacing: 0.3px; }
     header .badge { font-size: 12px; color: var(--ok); border: 1px solid var(--ok); padding: 2px 8px; border-radius: 999px; }
     header .badge.ro { color: var(--accent); border-color: var(--accent); }
+    header .badge.warn { color: var(--warn); border-color: var(--warn); }
     main { display: grid; grid-template-columns: 300px 1fr; min-height: calc(100vh - 53px); }
     aside { border-right: 1px solid var(--border); padding: 16px; overflow-y: auto; }
     section { padding: 20px; overflow-y: auto; }
@@ -68,6 +69,8 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
     <div class="row">
       <span class="badge">127.0.0.1 Loopback Only</span>
       <span id="modeBadge" class="badge ro"></span>
+      <span id="totalPendingBadge" class="badge ro">Total Pending Approvals: 0</span>
+      <button id="nextPendingBtn" style="display:none;">Jump to Next Pending</button>
       <button id="refreshBtn">Refresh</button>
     </div>
     <div id="secretBar" class="row" style="display:none; flex-basis:100%;">
@@ -92,6 +95,7 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
     const SESSION_TOKEN = ${safeToken};
     const APPROVALS_ENABLED = ${safeApprovalsEnabled};
     let selectedProjectId = null;
+    let cachedProjects = [];
     let cachedApprovalSecret = "";
     let detailRequestSeq = 0;
 
@@ -216,16 +220,46 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
       return data;
     }
 
+    function updateGlobalPendingNav(projects) {
+      cachedProjects = Array.isArray(projects) ? projects : [];
+      const totalPending = cachedProjects.reduce((sum, p) => sum + (Number(p.pendingApprovalCount) || 0), 0);
+      const badge = document.getElementById("totalPendingBadge");
+      if (badge) {
+        badge.textContent = "Total Pending Approvals: " + totalPending;
+        badge.className = totalPending > 0 ? "badge warn" : "badge ro";
+      }
+      const btn = document.getElementById("nextPendingBtn");
+      if (btn) {
+        btn.style.display = totalPending > 0 ? "" : "none";
+        btn.className = totalPending > 0 ? "approve" : "";
+      }
+    }
+
+    async function jumpToNextPendingProject() {
+      const pendingProjects = cachedProjects.filter((p) => (Number(p.pendingApprovalCount) || 0) > 0);
+      if (!pendingProjects.length) return;
+      let target = pendingProjects[0];
+      if (pendingProjects.length > 1 && selectedProjectId) {
+        const idx = pendingProjects.findIndex((p) => p.projectId === selectedProjectId);
+        if (idx >= 0) target = pendingProjects[(idx + 1) % pendingProjects.length];
+      }
+      selectedProjectId = target.projectId;
+      await loadProjects();
+      await loadProjectDetail(target.projectId, { scrollToApprovals: true });
+    }
+
     async function loadProjects() {
       const list = document.getElementById("projectList");
       list.textContent = "Loading...";
       const data = await apiGet("/api/projects");
+      updateGlobalPendingNav(data.projects);
       list.textContent = "";
       if (!data.projects.length) {
         list.append(el("div", { className: "card mono", text: "No initialized projects found under AGENTCARRY_HOME." }));
         return;
       }
       for (const p of data.projects) {
+        const pendingCount = Number(p.pendingApprovalCount) || 0;
         const card = el("div", {
           className: "card proj-item" + (p.projectId === selectedProjectId ? " active" : ""),
           onClick: () => { selectedProjectId = p.projectId; loadProjects(); loadProjectDetail(p.projectId); }
@@ -237,6 +271,7 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
           el("div", { className: "mono", text: p.projectId }),
           el("div", { className: "row", style: "margin-top:6px;" },
             el("span", { className: "pill", text: "tasks: " + p.taskCounts.done + "/" + p.taskCounts.total }),
+            ...(pendingCount > 0 ? [el("span", { className: "pill warn", text: "pending: " + pendingCount })] : []),
             el("span", { className: "pill " + (p.proposedMemoryCount > 0 ? "warn" : ""), text: "proposed: " + p.proposedMemoryCount }),
             el("span", { className: "pill " + (p.quarantinedMemoryCount > 0 ? "err" : ""), text: "quarantined: " + p.quarantinedMemoryCount })
           )
@@ -447,7 +482,8 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
       return box;
     }
 
-    async function loadProjectDetail(projectId) {
+    async function loadProjectDetail(projectId, opts) {
+      const scrollToApprovals = Boolean(opts && opts.scrollToApprovals);
       const detailSeq = ++detailRequestSeq;
       const pane = document.getElementById("detailPane");
       pane.textContent = "Loading...";
@@ -513,7 +549,8 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
 
       // Pending Approvals Queue: tickets parked by non-interactive "--human-approved-policy" callers.
       const pendingApprovals = Array.isArray(d.pendingApprovals) ? d.pendingApprovals : [];
-      pane.append(el("h2", { text: "Pending Approvals Queue (" + pendingApprovals.length + ")" }));
+      const pendingHeading = el("h2", { id: "pendingApprovalsHeading", text: "Pending Approvals Queue (" + pendingApprovals.length + ")" });
+      pane.append(pendingHeading);
       if (!pendingApprovals.length) {
         pane.append(el("div", { className: "card mono", text: "No pending approvals. Non-interactive \\"--human-approved-policy\\" requests appear here for approval." }));
       }
@@ -583,8 +620,14 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
       }
       lower.append(capCol, auditCol);
       pane.append(lower);
+      if (scrollToApprovals && pendingHeading.scrollIntoView) {
+        pendingHeading.scrollIntoView({ behavior: "smooth", block: "start" });
+      }
     }
 
+    document.getElementById("nextPendingBtn").addEventListener("click", () => {
+      jumpToNextPendingProject();
+    });
     document.getElementById("refreshBtn").addEventListener("click", () => {
       loadProjects();
       loadDoctor();

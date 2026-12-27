@@ -70,6 +70,7 @@ export interface UiProjectSummary {
   readonly activeL1MemoryCount: number;
   readonly proposedMemoryCount: number;
   readonly quarantinedMemoryCount: number;
+  readonly pendingApprovalCount: number;
   readonly latestCapsuleState: CapsuleRecord["state"] | null;
 }
 
@@ -403,6 +404,9 @@ function listAllRegisteredProjects(homeDir?: string): UiProjectSummary[] {
       }
       const memories = store.listMemoryEntries(project.projectId);
       const latestCapsule = store.getLatestCapsule(project.projectId);
+      const pendingApprovalCount = store
+        .listApprovalRequests(project.projectId)
+        .filter((ticket) => ticket.effectiveState === "pending").length;
       summaries.push({
         projectId: project.projectId,
         slug: project.slug,
@@ -416,6 +420,7 @@ function listAllRegisteredProjects(homeDir?: string): UiProjectSummary[] {
         activeL1MemoryCount: memories.filter((m) => m.tier === "L1_HOT" && m.state === "active").length,
         proposedMemoryCount: memories.filter((m) => m.state === "proposed").length,
         quarantinedMemoryCount: memories.filter((m) => m.state === "quarantined").length,
+        pendingApprovalCount,
         latestCapsuleState: latestCapsule?.state ?? null,
       });
     } catch {

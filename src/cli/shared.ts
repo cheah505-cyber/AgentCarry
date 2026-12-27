@@ -97,6 +97,8 @@ export interface CliIo {
   readonly watchPollLimit?: number;
   /** Optional test-only replacement for the synchronous sleep between watch polls. */
   readonly watchSleep?: (ms: number) => void;
+  /** Optional deterministic clock override for read-only approval wait/expiry tests. */
+  readonly now?: () => Date;
   /** Optional test-only sink for the out-of-band UI approval secret (never routed to stdout). */
   readonly writeApprovalSecret?: (secret: string) => void;
 }

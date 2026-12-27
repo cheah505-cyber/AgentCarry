@@ -15,6 +15,7 @@ import { TaskRepository } from "./task-repo.js";
 import { normalizeIdempotencyKey } from "./store-helpers.js";
 import type {
   ActorContext,
+  ApprovalExecutionResult,
   ApprovalRequestRecord,
   ApprovalResolutionResult,
   AuditEventRecord,
@@ -499,6 +500,15 @@ export class AgentCarryStore {
     now: Date = new Date(),
   ): ApprovalRequestRecord | undefined {
     return this.#approvals.getApprovalRequest(projectId, idOrShortCode, now);
+  }
+
+  /** Strictly read-only extraction of `approval.consumed` execution metadata (returns `null` if unverified). */
+  getConsumedApprovalExecution(
+    projectId: string,
+    requestId: string,
+    now: Date = new Date(),
+  ): ApprovalExecutionResult | null {
+    return this.#approvals.getConsumedApprovalExecution(projectId, requestId, now);
   }
 
   /**
