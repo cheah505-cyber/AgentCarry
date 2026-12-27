@@ -70,6 +70,8 @@ Subcommands:
                        Exit codes: 0=completed (consumed), 1=error/mismatch/unverified,
                        2=invalid args, 3=timeout (still pending; timeout !== cancellation),
                        4=rejected, 5=expired.
+                       With --json, exit 1 returns waitOutcome="error" and no ticket details.
+                       On exit 0, read execution and continue the required verification steps.
 
 Exit status is non-zero whenever nothing was approved or executed.
 `;
@@ -88,7 +90,14 @@ const ACTION_HASH_HEX_RE = /^[0-9a-f]{64}$/;
 const APPROVE_ACTOR_ID = "human:local";
 
 type WatchDecision = "approve" | "reject" | "skip";
-type ApprovalWaitOutcome = "completed" | "timeout" | "rejected" | "expired";
+type ApprovalWaitResult =
+  | { readonly outcome: "error"; readonly requestId: string; readonly json: true }
+  | {
+      readonly outcome: "completed" | "timeout" | "rejected" | "expired";
+      readonly json: boolean;
+      readonly record: ApprovalRequestRecord;
+      readonly execution: ApprovalExecutionResult | null;
+    };
 
 const UNSAFE_JSON_CHAR_RE = /[\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
 
@@ -941,16 +950,23 @@ export function handleApprovalsCommand(args: readonly string[], io: CliIo): numb
       typeof parsed.values["action-hash"] === "string"
         ? parsed.values["action-hash"].trim()
         : undefined;
-    return runWaitFlow({
+    const json = parsed.values.json === true;
+    const exit = runWaitFlow({
       requestId: rawRequestId,
       timeoutSec,
       intervalMs,
       ...(expectedActionHash !== undefined ? { expectedActionHash } : {}),
       io,
-      json: parsed.values.json === true,
+      json,
       ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
       ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
     });
+    // Runtime failures include binding errors before a ticket can be read. Never
+    // expose a partial or out-of-scope record, even when one was found.
+    if (exit === 1 && json) {
+      emitWaitResult({ io, json, outcome: "error", requestId: rawRequestId });
+    }
+    return exit;
   }
 
   io.stderr(
@@ -959,36 +975,32 @@ export function handleApprovalsCommand(args: readonly string[], io: CliIo): numb
   return 2;
 }
 
-function emitWaitResult(args: {
-  readonly io: CliIo;
-  readonly json: boolean;
-  readonly record: ApprovalRequestRecord;
-  readonly outcome: ApprovalWaitOutcome;
-  readonly execution: ApprovalExecutionResult | null;
-}): void {
-  const safeId = safeEchoUntrustedArg(args.record.requestId);
-  const effectiveState = args.outcome === "expired" ? "expired" : args.record.effectiveState;
+function emitWaitResult(args: ApprovalWaitResult & { readonly io: CliIo }): void {
+  const record = args.outcome === "error"
+    ? { requestId: args.requestId, action: null, actionHash: null, scopeId: null, effectiveState: null }
+    : redactApprovalRecordForRead(args.record);
+  const safeId = safeEchoUntrustedArg(record.requestId);
   if (args.json) {
     args.io.stdout(
       `${stringifySafeJson(
         {
           schemaVersion: 1,
           requestId: safeId,
-          action: args.record.action,
-          actionHash: args.record.actionHash,
-          scopeId: args.record.scopeId,
-          effectiveState,
+          action: record.action,
+          actionHash: record.actionHash,
+          scopeId: record.scopeId,
+          effectiveState: args.outcome === "expired" ? "expired" : record.effectiveState,
           waitOutcome: args.outcome,
-          execution: args.execution,
+          execution: args.outcome === "error" ? null : args.execution,
         },
         2,
       )}\n`,
     );
     return;
   }
-  if (args.outcome === "completed" && args.execution) {
+  if (args.outcome === "completed" && args.execution && record.action !== null) {
     args.io.stdout(
-      `Approval ${safeId} completed (${args.record.action}): ${args.execution.kind} ${sanitizeTerminalInline(args.execution.entityId)} (rev=${args.execution.revision}).\n`,
+      `Approval ${safeId} completed (${sanitizeTerminalInline(record.action)}): ${args.execution.kind} ${sanitizeTerminalInline(args.execution.entityId)} (rev=${args.execution.revision}).\n`,
     );
     return;
   }
@@ -1069,7 +1081,7 @@ function runWaitFlow(args: {
 
     if (!record) {
       io.stderr(
-        `APPROVAL_NOT_FOUND: no approval ticket "${safeEchoUntrustedArg(args.requestId)}" in project ${liveBound.slug}.\n`,
+        `APPROVAL_NOT_FOUND: no approval ticket "${safeEchoUntrustedArg(args.requestId)}" in project ${safeEchoUntrustedArg(liveBound.slug)}.\n`,
       );
       return 1;
     }

@@ -42,14 +42,11 @@ import { startLocalUiServer, type UiProjectSummary } from "../dist/ui/server.js"
 const REPO_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const CLI_DIST_PATH = fileURLToPath(new URL("../dist/cli/index.js", import.meta.url));
 
+const SYNTHETIC_SECRET = "ghp_" + "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+
 const CLI_ACTOR: ActorContext = {
   actorType: "cli_unverified",
   actorId: "cli:v161-tester",
-  sourceOrigin: "test:v161",
-};
-const HUMAN_ACTOR: ActorContext = {
-  actorType: "human",
-  actorId: "human:v161-tester",
   sourceOrigin: "test:v161",
 };
 
@@ -103,6 +100,19 @@ function createCliIo(overrides: Partial<CliIo> = {}): {
 
 function scopeArgs(repoDir: string, homeDir: string): string[] {
   return ["--cwd", repoDir, "--home", homeDir];
+}
+
+function assertWaitErrorJson(stdout: string, requestId: string): void {
+  assert.deepEqual(JSON.parse(stdout), {
+    schemaVersion: 1,
+    requestId,
+    action: null,
+    actionHash: null,
+    scopeId: null,
+    effectiveState: null,
+    waitOutcome: "error",
+    execution: null,
+  });
 }
 
 function extractPendingReceipt(stderrText: string): {
@@ -398,6 +408,17 @@ describe("v1.6.1 APPROVAL-WAIT-01, MCP handoff CAS, SKILL upgrade & PROTECTED_PA
         assert.equal(resumed.waitOutcome, "completed");
         assert.deepEqual(resumed.execution, { kind: "task", entityId: "T-122S", revision: 1 });
       }
+
+      // Recovery in a separate CLI must use only the original receipt and scope.
+      const restarted = JSON.parse(
+        execFileSync(
+          process.execPath,
+          [CLI_DIST_PATH, "approvals", "wait", receipt.requestId, "--json", ...scopeArgs(sb.repoDir, sb.homeDir)],
+          { encoding: "utf8", timeout: 15_000 },
+        ),
+      );
+      assert.equal(restarted.waitOutcome, "completed");
+      assert.deepEqual(restarted.execution, { kind: "task", entityId: "T-122S", revision: 1 });
 
       const bound = resolveBoundScope({ cwd: sb.repoDir, homeDir: sb.homeDir });
       const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
@@ -723,6 +744,98 @@ describe("v1.6.1 APPROVAL-WAIT-01, MCP handoff CAS, SKILL upgrade & PROTECTED_PA
     }
   });
 
+  it("B3: wait emits one JSON error for binding and lookup failures, not for invalid arguments", () => {
+    const sb = createTempSandbox();
+    try {
+      const scope = scopeArgs(sb.repoDir, sb.homeDir);
+      const requestId = "apr_missing";
+      const args = ["approvals", "wait", requestId, "--json", ...scope];
+      const unbound = createCliIo();
+      assert.equal(runCli(args, unbound.io), 1);
+      assert.match(unbound.err(), /ac approvals wait failed/);
+      assertWaitErrorJson(unbound.out(), requestId);
+
+      const { dbPath } = initProject({ cwd: sb.repoDir, homeDir: sb.homeDir });
+      const missing = createCliIo();
+      assert.equal(runCli(args, missing.io), 1);
+      assert.match(missing.err(), /APPROVAL_NOT_FOUND/);
+      assertWaitErrorJson(missing.out(), requestId);
+
+      const invalid = createCliIo();
+      assert.equal(runCli([...args, "--timeout-sec", "0"], invalid.io), 2);
+      assert.equal(invalid.out(), "");
+      const text = createCliIo();
+      assert.equal(runCli(["approvals", "wait", requestId, ...scope], text.io), 1);
+      assert.match(text.err(), /APPROVAL_NOT_FOUND/);
+      assert.equal(text.out(), "");
+
+      // Simulate a failed ticket query after binding succeeds, only in this disposable DB.
+      const db = openNodeSqliteAdapter(dbPath);
+      try {
+        db.run("ALTER TABLE approval_requests RENAME COLUMN request_id TO unavailable_id");
+      } finally {
+        db.close();
+      }
+      const failedRead = createCliIo();
+      assert.equal(runCli(args, failedRead.io), 1);
+      assert.match(failedRead.err(), /ac approvals wait failed: .*request_id/);
+      assertWaitErrorJson(failedRead.out(), requestId);
+    } finally {
+      sb.cleanup();
+    }
+  });
+
+  it("N09: wait projects only safe ticket fields for timeout, rejection and expiry", () => {
+    const sb = createTempSandbox();
+    try {
+      const { dbPath } = initProject({ cwd: sb.repoDir, homeDir: sb.homeDir });
+      const scope = scopeArgs(sb.repoDir, sb.homeDir);
+      const enq = createCliIo();
+      runCli(
+        [
+          "task", "add", "Projection", "--id", "T-SAFE", "--acceptance", "node --version",
+          "--human-approved-policy", ...scope,
+        ],
+        enq.io,
+      );
+      const { requestId } = extractPendingReceipt(enq.err());
+      for (const [state, outcome, exit] of [
+        ["pending", "timeout", 3],
+        ["rejected", "rejected", 4],
+        ["expired", "expired", 5],
+      ] as const) {
+        const db = openNodeSqliteAdapter(dbPath);
+        try {
+          db.run("UPDATE approval_requests SET action_hash = ?, state = ? WHERE request_id = ?", [
+            SYNTHETIC_SECRET,
+            state,
+            requestId,
+          ]);
+        } finally {
+          db.close();
+        }
+        for (const json of [true, false]) {
+          const buf = createCliIo({ watchPollLimit: 1 });
+          const args = ["approvals", "wait", requestId, ...scope];
+          if (json) args.push("--json");
+          assert.equal(runCli(args, buf.io), exit);
+          assert.equal(buf.out().includes(SYNTHETIC_SECRET), false);
+          assert.equal(buf.err().includes(SYNTHETIC_SECRET), false);
+          if (json) {
+            const result = JSON.parse(buf.out());
+            assert.equal(result.actionHash, "[REDACTED]");
+            assert.equal(result.waitOutcome, outcome);
+            assert.equal(result.effectiveState, state);
+            assert.equal(result.execution, null);
+            assert.equal("payload" in result || "payloadJson" in result, false);
+          }
+        }
+      }
+    } finally {
+      sb.cleanup();
+    }
+  });
+
   it("N01..N07, N09, N11, N12: enforces red-team fail-closed wait invariants, zero secret echo, and Schema v10 round-trip", async () => {
     const sb = createTempSandbox();
     const otherSb = createTempSandbox("ac-v161-other-");
@@ -822,6 +935,7 @@ describe("v1.6.1 APPROVAL-WAIT-01, MCP handoff CAS, SKILL upgrade & PROTECTED_PA
             receipt.requestId,
             "--action-hash",
             "0".repeat(64),
+            "--json",
             ...scopeArgs(sb.repoDir, sb.homeDir),
           ],
           hashMismatchBuf.io,
@@ -829,6 +943,7 @@ describe("v1.6.1 APPROVAL-WAIT-01, MCP handoff CAS, SKILL upgrade & PROTECTED_PA
         1,
       );
       assert.match(hashMismatchBuf.err(), /APPROVAL_HASH_MISMATCH/);
+      assertWaitErrorJson(hashMismatchBuf.out(), receipt.requestId);
 
       // N04: Cross-project & cross-worktree/branch wait fails closed with exit 1.
       const crossProjBuf = createCliIo();
@@ -849,10 +964,11 @@ describe("v1.6.1 APPROVAL-WAIT-01, MCP handoff CAS, SKILL upgrade & PROTECTED_PA
       initProject({ cwd: wt2, homeDir: sb.homeDir });
       const crossScopeBuf = createCliIo();
       assert.equal(
-        runCli(["approvals", "wait", receipt.requestId, ...scopeArgs(wt2, sb.homeDir)], crossScopeBuf.io),
+        runCli(["approvals", "wait", receipt.requestId, "--json", ...scopeArgs(wt2, sb.homeDir)], crossScopeBuf.io),
         1,
       );
       assert.match(crossScopeBuf.err(), /APPROVAL_SCOPE_MISMATCH/);
+      assertWaitErrorJson(crossScopeBuf.out(), receipt.requestId);
 
       // N06: Duplicate short_code across historical and live tickets never confuses full requestId wait.
       assert.equal(
@@ -922,19 +1038,21 @@ describe("v1.6.1 APPROVAL-WAIT-01, MCP handoff CAS, SKILL upgrade & PROTECTED_PA
         1,
       );
       assert.match(unverifiedBuf.err(), /APPROVAL_EXECUTION_UNVERIFIED/);
+      assertWaitErrorJson(unverifiedBuf.out(), receipt2.requestId);
 
       // N09: Zero plaintext secret echo in wait/show outputs even if DB row or CLI arg carries a secret.
-      const fakeSecret = "ghp_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+      const fakeSecret = SYNTHETIC_SECRET;
       const secretArgWait = createCliIo();
       assert.equal(
         runCli(
-          ["approvals", "wait", `apr_${fakeSecret}`, ...scopeArgs(sb.repoDir, sb.homeDir)],
+          ["approvals", "wait", `apr_${fakeSecret}`, "--json", ...scopeArgs(sb.repoDir, sb.homeDir)],
           secretArgWait.io,
         ),
         1,
       );
       assert.equal(secretArgWait.err().includes(fakeSecret), false);
       assert.equal(secretArgWait.out().includes(fakeSecret), false);
+      assertWaitErrorJson(secretArgWait.out(), "[REDACTED]");
 
       const secretDb = openNodeSqliteAdapter(bound.dbPath);
       try {
@@ -955,6 +1073,42 @@ describe("v1.6.1 APPROVAL-WAIT-01, MCP handoff CAS, SKILL upgrade & PROTECTED_PA
       );
       assert.equal(showSecretBuf.out().includes(fakeSecret), false);
       assert.equal(showSecretBuf.err().includes(fakeSecret), false);
+      for (const json of [true, false]) {
+        const completed = createCliIo();
+        assert.equal(
+          runCli(
+            ["approvals", "wait", receipt.requestId, ...(json ? ["--json"] : []), ...scopeArgs(sb.repoDir, sb.homeDir)],
+            completed.io,
+          ),
+          0,
+        );
+        assert.equal(completed.out().includes(fakeSecret) || completed.err().includes(fakeSecret), false);
+        if (json) {
+          const result = JSON.parse(completed.out());
+          assert.equal(result.waitOutcome, "completed");
+          assert.equal(result.actionHash, receipt.actionHash);
+          assert.equal("summary" in result || "payloadJson" in result, false);
+        }
+      }
+
+      // A real consumption event must not be accepted for a different ticket hash.
+      const mismatchDb = openNodeSqliteAdapter(bound.dbPath);
+      try {
+        mismatchDb.run("UPDATE approval_requests SET action_hash = ? WHERE request_id = ?", [
+          SYNTHETIC_SECRET,
+          receipt.requestId,
+        ]);
+      } finally {
+        mismatchDb.close();
+      }
+      const mismatch = createCliIo();
+      assert.equal(
+        runCli(["approvals", "wait", receipt.requestId, "--json", ...scopeArgs(sb.repoDir, sb.homeDir)], mismatch.io),
+        1,
+      );
+      assert.match(mismatch.err(), /APPROVAL_EXECUTION_UNVERIFIED/);
+      assert.equal(mismatch.err().includes(SYNTHETIC_SECRET), false);
+      assertWaitErrorJson(mismatch.out(), receipt.requestId);
 
       // N07: 4 synchronous high-risk actions remain non-queueable without TTY.
       const beforeTickets = (() => {
