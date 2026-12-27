@@ -1048,13 +1048,13 @@ describe("v1.6.1 APPROVAL-WAIT-01, MCP handoff CAS, SKILL upgrade & PROTECTED_PA
 
     const sb = createTempSandbox("ac-v161-mcp-skill-");
     try {
-      // SKILL.md upgrade test: seed prior official v1.6.0-m5 SKILL.md (`de01bc936ff8`).
+      // Keep the official pre-upgrade bytes available in shallow CI checkouts.
       const skillDir = join(sb.homeDir, ".agents", "skills", "agentcarry");
       mkdirSync(skillDir, { recursive: true });
-      const legacyOfficialSkill = execFileSync("git", ["show", "0f18fda:skills/agentcarry/SKILL.md"], {
-        cwd: REPO_ROOT,
-        encoding: "utf8",
-      });
+      const legacyOfficialSkill = readFileSync(
+        join(REPO_ROOT, "test", "fixtures", "agentcarry-skill-0f18fda.md"),
+        "utf8",
+      );
       const targetSkillPath = join(skillDir, "SKILL.md");
       const currentBundledSkill = readFileSync(join(REPO_ROOT, "skills", "agentcarry", "SKILL.md"), "utf8");
       writeFileSync(targetSkillPath, legacyOfficialSkill, "utf8");
