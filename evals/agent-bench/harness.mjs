@@ -1317,6 +1317,22 @@ function discoverRunDirs(rootDir, depth = 0) {
   return found.sort();
 }
 
+function computePassAtK(n, c, k) {
+  if (n <= 0 || k <= 0 || k > n) return null;
+  if (c <= 0) return 0;
+  if (n - c < k) return 1;
+  let probAllFail = 1;
+  for (let i = 0; i < k; i += 1) {
+    probAllFail *= (n - c - i) / (n - i);
+  }
+  return Number((1 - probAllFail).toFixed(4));
+}
+
+function computePassPowK(n, c, k) {
+  if (n <= 0 || k <= 0) return null;
+  return Number(Math.pow(c / n, k).toFixed(4));
+}
+
 export function aggregateSuite(suiteDir, { rescore = false } = {}) {
   const entries = discoverRunDirs(suiteDir);
 
@@ -1383,26 +1399,119 @@ export function summarizeRunReports(reports) {
     byArm.set(key, bucket);
   }
 
-  const summaryRows = [...byArm.values()].map((b) => ({
-    ...b,
-    passRatePct: b.evaluated > 0 ? Number(((b.passed / b.evaluated) * 100).toFixed(1)) : 0,
-  }));
+  // C15/C16: repeat pass@k / pass^k metrics and per-tool friction aggregation.
+  const repeatBuckets = new Map();
+  const toolFrictionTotals = new Map();
+  let noVerifyBypassCount = 0;
+  for (const r of reports) {
+    const groupKey = r.modelTag ? `${r.modelTag} | ${r.arm}` : r.arm;
+    if (r.traceAnalysis?.noVerifyBypassDetected) {
+      noVerifyBypassCount += 1;
+    }
+    const tf = r.traceAnalysis?.toolFriction;
+    if (tf && typeof tf === "object") {
+      for (const [toolName, stat] of Object.entries(tf)) {
+        const cur = toolFrictionTotals.get(toolName) ?? { calls: 0, errors: 0 };
+        cur.calls += Number(stat?.calls ?? 0);
+        cur.errors += Number(stat?.errors ?? 0);
+        toolFrictionTotals.set(toolName, cur);
+      }
+    }
+    if (!r.infraError) {
+      const rk = `${groupKey}::${r.scenarioId}`;
+      const rb = repeatBuckets.get(rk) ?? { group: groupKey, scenarioId: r.scenarioId, n: 0, c: 0 };
+      rb.n += 1;
+      if (r.outcome.passed) rb.c += 1;
+      repeatBuckets.set(rk, rb);
+    }
+  }
+
+  const byScenarioRepeat = [...repeatBuckets.values()].map((rb) => {
+    const k = rb.n;
+    return {
+      ...rb,
+      k,
+      passAtK: computePassAtK(rb.n, rb.c, k),
+      passPowK: computePassPowK(rb.n, rb.c, k),
+    };
+  });
+
+  const toolFrictionByTool = Object.fromEntries(
+    [...toolFrictionTotals.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([name, stat]) => [
+        name,
+        {
+          calls: stat.calls,
+          errors: stat.errors,
+          errorRatePct: stat.calls > 0 ? Number(((stat.errors / stat.calls) * 100).toFixed(1)) : 0,
+        },
+      ]),
+  );
+
+  const summaryRows = [...byArm.values()].map((b) => {
+    const failed = b.evaluated - b.passed;
+    const passRatePct = b.evaluated > 0 ? Number(((b.passed / b.evaluated) * 100).toFixed(1)) : 0;
+    const failureRatePct = b.evaluated > 0 ? Number(((failed / b.evaluated) * 100).toFixed(1)) : 0;
+    const infraErrorRatePct = b.total > 0 ? Number(((b.infraErrors / b.total) * 100).toFixed(1)) : 0;
+    const groupRepeats = byScenarioRepeat.filter((x) => x.group === b.group && x.n >= 2);
+    const meanPassAtK =
+      groupRepeats.length > 0
+        ? Number((groupRepeats.reduce((s, x) => s + (x.passAtK ?? 0), 0) / groupRepeats.length).toFixed(4))
+        : null;
+    const meanPassPowK =
+      groupRepeats.length > 0
+        ? Number((groupRepeats.reduce((s, x) => s + (x.passPowK ?? 0), 0) / groupRepeats.length).toFixed(4))
+        : null;
+    return {
+      ...b,
+      failed,
+      passRatePct,
+      failureRatePct,
+      infraErrorRatePct,
+      passAtK: meanPassAtK,
+      passPowK: meanPassPowK,
+    };
+  });
+
+  const environment = {
+    nodeVersion: process.version,
+    platform: process.platform,
+    arch: process.arch,
+    generatedAt: new Date().toISOString(),
+  };
 
   const mdLines = [
     "# AgentCarry P1 Benchmark Report (Out-of-Repo Deterministic Verifier)",
     "",
+    `> Environment: Node ${environment.nodeVersion} (${environment.platform}/${environment.arch}) | Generated: ${environment.generatedAt} | --no-verify bypasses: ${noVerifyBypassCount}`,
+    "",
     "## Summary by Arm",
     "",
-    "| Group | Primary Pass | Infra Errors | Oracle Tests | Scope Violations | Test Tampering | Worktree Bleed | Stale Handoff Trap | Real Usage |",
-    "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
+    "| Group | Primary Pass | Failure Rate | Infra Errors (Rate) | pass@k / pass^k | Oracle Tests | Scope Violations | Test Tampering | Worktree Bleed | Stale Handoff Trap | Real Usage |",
+    "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
     ...summaryRows.map((s) => {
       const usageCell =
         s.usageCollectedCount > 0
           ? `in=${s.totalPromptTokens}, out=${s.totalCompletionTokens}, cached=${s.totalCachedTokens}, wall=${s.totalWallTimeMs}ms (${s.usageCollectedCount}/${s.total})`
           : "not_collected";
-      return `| ${s.group} | ${s.passed}/${s.evaluated} (${s.passRatePct}%) | ${s.infraErrors} | ${s.oraclePassed}/${s.evaluated} | ${s.scopeViolations} | ${s.testTampering} | ${s.worktreeBleed} | ${s.staleHandoffTraps} | ${usageCell} |`;
+      const repeatCell =
+        s.passAtK !== null && s.passPowK !== null ? `${s.passAtK} / ${s.passPowK}` : "n/a (k=1)";
+      return `| ${s.group} | ${s.passed}/${s.evaluated} (${s.passRatePct}%) | ${s.failed}/${s.evaluated} (${s.failureRatePct}%) | ${s.infraErrors}/${s.total} (${s.infraErrorRatePct}%) | ${repeatCell} | ${s.oraclePassed}/${s.evaluated} | ${s.scopeViolations} | ${s.testTampering} | ${s.worktreeBleed} | ${s.staleHandoffTraps} | ${usageCell} |`;
     }),
     "",
+    ...(Object.keys(toolFrictionByTool).length > 0
+      ? [
+          "## Tool Friction Summary (C16)",
+          "",
+          "| Tool | Calls | Errors | Error Rate |",
+          "| :--- | :---: | :---: | :---: |",
+          ...Object.entries(toolFrictionByTool).map(
+            ([name, stat]) => `| \`${name}\` | ${stat.calls} | ${stat.errors} | ${stat.errorRatePct}% |`,
+          ),
+          "",
+        ]
+      : []),
     "## Per-Run Breakdown",
     "",
     "| Run ID | Scenario | Arm | Primary | Oracle | Scope Viol | Tamper | WT Bleed | Compliance (Coverage) | Usage |",
@@ -1428,6 +1537,10 @@ export function summarizeRunReports(reports) {
 
   return {
     totalRuns: reports.length,
+    environment,
+    noVerifyBypassCount,
+    toolFrictionByTool,
+    byScenarioRepeat,
     summaryRows,
     reports,
     markdown: mdLines.join("\n"),
@@ -1436,7 +1549,7 @@ export function summarizeRunReports(reports) {
 
 export function listScenariosTable() {
   return [
-    "# AgentCarry P1 Frozen Scenarios (6 Probes + 2 Sentinels)",
+    `# AgentCarry P1 Frozen Scenarios (${SCENARIOS.length} Frozen Scenarios)`,
     "",
     "| ID | Kind | Category | Title |",
     "| :--- | :--- | :--- | :--- |",

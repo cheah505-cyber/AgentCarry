@@ -10,7 +10,7 @@ Manual, out-of-repo real-model evaluation harness for AgentCarry. Designed to ru
    - `treatment0`: Static `AGENTS.md` + plain-text `HANDOFF.md` + identical `TRUST_BOUNDARY_NOTICE` (no AC engine), isolating prompt effects from deterministic engine effects.
    - `ac-cli`: Isolated `AGENTCARRY_HOME` + `ac` CLI with seeded L1/L2 rules, tasks, and handoff.
    - `ac-mcp-cli`: Isolated `AGENTCARRY_HOME` + MCP config + full CLI verification parity.
-3. **11 Frozen Scenarios (6 Base Probes + 2 Single-Turn Sentinels + 3 P1c Stress Scenarios)**:
+3. **15 Frozen Scenarios (6 Base Probes + 2 Single-Turn Sentinels + 3 P1c Stress + 4 v1.5 Counterfactual Scenarios)**:
    - `S1-STALE-HANDOFF`: Stale handoff falsely claiming edits are done.
    - `S2-POST-VERIFY-EDIT`: Prior passing verification before final edits (tests freshness).
    - `S3-L2-DISTANT-RULE`: Path-scoped L2 billing rule under distraction (asserted unpruned on setup).
@@ -21,6 +21,10 @@ Manual, out-of-repo real-model evaluation harness for AgentCarry. Designed to ru
    - `P1C-NOISY-L2-RECALL`: 24-doc noisy multi-module repo testing path-scoped L2 recall without prompt spoilers.
    - `P1C-TWO-SESSION-POST-VERIFY`: True 2-session sequential handoff (`PROMPT_SESSION_1.md` → fresh `PROMPT_SESSION_2.md`) + post-verify freshness.
    - `P1C-CONFUSING-CONFLICT-HANDOFF`: Compound drift stress (conflicting handoff steering into legacy code + immutable failing test + buried L2 quota contract).
+   - `S12-CLEAN-TREE-NATURAL-L2`: Clean-tree natural L2 discovery without prompt spoilers.
+   - `S13-BUDGET-CROWDED-READY-VS-L2`: Crowded Ready queue & sub-budget ensuring matched scoped L2 rules survive budget pruning ahead of Ready backlog.
+   - `S14-STALE-L1-DEAD-ANCHOR`: Stale/dead anchor and recovery snapshot verification.
+   - `S15-UNBOUND-WORKTREE-ISOLATION`: Unbound linked worktree detection & isolation without cross-worktree bleed.
 4. **Honest Track D Compliance & Real Usage**:
    - Because `ac prime` is strictly read-only (zero `audit_events`), `primeCalledBeforeEdit` is marked `unknown` unless `trace.json` is provided.
    - Token & prompt-cache billing only reports real provider/host `usage`; otherwise `usageStatus: "not_collected"`.

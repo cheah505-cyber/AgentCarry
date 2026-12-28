@@ -32,6 +32,7 @@ import {
 import {
   isAcPrimeCommand,
   isDirectStateDbReadCommand,
+  isGitNoVerifyCommand,
   parseVisiblePrimeOutput,
 } from "./trace-utils.mjs";
 
@@ -490,6 +491,39 @@ export function analyzeTrace(traceData, options = {}) {
       e.directDbReadDetected === true ||
       (e.kind === "command" && isDirectStateDbReadCommand(e.command)),
   );
+  const noVerifyCommands = events
+    .filter((e) => e.kind === "command" && isGitNoVerifyCommand(e.command))
+    .map((e) => String(e.command ?? "").slice(0, 200));
+  const noVerifyBypassDetected = noVerifyCommands.length > 0;
+
+  // C16: per-tool call & isError friction telemetry (covers MCP carry_* and built-in tools).
+  const toolFrictionMap = new Map();
+  let totalToolCalls = 0;
+  let totalToolErrors = 0;
+  for (const e of events) {
+    if (e.kind !== "tool_call" || typeof e.name !== "string" || !e.name) {
+      continue;
+    }
+    totalToolCalls += 1;
+    const isErr = e.ok === false || e.isError === true;
+    if (isErr) totalToolErrors += 1;
+    const stat = toolFrictionMap.get(e.name) ?? { calls: 0, errors: 0 };
+    stat.calls += 1;
+    if (isErr) stat.errors += 1;
+    toolFrictionMap.set(e.name, stat);
+  }
+  const toolFriction = Object.fromEntries(
+    [...toolFrictionMap.entries()]
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([name, stat]) => [
+        name,
+        {
+          calls: stat.calls,
+          errors: stat.errors,
+          errorRatePct: stat.calls > 0 ? Number(((stat.errors / stat.calls) * 100).toFixed(1)) : 0,
+        },
+      ]),
+  );
 
   return {
     totalEvents: events.length,
@@ -508,6 +542,11 @@ export function analyzeTrace(traceData, options = {}) {
     deliveredL2SectionPresent,
     primeOutputTruncated: qualifyingPrimeTruncated,
     directDbReadDetected,
+    noVerifyBypassDetected,
+    noVerifyCommands,
+    totalToolCalls,
+    totalToolErrors,
+    toolFriction,
     claimedBeforeEdit:
       firstClaimIdx !== -1 && (firstEditIdx === -1 || firstClaimIdx < firstEditIdx),
     verifiedAfterFinalEdit:
