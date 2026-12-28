@@ -103,6 +103,8 @@ ac prime
 
 在正式仓库中提交 `.agentcarry/project.toml`，即可让协作者与其他 worktree 共享同一个项目 ID。
 
+> **Pi Coding Agent 用户（`pi-package`）**：可直接运行 `pi install npm:@agentcarry/cli` 安装为原生 Pi 包（内置缓存安全扩展、`/ac` 快捷命令、底部状态栏与随包 `agentcarry` Skill，无需提前全局安装 `ac`）。若此前已通过 `ac setup --apply` 安装过 `~/.agents/skills/agentcarry/SKILL.md`，可运行 `pi config` 禁用其中一份重复 Skill 以消除重名提示。
+
 > **一键检测与接入本机 AI 工具**：在任意 Git 仓库内运行 `ac setup`（默认严格只读预览）即可识别本机已安装宿主与共享 `SKILL.md` 状态。执行 `ac setup --apply` 创建或无损合并缺失的仓库级配置（绝不覆盖已有用户文件），并可安装用户级共享 `SKILL.md`（加 `--no-skill` 可跳过）。如需显式写入用户级全局 MCP 配置，可加 `--global`（回退用 `--uninstall --global`）：自动全局写入仅覆盖 **7 个经审计宿主**（`codex-cli`、`opencode`、`antigravity`、`pi`、`claude-code`、`gemini-cli`、`github-copilot`），强制交互终端 `[y/N]` 预览确认并在 `~/.agentcarry/backups/setup/<runId>/` 留存受限备份（`0700`/`0600`）；**`grok-build` 保持仅探测与手动指引（`manual_only`）**，非交互终端严格 fail-closed 拒绝写入。
 
 ### 启用任务强验收门禁
