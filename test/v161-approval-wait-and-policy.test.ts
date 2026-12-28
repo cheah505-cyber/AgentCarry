@@ -1192,9 +1192,12 @@ describe("v1.6.1 APPROVAL-WAIT-01, MCP handoff CAS, SKILL upgrade & PROTECTED_PA
 
   it("C23, C25 & SKILL upgrade: enforces MCP carry_handoff_save expected_handoff_id CAS (<6144B), upgrades prior official SKILL.md in place while protecting custom edits, and prevents repo rule drift", async () => {
     // C25: Repo self-drift guard for Cursor rules and AGENTS.md managed bridge.
-    const cursorMdcOnDisk = readFileSync(join(REPO_ROOT, ".cursor", "rules", "agentcarry.mdc"), "utf8");
+    const cursorMdcOnDisk = readFileSync(join(REPO_ROOT, ".cursor", "rules", "agentcarry.mdc"), "utf8").replaceAll(
+      "\r\n",
+      "\n",
+    );
     assert.equal(cursorMdcOnDisk, renderCursorRulesMdc());
-    const agentsMdOnDisk = readFileSync(join(REPO_ROOT, "AGENTS.md"), "utf8");
+    const agentsMdOnDisk = readFileSync(join(REPO_ROOT, "AGENTS.md"), "utf8").replaceAll("\r\n", "\n");
     assert.ok(
       agentsMdOnDisk.includes(renderAgentsRulesBridge().trim()),
       "AGENTS.md managed continuity bridge must stay in sync with renderAgentsRulesBridge()",

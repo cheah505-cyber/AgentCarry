@@ -324,7 +324,7 @@ describe("V161-HYGIENE-01 Wave B: MCP C05/C06/C07 (<=5500B) and Approval C01/C02
         assert.ok(rawRow);
         const expectedCanonical = buildCanonicalApprovalDetails(
           tickets[0]!.action,
-          { scopeId: tickets[0]!.scopeId, worktreePath: repoDir },
+          { scopeId: tickets[0]!.scopeId, worktreePath: init.worktreePath },
           JSON.parse(tickets[0]!.payloadJson) as Record<string, unknown>,
         );
         assert.deepEqual(JSON.parse(rawRow.details_json), expectedCanonical);

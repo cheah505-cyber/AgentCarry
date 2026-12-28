@@ -1,5 +1,5 @@
 import { existsSync, statSync } from "node:fs";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { dirname, join, posix, resolve, win32 } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { compilePrimeWithDeltaFingerprint } from "../adapters/delta-reminder.js";
@@ -74,15 +74,18 @@ export function resolveCliInvocation(options: ResolveCliInvocationOptions = {}):
   const platform = options.platform ?? process.platform;
   const checkFile = options.isExecutableFile ?? defaultIsExecutableFile;
   const pathEnv = env.PATH ?? env.Path ?? "";
-  const names = platform === "win32" ? ["ac.cmd", "ac.exe", "ac"] : ["ac"];
+  const isWin = platform === "win32";
+  const pathDelimiter = isWin ? ";" : ":";
+  const joinPath = isWin ? win32.join : posix.join;
+  const names = isWin ? ["ac.cmd", "ac.exe", "ac"] : ["ac"];
 
-  for (const rawDir of pathEnv.split(delimiter)) {
+  for (const rawDir of pathEnv.split(pathDelimiter)) {
     const dir = rawDir.trim();
     if (!dir) {
       continue;
     }
     for (const name of names) {
-      if (checkFile(join(dir, name))) {
+      if (checkFile(joinPath(dir, name))) {
         return {
           command: "ac",
           argsPrefix: [],

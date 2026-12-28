@@ -8,7 +8,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(THIS_DIR, "..");
@@ -104,7 +104,7 @@ async function main() {
     execFileSync("git", ["commit", "-q", "-m", "commit manifest"], { cwd: repoDir, env });
 
     // Seed 1 active scoped L2 rule and 1 verifiable task directly in isolated DB.
-    const core = await import(join(REPO_ROOT, "dist", "core", "index.js"));
+    const core = await import(pathToFileURL(join(REPO_ROOT, "dist", "core", "index.js")).href);
     const bound = core.resolveBoundScope({ cwd: repoDir, homeDir });
     const db = core.openNodeSqliteAdapter(bound.dbPath);
     try {
@@ -119,7 +119,7 @@ async function main() {
       const mem = store.createMemoryEntry({
         projectId: bound.projectId,
         scopeId: bound.scopeId,
-        worktreePath: repoDir,
+        worktreePath: bound.worktreePath,
         tier: "L2_WARM",
         category: "convention",
         title: "Keep src modules pure",
