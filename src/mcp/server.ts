@@ -122,6 +122,12 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
     name: "carry_prime",
     description:
       "Compile cache-friendly static prefix + dynamic scope tail for the bound workspace scope (read-only). Pass paths before editing files to inject matching verified path-scoped L2 rules; pass last_fingerprint for incremental change detection.",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -130,41 +136,35 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
           type: "integer",
           minimum: 200,
           maximum: 32000,
-          description: "Optional token budget override for this compilation.",
+          description: "Token budget override.",
         },
         last_fingerprint: {
           type: "string",
-          description:
-            "Optional state fingerprint from a previous call; when unchanged, returns delta changed=false without re-emitting full text.",
+          description: "Prior fingerprint; unchanged returns delta changed=false.",
         },
         paths: {
           type: "array",
           maxItems: MAX_TARGET_PATHS_MCP,
           items: { type: "string", minLength: 1, maxLength: MAX_TARGET_PATH_LENGTH },
-          description:
-            "Optional repository-relative POSIX file paths being edited/inspected, to inject matching L4-verified path-scoped L2_WARM rules into the dynamic section.",
+          description: "Repo-relative POSIX paths to match verified L2_WARM rules.",
         },
         focus_task_id: {
           type: "string",
           minLength: 1,
-          description:
-            "Optional read-only focus task id to protect from budget pruning within the bound scope.",
+          description: "Task id protected from budget pruning.",
         },
         rules_page: {
           type: "integer",
           minimum: 1,
-          description:
-            "Optional 1-based complete path-scoped L2 rules page number (requires exactly one paths entry).",
+          description: "1-based complete L2 rules page (single path).",
         },
         rules_cursor: {
           type: "string",
-          description:
-            "Optional snapshot digest cursor from the previous rules page (required for rules_page >= 2).",
+          description: "Snapshot digest cursor (required for rules_page>=2).",
         },
         include_l2_hint: {
           type: "boolean",
-          description:
-            "Optional flag (default true) controlling the single-line path-scoped L2 discovery notice.",
+          description: "Include single-line L2 hint (default true).",
         },
       },
     },
@@ -172,6 +172,12 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
   {
     name: "carry_handoff_show",
     description: "Inspect the active <=500-token handoff in the bound scope (read-only).",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -182,6 +188,12 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
     name: "carry_handoff_save",
     description:
       "Save a concise <=500-token handoff in the bound scope (authoritative channel; never store in external memory). Pre-write secret scanning is enforced.",
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -196,8 +208,7 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
           type: "string",
           minLength: 1,
           maxLength: 128,
-          description:
-            'Optimistic CAS lock: active handoff_id to replace, or "none" when expecting no active handoff.',
+          description: 'CAS lock: active handoff_id or "none".',
         },
         idempotency_key: { type: "string", minLength: 1 },
       },
@@ -206,6 +217,12 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
   {
     name: "carry_task_list",
     description: "List tasks strictly within the bound scope (read-only).",
+    annotations: {
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -214,19 +231,30 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
           type: "string",
           enum: [...TASK_STATUS_VALUES],
         },
+        limit: {
+          type: "integer",
+          minimum: 1,
+          maximum: 500,
+        },
       },
     },
   },
   {
     name: "carry_task_claim",
     description: "Claim a ready task in the bound scope with optimistic revision locking.",
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       additionalProperties: false,
       required: ["task_id"],
       properties: {
         task_id: { type: "string", minLength: 1 },
-        expected_revision: { type: "integer", minimum: 1 },
+        expected_revision: { type: "integer", minimum: 1, description: "Optimistic lock rev." },
         idempotency_key: { type: "string", minLength: 1 },
       },
     },
@@ -235,13 +263,19 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
     name: "carry_task_done",
     description:
       "Close a task in the bound scope only after fresh, version-bound `ac verify` evidence has passed on disk.",
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: true,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       additionalProperties: false,
       required: ["task_id"],
       properties: {
         task_id: { type: "string", minLength: 1 },
-        expected_revision: { type: "integer", minimum: 1 },
+        expected_revision: { type: "integer", minimum: 1, description: "Optimistic lock rev." },
         idempotency_key: { type: "string", minLength: 1 },
       },
     },
@@ -250,6 +284,12 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
     name: "carry_memory_propose",
     description:
       "Propose an L1_HOT candidate or path-scoped L2_WARM rule (staged as proposed for human TTY approval), or record an unscoped L2_WARM note (authoritative for project rules; not external memory). Secrets and MemoryTrap payloads are deterministically blocked/quarantined.",
+    annotations: {
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     inputSchema: {
       type: "object",
       additionalProperties: false,
@@ -262,19 +302,23 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
         },
         title: { type: "string", minLength: 1 },
         body: { type: "string", minLength: 1 },
-        origin_why: { type: "string", minLength: 1 },
+        origin_why: {
+          type: "string",
+          minLength: 1,
+          description: "Rationale + anchor (file:p:n|task:|adr:).",
+        },
         trigger_cond: { type: "string", minLength: 1 },
         extra_anchors: {
           type: "array",
           maxItems: 16,
           items: { type: "string", minLength: 1, maxLength: 256 },
+          description: "Extra anchors (task:|adr:|commit:|file:p:n).",
         },
         path_globs: {
           type: "array",
           maxItems: MAX_PATH_GLOBS_PER_ENTRY,
           items: { type: "string", minLength: 1, maxLength: MAX_PATH_GLOB_LENGTH },
-          description:
-            "Optional POSIX relative path globs (L2_WARM only; must contain at least one literal segment). When provided, entry is always staged as proposed for human approval.",
+          description: "POSIX relative globs (L2_WARM, >=1 literal segment; staged proposed).",
         },
         idempotency_key: { type: "string", minLength: 1 },
       },
@@ -302,7 +346,7 @@ const TOOL_ALLOWED_KEYS: Readonly<Record<string, ReadonlySet<string>>> = {
     "expected_handoff_id",
     "idempotency_key",
   ]),
-  carry_task_list: new Set(["status"]),
+  carry_task_list: new Set(["status", "limit"]),
   carry_task_claim: new Set(["task_id", "expected_revision", "idempotency_key"]),
   carry_task_done: new Set(["task_id", "expected_revision", "idempotency_key"]),
   carry_memory_propose: new Set([
@@ -402,11 +446,12 @@ function validateStrictArgs(
       };
     }
     if (!allowed.has(key)) {
+      const allowedList = [...allowed].join(", ") || "(none)";
       return {
         ok: false,
         result: mcpError(
           "UNKNOWN_MCP_ARGUMENT",
-          `Unsupported argument for tool "${toolName}"`,
+          `Unsupported argument for tool "${toolName}". Allowed keys: ${allowedList}`,
         ),
       };
     }
@@ -854,14 +899,56 @@ export function createAgentCarryMcpServer(
               `Invalid status filter (expected one of: ${TASK_STATUS_VALUES.join(", ")})`,
             );
           }
+          const limit = optionalPositiveIntArg(args, "limit");
+          if (!limit.ok) return limit.result;
+          if (limit.value !== undefined && limit.value > 500) {
+            return mcpError("INVALID_MCP_ARGUMENT", 'Argument "limit" must be between 1 and 500');
+          }
           const listed = listScopedTasks(base);
           const filtered = status.value
             ? listed.tasks.filter((t) => t.status === status.value)
             : listed.tasks;
+          const truncated = limit.value !== undefined && filtered.length > limit.value;
+          const sliced = limit.value !== undefined ? filtered.slice(0, limit.value) : filtered;
+          const tasks = sliced.map((task) => {
+            const { verificationEvidenceJson, ...rest } = task;
+            let verificationSummary: Record<string, unknown> | null = null;
+            if (verificationEvidenceJson) {
+              try {
+                const parsed = JSON.parse(verificationEvidenceJson) as {
+                  passed?: unknown;
+                  exitCode?: unknown;
+                  verifiedAt?: unknown;
+                  contentTreeDigest?: unknown;
+                  attempts?: unknown;
+                };
+                verificationSummary = {
+                  passed: parsed.passed === true,
+                  ...(typeof parsed.exitCode === "number" ? { exitCode: parsed.exitCode } : {}),
+                  ...(typeof parsed.verifiedAt === "string"
+                    ? { verifiedAt: parsed.verifiedAt }
+                    : {}),
+                  ...(typeof parsed.contentTreeDigest === "string"
+                    ? { contentTreeDigestPrefix: parsed.contentTreeDigest.slice(0, 16) }
+                    : {}),
+                  ...(typeof parsed.attempts === "number" ? { attempts: parsed.attempts } : {}),
+                };
+              } catch {
+                verificationSummary = { corrupt: true };
+              }
+            }
+            return {
+              ...rest,
+              hasVerificationEvidence: verificationEvidenceJson !== null,
+              verificationSummary,
+            };
+          });
           return mcpJsonOk({
             scopeId: listed.scope.scopeId,
             gitRef: listed.scope.gitRef,
-            tasks: filtered,
+            totalCount: filtered.length,
+            truncated,
+            tasks,
           });
         }
 

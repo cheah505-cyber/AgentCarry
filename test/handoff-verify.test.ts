@@ -145,12 +145,13 @@ describe("AC-006 scoped handoff, task state machine, and content-bound ac verify
       "--home",
       homeDir,
       "--done",
-      "中文超长交接内容".repeat(40),
+      "中文超长交接内容".repeat(60),
       "--next",
       "下一步动作",
     ]);
     assert.equal(oversized.code, 1);
     assert.match(oversized.stderr, /exceeds 500 tokens/);
+    assert.match(oversized.stderr, /breakdown: done=\d+, next=\d+/);
   });
 
   it("enforces lifecycle/no-op acceptance blacklist, human policy guard, ADR ref safety, tangent deflection, suspend/resume, and duplicate claim rejection", () => {

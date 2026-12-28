@@ -13,6 +13,7 @@ import {
   actorFingerprint,
   computeHandoffContentHash,
   estimateBilingualTokens,
+  estimateLegacyBilingualTokensV15,
   mapHandoffRow,
   normalizeIdempotencyKey,
   sanitizeActorForBlockedAudit,
@@ -76,13 +77,23 @@ export class HandoffRepository {
     const computedTokens = estimateBilingualTokens(fullNormalizedText);
     const enforcedTokenCount = Math.max(computedTokens, input.tokenCount ?? 0);
     if (enforcedTokenCount > MAX_HANDOFF_TOKENS) {
+      const doneTokens = estimateBilingualTokens(input.doneSummary);
+      const nextTokens = estimateBilingualTokens(input.nextFirstAction);
+      const blockersTokens = blockers ? estimateBilingualTokens(blockers) : 0;
+      const questionsTokens = openQuestions ? estimateBilingualTokens(openQuestions) : 0;
+      const breakdown = [
+        `done=${doneTokens}`,
+        `next=${nextTokens}`,
+        ...(blockersTokens > 0 ? [`blockers=${blockersTokens}`] : []),
+        ...(questionsTokens > 0 ? [`questions=${questionsTokens}`] : []),
+      ].join(", ");
       throw new StoreError(
         "HANDOFF_TOKEN_LIMIT",
-        `Handoff exceeds ${MAX_HANDOFF_TOKENS} tokens (estimated=${computedTokens}, declared=${input.tokenCount ?? 0})`,
+        `Handoff exceeds ${MAX_HANDOFF_TOKENS} tokens (estimated=${computedTokens}, declared=${input.tokenCount ?? 0}; breakdown: ${breakdown}; estimator: ASCII=0.25, CJK=1.2, other non-ASCII=1.8 tok/char)`,
       );
     }
 
-    const fingerprint = sha256Hex({
+    const baseFingerprintFields = {
       op: "saveHandoff",
       handoffId: input.handoffId ?? null,
       workspaceId,
@@ -93,20 +104,39 @@ export class HandoffRepository {
       nextFirstAction: input.nextFirstAction,
       openQuestions,
       blockers,
-      tokenCount: enforcedTokenCount,
       actor: actorFingerprint(input.actor),
       ...(normalizedLessons.length > 0 ? { lessons: normalizedLessons } : {}),
       ...(input.expectedHandoffId !== undefined
         ? { expectedHandoffId: input.expectedHandoffId }
         : {}),
+    };
+    // Bind request fingerprint strictly to explicit caller inputs rather than derived token counts
+    // so estimator calibrations never break idempotent retries across versions (DEC-03 / DEC-07).
+    const fingerprint = sha256Hex({
+      ...baseFingerprintFields,
+      declaredTokenCount: input.tokenCount ?? null,
     });
+    const legacyV15TokenCount = Math.max(
+      estimateLegacyBilingualTokensV15(fullNormalizedText),
+      input.tokenCount ?? 0,
+    );
+    const compatibleFingerprints = [
+      sha256Hex({ ...baseFingerprintFields, tokenCount: legacyV15TokenCount }),
+      ...(legacyV15TokenCount !== enforcedTokenCount
+        ? [sha256Hex({ ...baseFingerprintFields, tokenCount: enforcedTokenCount })]
+        : []),
+    ];
 
     type HandoffTxOutcome =
       | { readonly kind: "result"; readonly value: MutationResult<HandoffRecord> }
       | { readonly kind: "throw"; readonly error: Error };
 
     const outcome: HandoffTxOutcome = this.#core.db.transaction(() => {
-      const replay = this.#core.findIdempotentEvent<HandoffRecord>(idempotencyKey, fingerprint);
+      const replay = this.#core.findIdempotentEvent<HandoffRecord>(
+        idempotencyKey,
+        fingerprint,
+        compatibleFingerprints,
+      );
       if (replay) {
         return { kind: "result", value: replay };
       }

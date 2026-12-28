@@ -5,6 +5,7 @@ import {
   sanitizeHistoryControlChars,
   scanTextForSecrets,
 } from "../../security/index.js";
+import { StoreError } from "../db/errors.js";
 import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
 import {
   AgentCarryStore,
@@ -214,24 +215,55 @@ export function getScopedMemoryHistory(
 
 export interface ListScopedAuditEventsOptions extends HistoryReadOptions {
   readonly allScopes?: boolean;
+  readonly limit?: number;
+  readonly sinceSeq?: number;
+  readonly taskId?: string;
 }
 
 export function listScopedAuditEvents(options: ListScopedAuditEventsOptions = {}): {
   readonly scope: BoundScopeResolution;
   readonly allScopes: boolean;
   readonly events: readonly HistoryAuditEvent[];
+  readonly hasMore: boolean;
+  readonly nextSinceSeq: number | null;
 } {
+  const limit = options.limit;
+  if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 9999)) {
+    throw new StoreError(
+      "INVALID_AUDIT_QUERY",
+      `limit must be an integer between 1 and 9999, got ${String(limit)}`,
+    );
+  }
+  if (
+    options.sinceSeq !== undefined &&
+    (!Number.isSafeInteger(options.sinceSeq) || options.sinceSeq < 0)
+  ) {
+    throw new StoreError(
+      "INVALID_AUDIT_QUERY",
+      `sinceSeq must be a non-negative safe integer, got ${String(options.sinceSeq)}`,
+    );
+  }
   const bound = resolveHistoryBoundScope(options);
   const allScopes = options.allScopes === true;
   const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
   try {
     const store = new AgentCarryStore(db);
-    const events = (
-      allScopes
-        ? store.listAuditEvents(bound.projectId)
-        : store.listScopeAuditEvents(bound.projectId, bound.scopeId)
-    ).map(projectAuditEvent);
-    return { scope: sanitizeHistoryRecord(bound), allScopes, events };
+    // Query limit + 1 (at most 10_000, matching StoreCore's upper bound) to detect hasMore cleanly.
+    const queryLimit = limit !== undefined ? limit + 1 : undefined;
+    const queryOptions = {
+      ...(queryLimit !== undefined ? { limit: queryLimit } : {}),
+      ...(options.sinceSeq !== undefined ? { sinceSeq: options.sinceSeq } : {}),
+    };
+    const entityId = options.taskId;
+    const entityType = options.taskId !== undefined ? ("task" as const) : undefined;
+    const raw = allScopes
+      ? store.listAuditEvents(bound.projectId, entityId, entityType, queryOptions)
+      : store.listScopeAuditEvents(bound.projectId, bound.scopeId, entityId, entityType, queryOptions);
+    const hasMore = limit !== undefined && raw.length > limit;
+    const sliced = hasMore ? raw.slice(0, limit) : raw;
+    const events = sliced.map(projectAuditEvent);
+    const nextSinceSeq = events.length > 0 ? events[events.length - 1]!.seq : null;
+    return { scope: sanitizeHistoryRecord(bound), allScopes, events, hasMore, nextSinceSeq };
   } finally {
     db.close();
   }

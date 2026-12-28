@@ -1802,7 +1802,7 @@ setTimeout(() => { try { db.exec("COMMIT;"); } catch {} db.close(); }, Number(ho
       assert.equal(listTicketsAll(repoDir, homeDir).find((t) => t.shortCode === driftTicket.shortCode)?.state, "pending");
       assert.equal(showScopedTask({ cwd: repoDir, homeDir, taskId: "T_DRIFT" }).task.acceptanceCommand, null);
 
-      // 4. Idempotent set-policy replay: two queued tickets with the same key both consume.
+      // 4. C02 active-pending dedup + post-consume idempotent set-policy replay.
       addScopedTask({ cwd: repoDir, homeDir, taskId: "T_IDEM", title: "Idem target", actor: CLI_ACTOR });
       const idem1 = createCliIo();
       assert.equal(runCli(["task", "set-policy", "T_IDEM", "--acceptance", "node -v", "--idempotency-key", "idem-r2", "--human-approved-policy", ...scopeArgs(repoDir, homeDir)], idem1.io), 1);
@@ -1810,12 +1810,18 @@ setTimeout(() => { try { db.exec("COMMIT;"); } catch {} db.close(); }, Number(ho
       const idem2 = createCliIo();
       assert.equal(runCli(["task", "set-policy", "T_IDEM", "--acceptance", "node -v", "--idempotency-key", "idem-r2", "--human-approved-policy", ...scopeArgs(repoDir, homeDir)], idem2.io), 1);
       const idemCode2 = extractCode(idem2.err());
+      assert.equal(idemCode2, idemCode1, "C02 must reuse the active pending ticket for identical action_hash");
       const idemApprove1 = createCliIo({ isInteractiveTty: true, promptInteractiveLine: () => "y" });
       assert.equal(runCli(["approve", idemCode1, ...scopeArgs(repoDir, homeDir)], idemApprove1.io), 0, idemApprove1.err());
       const revAfterFirst = showScopedTask({ cwd: repoDir, homeDir, taskId: "T_IDEM" }).task.revision;
-      const idemApprove2 = createCliIo({ isInteractiveTty: true, promptInteractiveLine: () => "y" });
-      assert.equal(runCli(["approve", idemCode2, ...scopeArgs(repoDir, homeDir)], idemApprove2.io), 0, idemApprove2.err());
-      assert.equal(listTicketsAll(repoDir, homeDir).find((t) => t.shortCode === idemCode2)?.state, "consumed");
+      // After consumption, re-queuing with the same idempotency key creates a fresh ticket whose approval replays cleanly.
+      const idem3 = createCliIo();
+      assert.equal(runCli(["task", "set-policy", "T_IDEM", "--acceptance", "node -v", "--idempotency-key", "idem-r2", "--human-approved-policy", ...scopeArgs(repoDir, homeDir)], idem3.io), 1);
+      const idemCode3 = extractCode(idem3.err());
+      assert.notEqual(idemCode3, idemCode1);
+      const idemApprove3 = createCliIo({ isInteractiveTty: true, promptInteractiveLine: () => "y" });
+      assert.equal(runCli(["approve", idemCode3, ...scopeArgs(repoDir, homeDir)], idemApprove3.io), 0, idemApprove3.err());
+      assert.equal(listTicketsAll(repoDir, homeDir).find((t) => t.shortCode === idemCode3)?.state, "consumed");
       assert.equal(showScopedTask({ cwd: repoDir, homeDir, taskId: "T_IDEM" }).task.revision, revAfterFirst);
     } finally {
       rmSync(root, { recursive: true, force: true });

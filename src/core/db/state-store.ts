@@ -3,7 +3,7 @@ import { SecurityGateError, type SecretFinding } from "../../security/index.js";
 import type { VerificationGateErrorCode } from "../verify/policy.js";
 import { buildHandoffLessonFields, validateHandoffLessons } from "../handoff/lessons.js";
 import { MAX_HANDOFF_LESSONS_TOTAL_TOKENS } from "./types.js";
-import { StoreCore } from "./audit-repo.js";
+import { StoreCore, type AuditEventQueryOptions } from "./audit-repo.js";
 import { ApprovalRepository, executeApprovalAction } from "./approval-repo.js";
 import { CapsuleRepository } from "./capsule-repo.js";
 import { CheckpointRepository } from "./checkpoint-repo.js";
@@ -61,6 +61,7 @@ import type {
 export {
   APPROVAL_ACTIONS,
   DEFAULT_APPROVAL_TTL_MS,
+  MAX_ACTIVE_PENDING_APPROVALS_PER_PROJECT,
   MAX_APPROVAL_TTL_MS,
   DEFAULT_MAX_SCOPED_L2_MEMORY_SLOTS,
   DEFAULT_SCOPED_L2_PRIME_BUDGET,
@@ -469,21 +470,36 @@ export class AgentCarryStore {
     scopeId: string,
     entityId?: string,
     entityType?: AuditEventRecord["entityType"],
+    options?: AuditEventQueryOptions,
   ): AuditEventRecord[] {
-    return this.#core.listScopeAuditEvents(projectId, scopeId, entityId, entityType);
+    return this.#core.listScopeAuditEvents(projectId, scopeId, entityId, entityType, options);
   }
 
   listAuditEvents(
     projectId: string,
     entityId?: string,
     entityType?: AuditEventRecord["entityType"],
+    options?: AuditEventQueryOptions,
   ): AuditEventRecord[] {
-    return this.#core.listAuditEvents(projectId, entityId, entityType);
+    return this.#core.listAuditEvents(projectId, entityId, entityType, options);
   }
 
   /** Parks a non-TTY `--human-approved-policy` request as a 5-minute pending ticket (M1). */
   createApprovalRequest(input: CreateApprovalRequestInput): MutationResult<ApprovalRequestRecord> {
     return this.#approvals.createApprovalRequest(input);
+  }
+
+  /** Strictly read-only COUNT(*) of prior rejected tickets sharing an action_hash. */
+  countRejectedApprovalsByActionHash(
+    projectId: string,
+    actionHash: string,
+    excludeRequestId?: string,
+  ): number {
+    return this.#approvals.countRejectedApprovalsByActionHash(
+      projectId,
+      actionHash,
+      excludeRequestId,
+    );
   }
 
   /** Strictly read-only; returns `[]` on pre-v9 databases that lack the queue table. */

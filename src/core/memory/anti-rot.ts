@@ -30,6 +30,7 @@ export type MemoryLintFindingCode =
   | "ANCHOR_UNREADABLE"
   | "STALE_DOC_ANCHOR"
   | "DOC_ANCHOR_CHANGED"
+  | "SPARSE_EXCLUDED"
   | "ORPHAN_GLOB"
   | "GLOB_UNVERIFIABLE"
   | "NO_APPROVAL_SNAPSHOT";
@@ -180,15 +181,42 @@ function lintPathGlobs(
   }
 }
 
+function listSkipWorktreePaths(worktreePath: string): ReadonlySet<string> {
+  const excluded = new Set<string>();
+  try {
+    const raw = execFileSync(
+      "git",
+      ["-c", "core.fsmonitor=false", "-c", "gc.auto=0", "ls-files", "-v", "-z"],
+      {
+        cwd: worktreePath,
+        encoding: "utf8",
+        maxBuffer: MAX_TRACKED_FILES_OUTPUT_BYTES,
+        timeout: GIT_LINT_TIMEOUT_MS,
+        stdio: ["ignore", "pipe", "ignore"],
+        env: buildSanitizedGitEnv(),
+      },
+    );
+    for (const entry of raw.split("\0")) {
+      if (entry.length > 2 && entry[0] === "S" && entry[1] === " ") {
+        excluded.add(entry.slice(2).replace(/\\/g, "/"));
+      }
+    }
+  } catch {
+    // Best-effort read-only probe; falls back to empty set so normal missing-file errors apply.
+  }
+  return excluded;
+}
+
 function lintFileAnchor(args: {
   readonly entry: MemoryEntryRecord;
   readonly worktreePath: string;
   readonly anchorRaw: string;
   readonly anchorRef: string;
   readonly snapshot: MemoryAnchorSnapshot | undefined;
+  readonly skipWorktreePaths: ReadonlySet<string>;
   readonly findings: MemoryLintFinding[];
 }): void {
-  const { entry, worktreePath, anchorRaw, anchorRef, snapshot, findings } = args;
+  const { entry, worktreePath, anchorRaw, anchorRef, snapshot, skipWorktreePaths, findings } = args;
   const push = (
     code: MemoryLintFindingCode,
     severity: MemoryLintSeverity,
@@ -214,6 +242,15 @@ function lintFileAnchor(args: {
   }
   const file = readAnchorTargetFile(worktreePath, parsed.path);
   if (file.status === "missing") {
+    const normalizedRel = parsed.path.replace(/\\/g, "/").replace(/^\.\//, "");
+    if (skipWorktreePaths.has(normalizedRel)) {
+      push(
+        "SPARSE_EXCLUDED",
+        "info",
+        `File anchor "${anchorRaw}" points to a sparse-checkout excluded path ("${normalizedRel}"); content check skipped (fail-closed verification gates still apply).`,
+      );
+      return;
+    }
     push(
       "STALE_ANCHOR",
       "error",
@@ -285,11 +322,26 @@ function lintDocAnchor(args: {
   readonly anchorRaw: string;
   readonly anchorRef: string;
   readonly snapshot: MemoryAnchorSnapshot | undefined;
+  readonly skipWorktreePaths: ReadonlySet<string>;
   readonly findings: MemoryLintFinding[];
 }): void {
-  const { entry, worktreePath, anchorRaw, anchorRef, snapshot, findings } = args;
+  const { entry, worktreePath, anchorRaw, anchorRef, snapshot, skipWorktreePaths, findings } = args;
   const file = readAnchorTargetFile(worktreePath, anchorRef);
   if (file.status === "missing") {
+    const normalizedRel = anchorRef.replace(/\\/g, "/").replace(/^\.\//, "");
+    if (skipWorktreePaths.has(normalizedRel)) {
+      findings.push({
+        entryId: entry.entryId,
+        title: entry.title,
+        tier: entry.tier,
+        state: entry.state,
+        code: "SPARSE_EXCLUDED",
+        severity: "info",
+        anchor: anchorRaw,
+        message: `Document anchor "${anchorRaw}" points to a sparse-checkout excluded path ("${normalizedRel}"); content check skipped (fail-closed verification gates still apply).`,
+      });
+      return;
+    }
     findings.push({
       entryId: entry.entryId,
       title: entry.title,
@@ -353,6 +405,17 @@ export function lintScopedMemories(
     const trackedFiles = entries.some((entry) => entry.pathGlobs.length > 0)
       ? listTrackedFiles(bound.worktreePath)
       : [];
+    const hasFileOrDocAnchor = entries.some((entry) =>
+      entry.evidenceAnchors.some(
+        (anchor) =>
+          anchor.kind === "file" ||
+          ((anchor.kind === "adr" || anchor.kind === "review") &&
+            isRepoRelativeDocAnchorRef(anchor.ref)),
+      ),
+    );
+    const skipWorktreePaths = hasFileOrDocAnchor
+      ? listSkipWorktreePaths(bound.worktreePath)
+      : new Set<string>();
     const findings: MemoryLintFinding[] = [];
 
     for (const entry of entries) {
@@ -367,6 +430,7 @@ export function lintScopedMemories(
             anchorRaw: anchor.raw,
             anchorRef: anchor.ref,
             snapshot,
+            skipWorktreePaths,
             findings,
           });
           continue;
@@ -382,6 +446,7 @@ export function lintScopedMemories(
             anchorRaw: anchor.raw,
             anchorRef: anchor.ref,
             snapshot,
+            skipWorktreePaths,
             findings,
           });
         }

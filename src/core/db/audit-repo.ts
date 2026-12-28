@@ -30,6 +30,48 @@ import type {
   TaskRecord,
 } from "./types.js";
 
+export interface AuditEventQueryOptions {
+  readonly limit?: number;
+  readonly sinceSeq?: number;
+  readonly order?: "asc" | "desc";
+}
+
+const MAX_AUDIT_EVENT_QUERY_LIMIT = 10_000;
+
+function appendAuditQueryWindow(
+  where: string[],
+  params: Array<string | number>,
+  options?: AuditEventQueryOptions,
+): string {
+  if (options?.sinceSeq !== undefined) {
+    if (!Number.isSafeInteger(options.sinceSeq) || options.sinceSeq < 0) {
+      throw new StoreError(
+        "INVALID_AUDIT_QUERY",
+        `sinceSeq must be a non-negative safe integer, got ${String(options.sinceSeq)}`,
+      );
+    }
+    where.push("seq > ?");
+    params.push(options.sinceSeq);
+  }
+  const orderSql = options?.order === "desc" ? "DESC" : "ASC";
+  let limitSql = "";
+  if (options?.limit !== undefined) {
+    if (
+      !Number.isSafeInteger(options.limit) ||
+      options.limit < 1 ||
+      options.limit > MAX_AUDIT_EVENT_QUERY_LIMIT
+    ) {
+      throw new StoreError(
+        "INVALID_AUDIT_QUERY",
+        `limit must be an integer between 1 and ${MAX_AUDIT_EVENT_QUERY_LIMIT}, got ${String(options.limit)}`,
+      );
+    }
+    limitSql = " LIMIT ?";
+    params.push(options.limit);
+  }
+  return `ORDER BY seq ${orderSql}${limitSql}`;
+}
+
 /**
  * Shared low-level DB primitives (append-only audit log, idempotency lookup,
  * and project/scope-checked entity loaders) composed by all domain repositories.
@@ -47,9 +89,10 @@ export class StoreCore {
     scopeId: string,
     entityId?: string,
     entityType?: AuditEventRecord["entityType"],
+    options?: AuditEventQueryOptions,
   ): AuditEventRecord[] {
     const where = ["project_id = ?", "scope_id = ?"];
-    const params: string[] = [projectId, scopeId];
+    const params: Array<string | number> = [projectId, scopeId];
     if (entityId) {
       where.push("entity_id = ?");
       params.push(entityId);
@@ -58,8 +101,9 @@ export class StoreCore {
       where.push("entity_type = ?");
       params.push(entityType);
     }
+    const suffix = appendAuditQueryWindow(where, params, options);
     return this.db
-      .all(`SELECT * FROM audit_events WHERE ${where.join(" AND ")} ORDER BY seq ASC`, params)
+      .all(`SELECT * FROM audit_events WHERE ${where.join(" AND ")} ${suffix}`, params)
       .map(mapAuditEventRow);
   }
 
@@ -68,9 +112,10 @@ export class StoreCore {
     projectId: string,
     entityId?: string,
     entityType?: AuditEventRecord["entityType"],
+    options?: AuditEventQueryOptions,
   ): AuditEventRecord[] {
     const where = ["project_id = ?"];
-    const params: string[] = [projectId];
+    const params: Array<string | number> = [projectId];
     if (entityId) {
       where.push("entity_id = ?");
       params.push(entityId);
@@ -79,14 +124,16 @@ export class StoreCore {
       where.push("entity_type = ?");
       params.push(entityType);
     }
+    const suffix = appendAuditQueryWindow(where, params, options);
     return this.db
-      .all(`SELECT * FROM audit_events WHERE ${where.join(" AND ")} ORDER BY seq ASC`, params)
+      .all(`SELECT * FROM audit_events WHERE ${where.join(" AND ")} ${suffix}`, params)
       .map(mapAuditEventRow);
   }
 
   findIdempotentEventWithPayload<T>(
     idempotencyKey: string | null,
     expectedFingerprint: string,
+    compatibleFingerprints?: readonly string[],
   ): (MutationResult<T> & { readonly payloadJson: string }) | undefined {
     if (!idempotencyKey) {
       return undefined;
@@ -98,7 +145,13 @@ export class StoreCore {
       return undefined;
     }
     const event = mapAuditEventRow(row);
-    if (event.requestFingerprint !== expectedFingerprint) {
+    const matchesPrimary = event.requestFingerprint === expectedFingerprint;
+    const matchesCompat =
+      !matchesPrimary &&
+      event.requestFingerprint !== null &&
+      Array.isArray(compatibleFingerprints) &&
+      compatibleFingerprints.includes(event.requestFingerprint);
+    if (!matchesPrimary && !matchesCompat) {
       throw new IdempotencyConflictError(idempotencyKey);
     }
     if (!event.afterJson) {
@@ -118,8 +171,13 @@ export class StoreCore {
   findIdempotentEvent<T>(
     idempotencyKey: string | null,
     expectedFingerprint: string,
+    compatibleFingerprints?: readonly string[],
   ): MutationResult<T> | undefined {
-    const found = this.findIdempotentEventWithPayload<T>(idempotencyKey, expectedFingerprint);
+    const found = this.findIdempotentEventWithPayload<T>(
+      idempotencyKey,
+      expectedFingerprint,
+      compatibleFingerprints,
+    );
     if (!found) {
       return undefined;
     }

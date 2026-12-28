@@ -19,6 +19,7 @@ import {
 import {
   APPROVAL_ACTIONS,
   DEFAULT_APPROVAL_TTL_MS,
+  MAX_ACTIVE_PENDING_APPROVALS_PER_PROJECT,
   MAX_APPROVAL_TTL_MS,
   type ActorContext,
   type ActorType,
@@ -924,9 +925,6 @@ export class ApprovalRepository {
     if (scopeId !== null && scopeId.trim().length === 0) {
       failApprovalPayload(input.action, "scopeId must be a non-empty string when provided");
     }
-    const now = input.now ?? new Date();
-    const nowIso = now.toISOString();
-    const expiresAtIso = new Date(now.getTime() + ttlMs).toISOString();
     const details = input.details.map((line) => line.trim());
 
     type TxOutcome =
@@ -934,6 +932,12 @@ export class ApprovalRepository {
       | { readonly kind: "throw"; readonly error: Error };
 
     const outcome: TxOutcome = this.#core.db.transaction(() => {
+      // Sample clock AFTER acquiring BEGIN IMMEDIATE write lock so lock waits crossing TTL
+      // never reuse an expired ticket or miscount expired tickets against the queue cap.
+      const now = input.now ?? input.clock?.() ?? new Date();
+      const nowIso = now.toISOString();
+      const expiresAtIso = new Date(now.getTime() + ttlMs).toISOString();
+
       const project = this.#core.requireProject(input.projectId);
       if (project.workspaceId !== workspaceId) {
         throw new StoreError(
@@ -1018,13 +1022,65 @@ export class ApprovalRepository {
         );
       }
 
-      const shortCode = this.#allocateShortCode(input.projectId);
       const actionHash = computeApprovalActionHash({
         projectId: input.projectId,
         scopeId,
         action: input.action,
         payloadJson,
       });
+
+      // C02: idempotently reuse an active (non-expired) pending ticket with identical
+      // (project, scope, action, action_hash) before enforcing the active-pending queue cap.
+      // Note: current APPROVAL_ACTIONS all require a non-null scopeId; the `scope_id IS NULL`
+      // branch is a defensive reservation for future project-level approvals.
+      const existingPendingRow =
+        scopeId === null
+          ? this.#core.db.get<Record<string, unknown>>(
+              `SELECT * FROM approval_requests
+               WHERE project_id = ? AND scope_id IS NULL AND action = ? AND action_hash = ?
+                 AND state = 'pending' AND expires_at > ?
+               ORDER BY created_at DESC LIMIT 1`,
+              [input.projectId, input.action, actionHash, nowIso],
+            )
+          : this.#core.db.get<Record<string, unknown>>(
+              `SELECT * FROM approval_requests
+               WHERE project_id = ? AND scope_id = ? AND action = ? AND action_hash = ?
+                 AND state = 'pending' AND expires_at > ?
+               ORDER BY created_at DESC LIMIT 1`,
+              [input.projectId, scopeId, input.action, actionHash, nowIso],
+            );
+      if (existingPendingRow) {
+        const existingRecord = mapApprovalRow(existingPendingRow, now);
+        const origEvent = this.#core.db.get<{ event_id: string }>(
+          `SELECT event_id FROM audit_events
+           WHERE project_id = ? AND entity_type = 'approval' AND entity_id = ?
+             AND event_type = 'approval.requested'
+           ORDER BY seq ASC LIMIT 1`,
+          [input.projectId, existingRecord.requestId],
+        );
+        return {
+          kind: "result",
+          value: {
+            record: existingRecord,
+            eventId: origEvent?.event_id ?? `reused:${existingRecord.requestId}`,
+            replayed: true,
+          },
+        };
+      }
+
+      const activePendingRow = this.#core.db.get<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt FROM approval_requests
+         WHERE project_id = ? AND state = 'pending' AND expires_at > ?`,
+        [input.projectId, nowIso],
+      );
+      if (Number(activePendingRow?.cnt ?? 0) >= MAX_ACTIVE_PENDING_APPROVALS_PER_PROJECT) {
+        throw new StoreError(
+          "APPROVAL_QUEUE_FULL",
+          `Project has reached the maximum of ${MAX_ACTIVE_PENDING_APPROVALS_PER_PROJECT} active pending approval requests. Approve, reject, or wait for existing tickets to expire before queuing more.`,
+        );
+      }
+
+      const shortCode = this.#allocateShortCode(input.projectId);
       const detailsJson = stableJson(canonicalDetails);
       const contentHash = computeApprovalContentHash({
         requestId,
@@ -1109,6 +1165,29 @@ export class ApprovalRepository {
       throw outcome.error;
     }
     return outcome.value;
+  }
+
+  /** Strictly read-only COUNT(*) of prior rejected tickets sharing an action_hash. */
+  countRejectedApprovalsByActionHash(
+    projectId: string,
+    actionHash: string,
+    excludeRequestId?: string,
+  ): number {
+    if (!this.hasApprovalRequestsTable()) {
+      return 0;
+    }
+    const row = excludeRequestId
+      ? this.#core.db.get<{ cnt: number }>(
+          `SELECT COUNT(*) AS cnt FROM approval_requests
+           WHERE project_id = ? AND action_hash = ? AND state = 'rejected' AND request_id != ?`,
+          [projectId, actionHash, excludeRequestId],
+        )
+      : this.#core.db.get<{ cnt: number }>(
+          `SELECT COUNT(*) AS cnt FROM approval_requests
+           WHERE project_id = ? AND action_hash = ? AND state = 'rejected'`,
+          [projectId, actionHash],
+        );
+    return Number(row?.cnt ?? 0);
   }
 
   /** Strictly read-only; never flips `state` on expiry (returns `effectiveState` instead). */

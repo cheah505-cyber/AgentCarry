@@ -3,6 +3,7 @@ import { parseArgs } from "node:util";
 import { listScopedAuditEvents, listScopedScopes } from "../../core/index.js";
 import {
   emitInvalidArgsError,
+  parsePositiveIntFlag,
   rejectEmptyStringFlags,
   sanitizeCliErrorMessage,
   sanitizeTerminalInline,
@@ -11,13 +12,16 @@ import {
 } from "../shared.js";
 
 const EVENTS_HELP_TEXT = `Usage:
-  ac events [--jsonl] [--all-scopes] [--json] [common]
+  ac events [--jsonl] [--all-scopes] [--limit <n>] [--since-seq <n>] [--task <taskId>] [--json] [common]
 
 Read-only sanitized audit event history for the bound scope (or whole project with --all-scopes).
 
 Options:
   --jsonl                  Emit one JSON event per line (JSON Lines)
   --all-scopes             Include all scopes in the bound project (default: current bound scope only)
+  --limit <n>              Return at most <n> events (1..9999; default: all matching events)
+  --since-seq <n>          Return only events with seq > <n> (non-negative integer cursor)
+  --task <taskId>          Filter events to a specific task ID
   --json                   Emit one machine-readable JSON object
   --cwd <path>             Target directory inside an initialized Git repository
   --home <path>            Override AgentCarry home directory
@@ -47,6 +51,9 @@ export function handleEventsCommand(args: readonly string[], io: CliIo): number 
         jsonl: { type: "boolean", default: false },
         json: { type: "boolean", default: false },
         "all-scopes": { type: "boolean", default: false },
+        limit: { type: "string" },
+        "since-seq": { type: "string" },
+        task: { type: "string" },
         cwd: { type: "string" },
         home: { type: "string" },
         help: { type: "boolean", short: "h", default: false },
@@ -59,18 +66,47 @@ export function handleEventsCommand(args: readonly string[], io: CliIo): number 
     io.stdout(EVENTS_HELP_TEXT);
     return 0;
   }
-  if (rejectEmptyStringFlags(parsed.values, ["cwd", "home"], io)) {
+  if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "limit", "since-seq", "task"], io)) {
     return 2;
   }
   if (parsed.values.jsonl === true && parsed.values.json === true) {
     io.stderr(`Cannot pass both --jsonl and --json\n`);
     return 2;
   }
+  let limit: number | undefined;
+  if (typeof parsed.values.limit === "string") {
+    const parsedLimit = parsePositiveIntFlag(parsed.values.limit, "limit", io);
+    if (parsedLimit === null || parsedLimit > 9999) {
+      if (parsedLimit !== null) {
+        io.stderr(`Invalid --limit: must be between 1 and 9999\n`);
+      }
+      return 2;
+    }
+    limit = parsedLimit;
+  }
+  let sinceSeq: number | undefined;
+  if (typeof parsed.values["since-seq"] === "string") {
+    const rawSeq = parsed.values["since-seq"].trim();
+    if (!/^\d+$/.test(rawSeq)) {
+      io.stderr(`Invalid --since-seq: must be a non-negative integer\n`);
+      return 2;
+    }
+    const parsedSeq = Number(rawSeq);
+    if (!Number.isSafeInteger(parsedSeq)) {
+      io.stderr(`Invalid --since-seq: must be a safe non-negative integer\n`);
+      return 2;
+    }
+    sinceSeq = parsedSeq;
+  }
+  const taskId = typeof parsed.values.task === "string" ? parsed.values.task : undefined;
   try {
     const result = listScopedAuditEvents({
       ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
       ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
       allScopes: parsed.values["all-scopes"] === true,
+      ...(limit !== undefined ? { limit } : {}),
+      ...(sinceSeq !== undefined ? { sinceSeq } : {}),
+      ...(taskId !== undefined ? { taskId } : {}),
     });
     if (parsed.values.jsonl) {
       for (const event of result.events) {
@@ -91,6 +127,19 @@ export function handleEventsCommand(args: readonly string[], io: CliIo): number 
     for (const event of result.events) {
       io.stdout(
         `#${event.seq} ${sanitizeTerminalInline(event.createdAt)} scope=${event.scopeId ? sanitizeTerminalInline(event.scopeId) : "-"} ${sanitizeTerminalInline(event.eventType)} entity=${sanitizeTerminalInline(event.entityType)}:${sanitizeTerminalInline(event.entityId)} rev=${event.entityRevision} actor=${sanitizeTerminalInline(event.actorType)}:${sanitizeTerminalInline(event.actorId)} payload=${summarizeHistoryPayload(event.payload)}\n`,
+      );
+    }
+    if (result.hasMore && result.nextSinceSeq !== null) {
+      const safeTaskFlag =
+        taskId !== undefined && /^[A-Za-z0-9._:-]{1,64}$/.test(taskId)
+          ? ` --task ${taskId}`
+          : "";
+      const taskNote =
+        taskId !== undefined && safeTaskFlag === ""
+          ? " (keep your original --task filter)"
+          : "";
+      io.stdout(
+        `... more events available; continue with: ac events --since-seq ${result.nextSinceSeq}${limit !== undefined ? ` --limit ${limit}` : ""}${safeTaskFlag}${result.allScopes ? " --all-scopes" : ""}${taskNote}\n`,
       );
     }
     return 0;

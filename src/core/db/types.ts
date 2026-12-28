@@ -93,6 +93,8 @@ export type ApprovalAction = (typeof APPROVAL_ACTIONS)[number];
 export const DEFAULT_APPROVAL_TTL_MS = 300_000;
 /** Hard ceiling so a ticket can never be parked indefinitely (5 min default, 15 min max). */
 export const MAX_APPROVAL_TTL_MS = 900_000;
+/** Hard cap on active (non-expired) pending approval tickets per project (C02). */
+export const MAX_ACTIVE_PENDING_APPROVALS_PER_PROJECT = 32;
 
 export const MAX_HANDOFF_TOKENS = 500;
 export const MAX_HANDOFF_BYTES = 16 * 1024;
@@ -308,6 +310,8 @@ export interface CreateApprovalRequestInput {
   readonly ttlMs?: number;
   readonly actor: ActorContext;
   readonly now?: Date;
+  /** Optional dynamic clock sampled AFTER acquiring the BEGIN IMMEDIATE write lock. */
+  readonly clock?: () => Date;
 }
 
 export type ApprovalResolutionDecision = "approve" | "reject";

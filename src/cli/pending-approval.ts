@@ -28,9 +28,18 @@ function describeApprovalQueueError(error: unknown): string {
   return typeof code === "string" ? `${code}: ${message}` : message;
 }
 
-export function formatPendingApprovalNotice(record: ApprovalRequestRecord): string {
-  const ttlMinutes = Math.max(1, Math.round((Date.parse(record.expiresAt) - Date.parse(record.createdAt)) / 60_000));
-  return `PENDING_HUMAN_APPROVAL (code=${record.shortCode}, expires=${ttlMinutes}m): run "ac approve ${record.shortCode}" in your terminal, "ac approvals watch --dialog", or approve in "ac ui --enable-approvals". [request_id=${record.requestId} action_hash=${record.actionHash}; wait read-only via "ac approvals wait ${record.requestId} --timeout-sec 20 --json"]`;
+export function formatPendingApprovalNotice(
+  record: ApprovalRequestRecord,
+  now: Date = new Date(),
+): string {
+  const remainingMs = Math.max(0, Date.parse(record.expiresAt) - now.getTime());
+  const expiryLabel =
+    remainingMs === 0
+      ? "0s"
+      : remainingMs < 60_000
+        ? `${Math.max(1, Math.ceil(remainingMs / 1000))}s`
+        : `${Math.max(1, Math.round(remainingMs / 60_000))}m`;
+  return `PENDING_HUMAN_APPROVAL (code=${record.shortCode}, expires=${expiryLabel}): run "ac approve ${record.shortCode}" in your terminal, "ac approvals watch --dialog", or approve in "ac ui --enable-approvals". [request_id=${record.requestId} action_hash=${record.actionHash}; wait read-only via "ac approvals wait ${record.requestId} --timeout-sec 20 --json"]`;
 }
 
 /**
@@ -103,7 +112,7 @@ export function enqueuePendingApproval(args: {
   try {
     runMigrations(db);
     const store = new AgentCarryStore(db);
-    const { record } = store.createApprovalRequest({
+    const { record, replayed } = store.createApprovalRequest({
       projectId: bound.projectId,
       scopeId: bound.scopeId,
       action: request.action,
@@ -113,7 +122,22 @@ export function enqueuePendingApproval(args: {
       ttlMs,
       actor: requester,
     });
+    const priorRejectedCount = store.countRejectedApprovalsByActionHash(
+      bound.projectId,
+      record.actionHash,
+      record.requestId,
+    );
     io.stderr(`${formatPendingApprovalNotice(record)}\n`);
+    if (replayed) {
+      io.stderr(
+        `Note: reused existing active pending approval ticket ${record.shortCode} (${record.requestId}) with identical action_hash.\n`,
+      );
+    }
+    if (priorRejectedCount > 0) {
+      io.stderr(
+        `Note: ${priorRejectedCount} prior request(s) with the same action_hash were rejected; verify preconditions changed before approving.\n`,
+      );
+    }
     return record;
   } catch (error) {
     io.stderr(`ac approval queue failed: ${describeApprovalQueueError(error)}\n`);
