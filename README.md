@@ -8,6 +8,7 @@
 [![npm version](https://img.shields.io/npm/v/@agentcarry/cli)](https://www.npmjs.com/package/@agentcarry/cli)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D24.0.0-339933?logo=node.js&logoColor=white)](https://github.com/cheah505-cyber/AgentCarry/blob/main/package.json)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/cheah505-cyber/AgentCarry/blob/main/LICENSE)
+[![Glama MCP Server](https://img.shields.io/badge/Glama-MCP%20Server-6C5CE7)](https://glama.ai/mcp/servers/cheah505-cyber/AgentCarry)
 
 **Pick up where your coding agent left off when you switch tools — and never take "done" on faith.**
 
