@@ -4,11 +4,13 @@ import { parseArgs } from "node:util";
 
 import {
   AgentCarryStore,
+  ScopeNotInitializedError,
   approvalRecordContainsSecret,
   escapeVisibleControlChars,
   exportProjectIndex,
   getProjectIndexRelativePath,
   openNodeSqliteAdapter,
+  readExistingManifest,
   redactApprovalRecordForRead,
   resolveAgentCarryHome,
   resolveBoundScope,
@@ -632,6 +634,26 @@ function rebindAndVerifyProjectScope(args: {
     }
     return { ok: true, bound: liveBound };
   } catch (error) {
+    if (error instanceof ScopeNotInitializedError) {
+      // Distinguish a tampered/replaced project_id in the live manifest (deterministic mismatch)
+      // from transient scope unavailability (e.g. manifest momentarily absent during git checkout).
+      try {
+        const liveManifest = readExistingManifest(args.project.canonicalRootPath);
+        if (
+          liveManifest &&
+          (liveManifest.manifest.projectId !== args.project.projectId ||
+            liveManifest.manifest.projectId !== args.record.projectId)
+        ) {
+          return {
+            ok: false,
+            kind: "mismatch",
+            reason: `APPROVAL_SCOPE_MISMATCH: live repository at "${sanitizeTerminalInline(args.project.canonicalRootPath)}" has project_id "${sanitizeTerminalInline(liveManifest.manifest.projectId)}", expected "${args.record.projectId}"`,
+          };
+        }
+      } catch {
+        // Fall through to transient (fail-closed + backed off).
+      }
+    }
     return {
       ok: false,
       kind: "transient",
@@ -639,6 +661,8 @@ function rebindAndVerifyProjectScope(args: {
     };
   }
 }
+
+const TRANSIENT_MAX_BACKOFF_POLLS = 16;
 
 function runWatchFlow(args: {
   readonly io: CliIo;
@@ -678,8 +702,11 @@ function runWatchFlow(args: {
   const runner = io.dialogRunner ?? defaultDialogRunner;
   const sleep = io.watchSleep ?? sleepSyncMs;
   const seen = new Set<string>();
+  const transientDeferredUntil = new Map<string, number>();
+  const transientAttempts = new Map<string, number>();
   for (let polls = 1; ; polls += 1) {
     const now = io.now ? io.now() : new Date();
+    const activeKeys = new Set<string>();
     const candidates: Array<{
       readonly record: ApprovalRequestRecord;
       readonly bound: BoundScopeResolution | null;
@@ -688,16 +715,35 @@ function runWatchFlow(args: {
     if (args.allProjects) {
       for (const item of discoverPendingTicketsAcrossProjects(args.homeDir, now)) {
         const seenKey = `${item.project.projectId}:${item.record.requestId}`;
-        if (!seen.has(seenKey)) {
-          candidates.push({ record: item.record, bound: null, project: item.project });
+        activeKeys.add(seenKey);
+        if (seen.has(seenKey)) {
+          continue;
         }
+        const retryAt = transientDeferredUntil.get(seenKey);
+        if (retryAt !== undefined) {
+          if (polls < retryAt) {
+            continue;
+          }
+          transientDeferredUntil.delete(seenKey);
+        }
+        candidates.push({ record: item.record, bound: null, project: item.project });
       }
     } else {
       for (const record of listTickets(singleBound!, false, now)) {
         const seenKey = `${singleBound!.projectId}:${record.requestId}`;
-        if (record.effectiveState === "pending" && !seen.has(seenKey)) {
+        if (record.effectiveState !== "pending") {
+          continue;
+        }
+        activeKeys.add(seenKey);
+        if (!seen.has(seenKey)) {
           candidates.push({ record, bound: singleBound! });
         }
+      }
+    }
+    for (const key of transientAttempts.keys()) {
+      if (!activeKeys.has(key)) {
+        transientDeferredUntil.delete(key);
+        transientAttempts.delete(key);
       }
     }
 
@@ -708,6 +754,15 @@ function runWatchFlow(args: {
       const seenKey = `${record.projectId}:${record.requestId}`;
       const markSeen = (): void => {
         seen.add(seenKey);
+        transientDeferredUntil.delete(seenKey);
+        transientAttempts.delete(seenKey);
+      };
+      const deferTransient = (reason: string): void => {
+        const attempts = (transientAttempts.get(seenKey) ?? 0) + 1;
+        transientAttempts.set(seenKey, attempts);
+        const backoffPolls = Math.min(TRANSIENT_MAX_BACKOFF_POLLS, 2 ** attempts);
+        transientDeferredUntil.set(seenKey, polls + backoffPolls);
+        io.stderr(`Deferred ${record.shortCode} (${reason}); will retry in ${backoffPolls} polls.\n`);
       };
 
       let targetBound: BoundScopeResolution;
@@ -723,7 +778,7 @@ function runWatchFlow(args: {
             markSeen();
             io.stderr(`Skipped ${record.shortCode} (${verified.reason}); will not re-prompt this session.\n`);
           } else {
-            io.stderr(`Deferred ${record.shortCode} (${verified.reason}); will retry next poll.\n`);
+            deferTransient(verified.reason);
           }
           continue;
         }
@@ -794,7 +849,7 @@ function runWatchFlow(args: {
             markSeen();
             io.stderr(`Skipped ${record.shortCode} (${postPromptVerify.reason}); will not re-prompt this session.\n`);
           } else {
-            io.stderr(`Deferred ${record.shortCode} (${postPromptVerify.reason}); will retry next poll.\n`);
+            deferTransient(postPromptVerify.reason);
           }
           continue;
         }

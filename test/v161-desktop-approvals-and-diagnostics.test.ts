@@ -460,7 +460,7 @@ describe("v1.6.1 Stage 2: cross-project watch --all --dialog, prime pending appr
         1,
       );
 
-      // M-1 (transient rebind error): temporarily rename manifest on poll 1, restore before poll 2 -> retries and succeeds via terminal fallback.
+      // M-1 (transient rebind error): temporarily rename manifest on poll 1, restore before poll 3 -> backs off poll 2, retries on poll 3 and succeeds via terminal fallback.
       const manifestPath = join(repoDir, ".agentcarry", "project.toml");
       const manifestBackup = readFileSync(manifestPath, "utf8");
       rmSync(manifestPath);
@@ -472,7 +472,7 @@ describe("v1.6.1 Stage 2: cross-project watch --all --dialog, prime pending appr
           promptCalls += 1;
           return "y";
         },
-        watchPollLimit: 2,
+        watchPollLimit: 3,
         watchSleep: () => {
           sleepCalls += 1;
           if (sleepCalls === 1) {
@@ -481,8 +481,8 @@ describe("v1.6.1 Stage 2: cross-project watch --all --dialog, prime pending appr
         },
       });
       assert.equal(runCli(["approvals", "watch", "--all", "--home", acHome], retryCap.io), 0);
-      assert.match(retryCap.stderr(), /will retry next poll/);
-      assert.equal(promptCalls, 1, "expected retry on poll 2 after transient manifest absence");
+      assert.match(retryCap.stderr(), /will retry in 2 polls/);
+      assert.equal(promptCalls, 1, "expected retry on poll 3 after transient manifest absence backoff");
       assert.match(retryCap.stderr(), /\[Project: repo-gap \|/);
 
       // Post-prompt TOCTOU: tamper manifest INSIDE dialogRunner callback -> must refuse to resolve.
@@ -616,5 +616,107 @@ describe("v1.6.1 Stage 2: cross-project watch --all --dialog, prime pending appr
     } finally {
       rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
+  });
+
+  it("M-2 regression: transient backoff and tampered project_id mismatch prevent multi-project starvation and stderr spam under --max-per-poll 1", () => {
+    const runStarvationCase = (mode: "transient" | "mismatch"): void => {
+      const root = mkdtempSync(join(tmpdir(), `ac-v161-m2-${mode}-`));
+      const acHome = join(root, "ac-home");
+      try {
+        const repoA = createTempGitRepo(root, "repo-a");
+        const repoB = createTempGitRepo(root, "repo-b");
+        const initA = initProject({ cwd: repoA, homeDir: acHome, slug: "repo-a" });
+        const initB = initProject({ cwd: repoB, homeDir: acHome, slug: "repo-b" });
+
+        for (const [repo, id] of [
+          [repoA, "T-M2-A"],
+          [repoB, "T-M2-B"],
+        ] as const) {
+          const q = makeCaptureIo({ isInteractiveTty: false });
+          assert.equal(
+            runCli(
+              [
+                "task",
+                "add",
+                `Task ${id}`,
+                "--id",
+                id,
+                "--acceptance",
+                "node -v",
+                "--human-approved-policy",
+                "--cwd",
+                repo,
+                "--home",
+                acHome,
+              ],
+              q.io,
+            ),
+            1,
+          );
+        }
+
+        // Determine which project sorts first in ~/.agentcarry/projects/ and break THAT project.
+        const firstProjectId = [initA.projectId, initB.projectId].sort()[0]!;
+        const firstIsA = firstProjectId === initA.projectId;
+        const brokenRepo = firstIsA ? repoA : repoB;
+        const healthySlug = firstIsA ? "repo-b" : "repo-a";
+        const manifestPath = join(brokenRepo, ".agentcarry", "project.toml");
+        const originalManifest = readFileSync(manifestPath, "utf8");
+        if (mode === "transient") {
+          rmSync(manifestPath);
+        } else {
+          writeFileSync(
+            manifestPath,
+            originalManifest.replace(/project_id\s*=\s*"[^"]+"/, 'project_id = "ac_proj_tampered_unregistered"'),
+            "utf8",
+          );
+        }
+
+        const fakeBin = join(root, "fake-bin");
+        mkdirSync(fakeBin, { recursive: true });
+        writeFileSync(join(fakeBin, "zenity"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+
+        const promptedTexts: string[] = [];
+        const watchCap = makeCaptureIo({
+          isInteractiveTty: true,
+          dialogEnvironment: { platform: "linux", display: ":0", waylandDisplay: undefined, path: fakeBin },
+          dialogRunner: (_binary, args) => {
+            const idx = args.indexOf("--text");
+            promptedTexts.push(args[idx + 1] ?? "");
+            return { status: 0 };
+          },
+          watchPollLimit: 6,
+          watchSleep: () => {},
+        });
+        assert.equal(
+          runCli(["approvals", "watch", "--all", "--dialog", "--max-per-poll", "1", "--home", acHome], watchCap.io),
+          0,
+        );
+
+        // Healthy project MUST be reached and approved without starvation even at maxPerPoll=1.
+        assert.equal(
+          promptedTexts.filter((t) => t.startsWith(`Project: ${healthySlug} (`)).length,
+          1,
+          `healthy project ${healthySlug} must not be starved in mode=${mode}`,
+        );
+        const err = watchCap.stderr();
+        if (mode === "mismatch") {
+          // Tampered unregistered project_id is classified as permanent mismatch (logged once, never retried).
+          assert.equal((err.match(/will not re-prompt this session/g) ?? []).length, 1);
+          assert.equal((err.match(/will retry in/g) ?? []).length, 0);
+        } else {
+          // Transient failure backs off exponentially (poll 1 -> +2 -> poll 3 -> +4 -> poll 7; 2 logs in 6 polls).
+          const retries = err.match(/will retry in \d+ polls/g) ?? [];
+          assert.equal(retries.length, 2, `expected exponential backoff (2 retries in 6 polls), got: ${err}`);
+          assert.match(err, /will retry in 2 polls/);
+          assert.match(err, /will retry in 4 polls/);
+        }
+      } finally {
+        rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+      }
+    };
+
+    runStarvationCase("transient");
+    runStarvationCase("mismatch");
   });
 });
