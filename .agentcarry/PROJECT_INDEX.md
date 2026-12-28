@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=27adbbd918e2a321461f51da4e0e228025a970773af6d1324bb08fd1c8ce54bb -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=10492eee3723ae7950f2e16df41ca8ff0859ba6248fb814cfc0d49aa1fc1a70c -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -22,8 +22,8 @@
 - [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_c96a0b6b-d49f-4a3d-952a-fc2c54d8f057` (from: `cli:local`)
-- next_first_action: After v1.6.1 3-OS CI passes and GitHub/npm release completes, evaluate Stage 3 ADOPTION-RISK-P1-P3 (monorepo scope/lockfile isolation and 100k+ file fingerprint benchmarks).
+- handoff_id: `hoff_e67ca57a-9cc6-42a3-81ce-c4efc69ff182` (from: `cli:local`)
+- next_first_action: Choose next stage: (1) Stage 3 ADOPTION-RISK-P1-P3 (monorepo dir-scope/lockfile isolation & 100k+ file fingerprint perf), (2) Pi package / ecosystem sync for v1.6.1, or (3) clean up merged local branches and refresh PROJECT_INDEX.md.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
