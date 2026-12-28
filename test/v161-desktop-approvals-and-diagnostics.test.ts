@@ -6,12 +6,13 @@ import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
 
 import { runCli, type CliIo } from "../dist/cli/index.js";
-import type { DialogRunResult } from "../dist/cli/approval-dialog.js";
+import { buildDialogText, type DialogRunResult } from "../dist/cli/approval-dialog.js";
 import {
   DYNAMIC_BOUNDARY_MARKER,
   initProject,
   primeScope,
   runDoctor,
+  type ApprovalRequestRecord,
 } from "../dist/core/index.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
@@ -406,6 +407,212 @@ describe("v1.6.1 Stage 2: cross-project watch --all --dialog, prime pending appr
         symlinkReport.findings.some((f) => f.title.includes("Outdated official user-level AgentCarry SKILL.md")),
         false,
       );
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
+  });
+
+  it("audit gap closure (M-1, L-1, post-prompt TOCTOU, corrupt/symlink isolation, terminal fallback, dialog bounds, and low tokenBudget)", () => {
+    const root = mkdtempSync(join(tmpdir(), "ac-v161-audit-gaps-"));
+    const acHome = join(root, "ac-home");
+    try {
+      // L-1: ~/.agentcarry/projects as a regular file must NOT throw ENOTDIR.
+      const brokenHome = join(root, "broken-home");
+      mkdirSync(brokenHome, { recursive: true });
+      writeFileSync(join(brokenHome, "projects"), "not-a-dir", "utf8");
+      const brokenCap = makeCaptureIo({
+        isInteractiveTty: true,
+        watchPollLimit: 1,
+        watchSleep: () => {},
+      });
+      assert.equal(runCli(["approvals", "watch", "--all", "--home", brokenHome], brokenCap.io), 0);
+
+      // Build repo and queue ticket, plus corrupt DB + symlinked project dir inside acHome/projects.
+      const repoDir = createTempGitRepo(root, "repo-gap");
+      const init = initProject({ cwd: repoDir, homeDir: acHome, slug: "repo-gap" });
+      const projectsRoot = join(acHome, "projects");
+      const corruptDir = join(projectsRoot, "ac_proj_corrupt_001");
+      mkdirSync(corruptDir, { recursive: true });
+      writeFileSync(join(corruptDir, "state.db"), "not-sqlite-bytes", "utf8");
+      const symlinkTarget = join(root, "external-proj-dir");
+      mkdirSync(symlinkTarget, { recursive: true });
+      symlinkSync(symlinkTarget, join(projectsRoot, "ac_proj_symlink_001"));
+
+      const q1 = makeCaptureIo({ isInteractiveTty: false });
+      assert.equal(
+        runCli(
+          [
+            "task",
+            "add",
+            "Gap task 1",
+            "--id",
+            "T-GAP-1",
+            "--acceptance",
+            "node -v",
+            "--human-approved-policy",
+            "--cwd",
+            repoDir,
+            "--home",
+            acHome,
+          ],
+          q1.io,
+        ),
+        1,
+      );
+
+      // M-1 (transient rebind error): temporarily rename manifest on poll 1, restore before poll 2 -> retries and succeeds via terminal fallback.
+      const manifestPath = join(repoDir, ".agentcarry", "project.toml");
+      const manifestBackup = readFileSync(manifestPath, "utf8");
+      rmSync(manifestPath);
+      let sleepCalls = 0;
+      let promptCalls = 0;
+      const retryCap = makeCaptureIo({
+        isInteractiveTty: true,
+        promptInteractiveLine: () => {
+          promptCalls += 1;
+          return "y";
+        },
+        watchPollLimit: 2,
+        watchSleep: () => {
+          sleepCalls += 1;
+          if (sleepCalls === 1) {
+            writeFileSync(manifestPath, manifestBackup, "utf8");
+          }
+        },
+      });
+      assert.equal(runCli(["approvals", "watch", "--all", "--home", acHome], retryCap.io), 0);
+      assert.match(retryCap.stderr(), /will retry next poll/);
+      assert.equal(promptCalls, 1, "expected retry on poll 2 after transient manifest absence");
+      assert.match(retryCap.stderr(), /\[Project: repo-gap \|/);
+
+      // Post-prompt TOCTOU: tamper manifest INSIDE dialogRunner callback -> must refuse to resolve.
+      const q2 = makeCaptureIo({ isInteractiveTty: false });
+      assert.equal(
+        runCli(
+          [
+            "task",
+            "add",
+            "Gap task 2",
+            "--id",
+            "T-GAP-2",
+            "--acceptance",
+            "node -v",
+            "--human-approved-policy",
+            "--cwd",
+            repoDir,
+            "--home",
+            acHome,
+          ],
+          q2.io,
+        ),
+        1,
+      );
+      const fakeBin = join(root, "fake-bin");
+      mkdirSync(fakeBin, { recursive: true });
+      writeFileSync(join(fakeBin, "zenity"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+      const toctouCap = makeCaptureIo({
+        isInteractiveTty: true,
+        dialogEnvironment: { platform: "linux", display: ":0", waylandDisplay: undefined, path: fakeBin },
+        dialogRunner: () => {
+          writeFileSync(
+            manifestPath,
+            manifestBackup.replace(/project_id\s*=\s*"[^"]+"/, 'project_id = "ac_proj_toctou_swap"'),
+            "utf8",
+          );
+          return { status: 0 };
+        },
+        watchPollLimit: 1,
+        watchSleep: () => {},
+      });
+      assert.equal(runCli(["approvals", "watch", "--all", "--dialog", "--home", acHome], toctouCap.io), 0);
+      assert.match(toctouCap.stderr(), /APPROVAL_SCOPE_MISMATCH/);
+      // Restore manifest and confirm T-GAP-2 was NOT created.
+      writeFileSync(manifestPath, manifestBackup, "utf8");
+      const listAfterToctou = makeCaptureIo();
+      assert.equal(runCli(["task", "list", "--cwd", repoDir, "--home", acHome], listAfterToctou.io), 0);
+      assert.doesNotMatch(listAfterToctou.stdout(), /T-GAP-2/);
+
+      // M-1 (dialog timeout message clarity): timeout maps to skip with clear non-misleading notice.
+      const timeoutCap = makeCaptureIo({
+        isInteractiveTty: true,
+        dialogEnvironment: { platform: "linux", display: ":0", waylandDisplay: undefined, path: fakeBin },
+        dialogRunner: () => ({ status: null, error: "ETIMEDOUT" }),
+        watchPollLimit: 1,
+        watchSleep: () => {},
+      });
+      assert.equal(runCli(["approvals", "watch", "--all", "--dialog", "--home", acHome], timeoutCap.io), 0);
+      assert.match(timeoutCap.stderr(), /not re-prompted this session; restart watch or run "ac approve/);
+
+      // Low tokenBudget: pendingApprovalNotice drops gracefully without evicting active_handoff.
+      const saveHandoff = makeCaptureIo();
+      assert.equal(
+        runCli(
+          [
+            "handoff",
+            "save",
+            "--done",
+            "Completed core step",
+            "--next",
+            "Continue next step",
+            "--cwd",
+            repoDir,
+            "--home",
+            acHome,
+          ],
+          saveHandoff.io,
+        ),
+        0,
+      );
+      const tightBase = primeScope({ cwd: repoDir, homeDir: acHome, tokenBudget: 2400 });
+      assert.equal(tightBase.pendingApprovalCount, 1);
+      // Set budget right above totalTokens minus pendingApprovalNotice so notice drops while active_handoff survives.
+      const tightBudget = Math.max(250, tightBase.totalTokens - 10);
+      const tightResult = primeScope({ cwd: repoDir, homeDir: acHome, tokenBudget: tightBudget });
+      assert.equal(tightResult.staticPrefixSha256, tightBase.staticPrefixSha256);
+      assert.equal(tightResult.activeHandoffDropped, false);
+      assert.ok(tightResult.totalTokens <= tightBudget);
+
+      // buildDialogText Bidi escaping & DIALOG_TEXT_TOO_LONG fail-closed.
+      const fakeRecord: ApprovalRequestRecord = {
+        requestId: "apr_test_01",
+        shortCode: "ABC123",
+        workspaceId: "local-default",
+        projectId: init.projectId,
+        scopeId: init.scopeId,
+        action: "task.add.acceptance_command",
+        summary: "Safe summary",
+        details: ["command=node -v"],
+        payloadJson: "{}",
+        actionHash: "a".repeat(64),
+        contentHash: "b".repeat(64),
+        schemaVersion: 10,
+        state: "pending",
+        effectiveState: "pending",
+        revision: 1,
+        requestedByActorType: "cli_unverified",
+        requestedByActorId: "cli:local",
+        sourceOrigin: "cli",
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        resolvedAt: null,
+        resolvedByActorType: null,
+        resolvedByActorId: null,
+        resolvedVia: null,
+        resolutionNote: null,
+      };
+      const bidiRes = buildDialogText(fakeRecord, new Date(), {
+        projectContext: { slug: "demo\u202Eslug", canonicalRootPath: "/tmp/repo\nfake" },
+      });
+      assert.equal(bidiRes.ok, true);
+      if (bidiRes.ok) {
+        assert.ok(!bidiRes.text.includes("\u202E"));
+        assert.ok(bidiRes.text.startsWith("Project: demo\\u202eslug (/tmp/repo\\nfake)\n"));
+      }
+      const tooLongRes = buildDialogText(fakeRecord, new Date(), {
+        projectContext: { slug: "demo", canonicalRootPath: `/${"x".repeat(2100)}` },
+      });
+      assert.deepEqual(tooLongRes, { ok: false, reason: "DIALOG_TEXT_TOO_LONG" });
     } finally {
       rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }

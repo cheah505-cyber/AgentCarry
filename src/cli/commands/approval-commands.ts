@@ -571,9 +571,14 @@ function discoverPendingTicketsAcrossProjects(
   if (!existsSync(projectsRoot)) {
     return [];
   }
-  const entries = readdirSync(projectsRoot, { withFileTypes: true }).sort((a, b) =>
-    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
-  );
+  let entries;
+  try {
+    entries = readdirSync(projectsRoot, { withFileTypes: true }).sort((a, b) =>
+      a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+    );
+  } catch {
+    return [];
+  }
   const discovered: DiscoveredWatchTicket[] = [];
   for (const entry of entries) {
     if (!entry.isDirectory() || entry.isSymbolicLink() || !SAFE_PROJECT_ID_RE.test(entry.name)) {
@@ -610,7 +615,9 @@ function rebindAndVerifyProjectScope(args: {
   readonly project: ProjectRecord;
   readonly record: ApprovalRequestRecord;
   readonly homeDir?: string;
-}): { readonly ok: true; readonly bound: BoundScopeResolution } | { readonly ok: false; readonly reason: string } {
+}):
+  | { readonly ok: true; readonly bound: BoundScopeResolution }
+  | { readonly ok: false; readonly kind: "mismatch" | "transient"; readonly reason: string } {
   try {
     const liveBound = resolveBoundScope({
       cwd: args.project.canonicalRootPath,
@@ -619,6 +626,7 @@ function rebindAndVerifyProjectScope(args: {
     if (liveBound.projectId !== args.project.projectId || liveBound.projectId !== args.record.projectId) {
       return {
         ok: false,
+        kind: "mismatch",
         reason: `APPROVAL_SCOPE_MISMATCH: live repository at "${sanitizeTerminalInline(args.project.canonicalRootPath)}" does not match ticket project "${args.record.projectId}"`,
       };
     }
@@ -626,6 +634,7 @@ function rebindAndVerifyProjectScope(args: {
   } catch (error) {
     return {
       ok: false,
+      kind: "transient",
       reason: `APPROVAL_SCOPE_MISMATCH: failed to re-bind "${sanitizeTerminalInline(args.project.canonicalRootPath)}" (${describeError(error)})`,
     };
   }
@@ -697,7 +706,9 @@ function runWatchFlow(args: {
     for (const item of batch) {
       const record = item.record;
       const seenKey = `${record.projectId}:${record.requestId}`;
-      seen.add(seenKey);
+      const markSeen = (): void => {
+        seen.add(seenKey);
+      };
 
       let targetBound: BoundScopeResolution;
       let projectContext: DialogProjectContext | undefined;
@@ -708,7 +719,12 @@ function runWatchFlow(args: {
           ...(args.homeDir !== undefined ? { homeDir: args.homeDir } : {}),
         });
         if (!verified.ok) {
-          io.stderr(`Skipped ${record.shortCode} (${verified.reason}).\n`);
+          if (verified.kind === "mismatch") {
+            markSeen();
+            io.stderr(`Skipped ${record.shortCode} (${verified.reason}); will not re-prompt this session.\n`);
+          } else {
+            io.stderr(`Deferred ${record.shortCode} (${verified.reason}); will retry next poll.\n`);
+          }
           continue;
         }
         targetBound = verified.bound;
@@ -723,6 +739,7 @@ function runWatchFlow(args: {
       // Secret gate runs unconditionally BEFORE backend/terminal branching so fallback mode
       // can never echo or approve a secret-tainted ticket.
       if (recordContainsSecret(record)) {
+        markSeen();
         const safe = redactApprovalRecordForRead(record);
         io.stderr(
           `Skipped ${safe.shortCode} (ticket contains secret-like content); refusing to display or approve.\n`,
@@ -730,6 +747,7 @@ function runWatchFlow(args: {
         continue;
       }
       let decision: WatchDecision;
+      let dialogUnavailableSkip = false;
       if (backend) {
         const textResult = buildDialogText(
           record,
@@ -744,6 +762,7 @@ function runWatchFlow(args: {
             `Skipped ${record.shortCode} (${reason}); inspect and approve via "ac approve ${record.shortCode}" or "ac ui --enable-approvals" with full content.\n`,
           );
           decision = "skip";
+          dialogUnavailableSkip = true;
         } else {
           decision = evaluateDialogResult(
             runner(backend.binary, buildDialogArgs(backend.backend, textResult.text)),
@@ -753,7 +772,14 @@ function runWatchFlow(args: {
         decision = promptWatchDecision(record, io, now, projectContext);
       }
       if (decision === "skip") {
-        io.stderr(`Skipped ${record.shortCode} (still pending).\n`);
+        markSeen();
+        if (!dialogUnavailableSkip) {
+          io.stderr(
+            backend
+              ? `Skipped ${record.shortCode} (not re-prompted this session; restart watch or run "ac approve ${record.shortCode}").\n`
+              : `Skipped ${record.shortCode} (still pending; not re-prompted this session — run "ac approve ${record.shortCode}").\n`,
+          );
+        }
         continue;
       }
       if (args.allProjects) {
@@ -764,11 +790,17 @@ function runWatchFlow(args: {
           ...(args.homeDir !== undefined ? { homeDir: args.homeDir } : {}),
         });
         if (!postPromptVerify.ok) {
-          io.stderr(`Skipped ${record.shortCode} (${postPromptVerify.reason}).\n`);
+          if (postPromptVerify.kind === "mismatch") {
+            markSeen();
+            io.stderr(`Skipped ${record.shortCode} (${postPromptVerify.reason}); will not re-prompt this session.\n`);
+          } else {
+            io.stderr(`Deferred ${record.shortCode} (${postPromptVerify.reason}); will retry next poll.\n`);
+          }
           continue;
         }
         targetBound = postPromptVerify.bound;
       }
+      markSeen();
       const outcome = resolveTicket({
         bound: targetBound,
         record,
