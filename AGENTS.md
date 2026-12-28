@@ -6,8 +6,8 @@
 | 文件 | 角色与事实源边界 | 读 / 写规则 |
 | :--- | :--- | :--- |
 | `PROJECT_SUMMARY.md` | 长期定位与 `DEC`/`NO`/`PROC` 静态地图 | 架构/红线评审时读；仅长期决策增补或标 `superseded` 时改 |
-| `HANDOFF.md` | 人类可读交接（以 `ac handoff show` 为准） | 需阶段背景或无 `ac` 时读；阶段性更新，不强制微调双写 |
-| `TASKS.md` | 路线图与 DoD 账本（以 `ac task list --all` 为准） | 排期/认领/验收时读；里程碑变化同步，旧任务按需归档 |
+| `HANDOFF.md` | 永久交接导航指针（动态交接唯一以 `ac handoff show` 与 `.agentcarry/PROJECT_INDEX.md` 为准） | 无 `ac` 降级冷读入口；不手写日常交接流水 |
+| `TASKS.md` | 活跃路线图与版本索引（动态状态以 `ac task list --all` 为准） | 仅保留活跃/挂起项与里程碑表；发版时已结案项无损归档至 `docs/archive/` |
 | `INDEX.md` | 静态文档导航指针 | 查找专题时读；不写动态版本号/阶段，仅目录调整时改 |
 | `.agentcarry/PROJECT_INDEX.md` | `ac export-index` 单向只读投影 | 勿作事实源；**禁止手改** |
 | `docs/reviews/`、`docs/*.md` | 评审记录与专题剧本 | 专题/审计溯源时读；历史评审只读，严禁含本机路径或凭据 |

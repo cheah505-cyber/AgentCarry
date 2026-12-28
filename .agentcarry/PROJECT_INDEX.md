@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=2f8f5baa8e598b48083fe35efb2eec8f2be73a468ae8ca40e756da6dafa9fbb6 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=a92999f848dda083c5a8efa16ccb70a8e9b82bfe1560a2f34469a591df1d93d3 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -16,16 +16,14 @@
 
 ## 2. Active Focus
 - [ready][P2] `ADOPTION-RISK-P1-P3` Post-v1.6.0 backlog: P1-P3 adoption risks (Monorepo dir-scope, 100k+/slow-FS perf, multi-user collab, oc-new maturity)
-- [ready][P2] `DOC-README-V160-01` Pre-release: bilingual README merged draft, CLI table 23->26 sync, and src/cli/index.ts:93 HELP_TEXT claude-checkpoint fix (merge after DOGFOOD-14D)
 
 ## 3. Suspended Watchlist
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
 - [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_fadd886f-fa80-418e-a1b9-728ca4607ae6` (from: `cli:local`)
-- next_first_action: User runs npm login && npm publish --access public (or configures npm Trusted Publishing OIDC & reruns Release 52225394547), then sudo npm i -g @agentcarry/cli@1.6.0, verify pi.dev/packages listing, and post docs/launch/v1.6-launch-kit.md.
-- blockers: Release workflow 52225394547 failed npm publish with ENEEDAUTH (no NPM_TOKEN/OIDC); /usr/bin/ac owned by root requires user sudo upgrade after npm publish.
+- handoff_id: `hoff_b2b67270-7b48-4b92-a0fc-bb7326bbca64` (from: `cli:local`)
+- next_first_action: Open feat/v161-desktop-approvals branch for Stage 2: safe TTY-gated cross-project ac approvals watch --all --dialog, ac prime dynamic pending_approvals count, and low-noise info-level ac doctor checks.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`

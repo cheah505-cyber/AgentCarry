@@ -1208,29 +1208,33 @@ describe("v1.6.1 APPROVAL-WAIT-01, MCP handoff CAS, SKILL upgrade & PROTECTED_PA
       // Keep the official pre-upgrade bytes available in shallow CI checkouts.
       const skillDir = join(sb.homeDir, ".agents", "skills", "agentcarry");
       mkdirSync(skillDir, { recursive: true });
-      const legacyOfficialSkill = readFileSync(
-        join(REPO_ROOT, "test", "fixtures", "agentcarry-skill-0f18fda.md"),
-        "utf8",
-      );
       const targetSkillPath = join(skillDir, "SKILL.md");
       const currentBundledSkill = readFileSync(join(REPO_ROOT, "skills", "agentcarry", "SKILL.md"), "utf8");
-      writeFileSync(targetSkillPath, legacyOfficialSkill, "utf8");
+      // Verify BOTH historical pre-v1.6.0 (0f18fda) AND v1.6.0 official SKILL.md fixtures upgrade cleanly with backup.
+      for (const fixtureName of ["agentcarry-skill-0f18fda.md", "agentcarry-skill-v160.md"]) {
+        const legacyOfficialSkill = readFileSync(
+          join(REPO_ROOT, "test", "fixtures", fixtureName),
+          "utf8",
+        );
+        writeFileSync(targetSkillPath, legacyOfficialSkill, "utf8");
 
-      const upgradeApplied = applySetup({
-        cwd: sb.repoDir,
-        homeDir: sb.homeDir,
-        agentCarryHomeDir: sb.homeDir,
-        profile: "minimal",
-        skillWriteApproved: true,
-        pathEnv: "",
-      });
-      assert.equal(upgradeApplied.failedCount, 0);
-      assert.equal(
-        upgradeApplied.outcomes.find((o) => o.id === "shared-skill")?.outcome,
-        "applied",
-      );
-      assert.ok(upgradeApplied.backupDir, "expected pre-upgrade SKILL.md backup directory");
-      assert.equal(readFileSync(targetSkillPath, "utf8"), currentBundledSkill);
+        const upgradeApplied = applySetup({
+          cwd: sb.repoDir,
+          homeDir: sb.homeDir,
+          agentCarryHomeDir: sb.homeDir,
+          profile: "minimal",
+          skillWriteApproved: true,
+          pathEnv: "",
+        });
+        assert.equal(upgradeApplied.failedCount, 0, `${fixtureName}: expected zero failures`);
+        assert.equal(
+          upgradeApplied.outcomes.find((o) => o.id === "shared-skill")?.outcome,
+          "applied",
+          `${fixtureName}: expected in-place upgrade`,
+        );
+        assert.ok(upgradeApplied.backupDir, `${fixtureName}: expected pre-upgrade SKILL.md backup directory`);
+        assert.equal(readFileSync(targetSkillPath, "utf8"), currentBundledSkill);
+      }
 
       // User-customized SKILL.md must NEVER be overwritten automatically.
       const customSkill = `${currentBundledSkill}\n<!-- custom user note -->\n`;
