@@ -26,6 +26,7 @@ describe("AC-002 skeleton smoke tests", () => {
     assert.equal(stderr, "");
     assert.match(stdout, /AgentCarry \(智续\)/);
     assert.match(stdout, /ac <command>/);
+    assert.match(stdout, /hook\s+.*claude-session-start \| claude-checkpoint \| delta/);
   });
 
   it("prints version and exits 0 for --version", () => {

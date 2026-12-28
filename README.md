@@ -64,7 +64,7 @@ flowchart LR
 
 | Role | Responsibility |
 | :--- | :--- |
-| **You** | Run `ac init` per branch scope; approve each verifiable task's test command once in your terminal (`APPROVE`) and review promoted long-term rules. |
+| **You** | Run `ac init` per branch scope; approve each verifiable task's test command once (in your terminal with `APPROVE` / `ac approve <code>`, Linux dialog, or `ac ui --enable-approvals`) and review promoted long-term rules. |
 | **Your Agents** | Run `ac prime --changed`, claim tasks, close verified tasks, save ≤500-token handoffs, and propose new rules (via CLI or 7-tool MCP); run `ac verify` via CLI (MCP intentionally never executes shell commands). |
 | **AgentCarry** | Isolates task and handoff state by `(clone, worktree, branch)`, invalidates stale verification proofs on edits, caps prompt budget, and scans supported write fields for detected secrets and suspicious memory proposals. |
 
@@ -131,14 +131,30 @@ ac verify T1 && ac task done T1
 
 ---
 
-## Why AgentCarry?
+## What You Can Do With AgentCarry
 
-- **Resume across tools.** Pick up open tasks and the latest ≤500-token handoff without pasting chat history—or pause whole projects with `ac hibernate` / `ac wake`.
-- **Reject stale or tampered test results.** Recheck the current worktree and baseline-to-`HEAD` committed diffs at verification and closure (`ac verify` / `ac task done`); post-verify edits, mid-verify mutations, and unauthorized committed test weakening (`PROTECTED_PATH_COMMITTED`, incl. `git replace` spoofing) fail until resolved—while human-approved `--allow-protected-path` lets compliant agents expand authorized tests with zero TTY friction.
-- **Keep context small without losing quality.** Preserve a byte-stable static prefix, load approved path-scoped L2 rules on demand (`--changed` / `--path`), cap handoffs at ≤500 tokens, and inspect live `Prime Budget` health in `ac stats` or `ac ui`.
-- **Keep humans in control.** Require interactive terminal approval (`APPROVE`) for verification policies, allowed protected test paths, baseline refreshes (`--refresh-baseline`), and promoted L1 / path-scoped L2 rules.
-- **Trace what happened.** Inspect verification attempts, rejected closures, commit trailers (`ac provenance`), local stats (`ac stats`), and the read-only `ac ui` dashboard with zero telemetry.
-- **Run locally.** One npm package on Node 24 (`node:sqlite`)—no cloud service, vector database, or LLM API key required.
+Install `@agentcarry/cli`, run `ac init` once in your repo, and these seven workflows are ready:
+
+1. **Switch coding agents, resume sessions, or change branches without starting over.**  
+   Start a task in Claude Code and pick it up in Codex CLI or Cursor CLI without explaining the project again. Run `ac prime --changed` to load project rules, the active ≤500-token handoff, and open tasks; when a recovery checkpoint is available, you also see what changed in Git since then. With the relevant hooks configured, Claude Code can load context at session start and save checkpoints on compaction or exit. Tasks, handoffs, and checkpoints are isolated by clone, worktree, and branch while approved rules stay shared across the project; use `ac scope list` and `ac task list --all-refs` to inspect local scopes and active tasks across branches.
+
+2. **"Done" has to mean passing checks.**  
+   Give a task a human-approved acceptance command (`--acceptance`), and `ac task done <id>` requires a passing `ac verify <id>` against the current code. Edits after verification, detected file changes during verification, and unauthorized edits to protected test or config files all block completion. Pre-authorize exact test paths with `--allow-protected-path <path>` when an agent legitimately needs to expand tests, and use `ac provenance` to attach task and verification records to Git commits as trailers.
+
+3. **Try it in a team repo without changing team setup.**  
+   Run `ac setup --profile minimal --apply` or `ac init --local-only`. There is no need to commit `.agentcarry/`, `AGENTS.md`, or host configuration files. AgentCarry uses Git's local exclude rules (`.git/info/exclude`) to keep untracked `.agentcarry/` files out of `git status` without touching the shared `.gitignore`. To opt out, `ac setup --uninstall` removes only AgentCarry-managed config blocks and MCP entries while leaving the rest of your setup intact.
+
+4. **Let agents request risky changes while you approve them.**  
+   Changing acceptance policies, expanding protected-file allowlists, and activating standing rules all require human approval. Supported non-interactive requests create approval tickets that expire after 5 minutes by default. Review them in a terminal with `ac approve <code>`, through a Linux desktop dialog with `ac approvals watch --dialog`, or across projects in a local browser with `ac ui --enable-approvals`. Agents can wait for the result with `ac approvals wait <requestId>` without modifying the ticket.
+
+5. **Keep project rules budgeted and loaded on demand.**  
+   Preview rules from `CLAUDE.md`, `AGENTS.md`, and `.claude/rules/*.md` with `ac import --dry-run`, then submit them for review with `ac import`, or capture lessons with `ac distill` and `ac handoff save --lesson`. Standing rules (`L1_HOT`) default to 12 entries and 800 tokens total, while path-scoped rules (`L2_WARM`) load only when matching paths are touched. AgentCarry scans supported fields before writing, blocks high-confidence secret matches without storing matched plaintext, and quarantines proposals flagged for prompt injection; use `ac memory lint` to check for stale rule anchors and `ac memory search` for offline lookup.
+
+6. **Hibernate, health-check, and audit locally.**  
+   Run `ac hibernate` to save a project summary of up to 500 tokens before pausing work; when you return weeks later, `ac wake` shows what changed in Git. Check multiple repositories with `ac doctor --workspace`, and use `ac stats`, `ac events`, and the read-only-by-default `ac ui` to inspect verification results, rejected closures, context budgets, and audit trails.
+
+7. **Keep data local, with verified backups and locked restore.**  
+   AgentCarry uses SQLite built into Node.js 24 or later (`node:sqlite`)—no cloud service, vector database, or LLM API key required. Create a consistent database snapshot and SHA-256 manifest with `ac backup`, and check it with `ac backup verify <backup-file>`. `ac restore <backup-file>` performs an atomic replacement under a lock; overwriting an existing database requires `--force` and interactive terminal confirmation, and AgentCarry automatically backs up the existing state before replacing it.
 
 ### Token Efficiency Without Quality Loss (Quality-First)
 
@@ -297,30 +313,33 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 ## CLI Reference & Benchmarks
 
 <details>
-<summary><strong>Click to expand all 23 CLI commands</strong></summary>
+<summary><strong>Click to expand all 26 CLI commands</strong></summary>
 
 | Group | Command | Purpose |
 | :--- | :--- | :--- |
-| **Continuity** | `ac init` | Create `.agentcarry/project.toml` and bind current Git clone/worktree/branch scope |
-| | `ac setup [--apply] [--global] [--uninstall]` | Read-only host/repo/skill inspection; `--apply` safely creates/merges repo configs & universal `SKILL.md`; opt-in `--global` configures 7 audited hosts behind TTY `[y/N]` + backups (`grok-build` probe-only) |
-| | `ac backup [verify <file>]` | Create or verify a WAL-consistent single-file SQLite snapshot + SHA-256 manifest (`0700`/`0600`, out-of-Git) |
+| **Continuity** | `ac init [--local-only]` | Create `.agentcarry/project.toml` and bind current Git clone/worktree/branch scope (`--local-only` writes `.git/info/exclude` when untracked) |
+| | `ac setup [--apply] [--profile minimal\|repo] [--global]` / `ac setup --uninstall [--global]` | Read-only host/repo/skill inspection; `--apply` safely creates/merges repo configs & universal `SKILL.md` (`minimal` keeps `.agentcarry/` local-only; `--profile` and `--uninstall` are mutually exclusive); opt-in `--global` configures 7 audited hosts behind TTY `[y/N]` + backups (`grok-build` probe-only) |
+| | `ac backup [verify <backup-file>]` | Create or verify a WAL-consistent single-file SQLite snapshot + SHA-256 manifest (`0700`/`0600`, out-of-Git) |
+| | `ac restore <backup-file> [--force]` | Restore a verified backup under `.ac-restore.lock` with mandatory pre-restore backup (`--force` overwrites existing state after interactive TTY confirmation; incompatible with `--json`) |
 | | `ac prime [--path\|--changed] [--task <id>] [--rules-page <n>]` | Compile cache-friendly static prefix + dynamic scope tail, prioritize matched L2 rules, disclose pruned IDs, or paginate dense L2 rules read-only |
 | | `ac export-index` | Write a one-way snapshot to `.agentcarry/PROJECT_INDEX.md` (never reverse-synced) |
-| | `ac handoff <save [--lesson]\|show\|list --all>` | Save (optionally capturing proposed lesson candidates atomically), inspect, or list scoped ≤500-token handoffs |
-| **Verification & Memory** | `ac task <add\|list\|show\|log\|update\|set-policy\|cancel\|claim\|suspend\|resume\|verify\|done>` | Scoped task state machine with baseline anchor, read-only `log`, human-approved `--allow-protected-path` / `--refresh-baseline`, and snapshot-bound verification gate |
+| | `ac handoff <save [--lesson] [--expected-handoff-id <id>]\|show\|list --all>` | Save (optionally capturing proposed lesson candidates atomically or guarding against concurrent overwrites with CAS), inspect, or list scoped ≤500-token handoffs |
+| **Verification & Memory** | `ac task <add\|list [--all-refs]\|show\|log\|update\|set-policy\|cancel\|claim\|suspend\|resume\|verify\|done>` | Scoped task state machine with baseline anchor, cross-branch read-only `list --all-refs`, read-only `log`, human-approved `--allow-protected-path` / `--refresh-baseline`, and snapshot-bound verification gate |
 | | `ac verify <taskId>` | Run trusted acceptance command bound to current worktree snapshot, baseline-to-HEAD protected-path audit & command digest (sanitized head+tail failure output; `--json` omits raw streams unless `--show-output`) |
 | | `ac provenance <trailer\|log>` | Generate RFC 822 commit trailers (`AgentCarry-Task` / `AgentCarry-Verify`) or cross-check Git history read-only |
 | | `ac memory <add\|list\|show\|history\|search\|promote\|quarantine\|revise\|confirm\|retire\|lint>` | L1/L2 memory governance including `--path-glob` scoped L2 rules, read-only anti-rot `lint`, `history`, `revise`/`confirm`/`retire`, cold `search`, evidence anchors, and zero-sum replacement |
-| | `ac distill` / `ac import` | Distill verified history or import `CLAUDE.md`/`AGENTS.md`/`.claude/rules/*.md` into the pending proposal queue |
+| | `ac distill` / `ac import [--dry-run] [--file <path>]` | Distill verified history or preview/import `CLAUDE.md`/`AGENTS.md`/`.claude/rules/*.md` into the pending proposal queue |
+| **Approvals** | `ac approve <code>` | Approve a pending async approval ticket (6-char short code or full ID) in a real interactive terminal |
+| | `ac approvals <list\|show\|approve\|reject\|watch [--dialog]\|wait <requestId>>` | Inspect/resolve the shared approval queue, watch a single project in terminal or Linux `zenity` dialog, or poll ticket completion read-only (`wait`) |
 | **Multi-Project & Observability** | `ac hibernate` / `ac wake` | Project-level pause snapshots, Git drift detection, and cross-worktree export staleness check |
 | | `ac scope list` | List registered clone/worktree/branch scopes with current-worktree visibility |
 | | `ac events [--jsonl] [--all-scopes]` | Read-only sanitized audit event history |
-| | `ac doctor` | Read-only repo hygiene checks (`DOC-01..07`) + optional `--workspace` multi-repo checks (`WS-01..03`) |
+| | `ac doctor [--strict] [--workspace]` | Read-only repo hygiene checks (`DOC-01..07`) + optional `--workspace` multi-repo checks (`WS-01..03`) |
 | | `ac stats [--all-scopes] [--days <n>]` | Read-only local SQLite governance, verification attempt pass rate, rejection breakdown, single-snapshot prime budget, and memory/security statistics |
 | **Hosts & Console** | `ac mcp` | Strictly scope-bound stdio MCP server (`7` tools, explicit read-only `Standby` mode when uninitialized) |
-| | `ac hook <claude-session-start\|delta>` | Claude Code `SessionStart` injection (incl. unbound-manifest visibility) + fingerprint-based delta reminder |
+| | `ac hook <claude-session-start\|claude-checkpoint\|delta>` | Claude Code `SessionStart` injection (incl. unbound-manifest visibility), `PreCompact`/`Stop`/`SessionEnd` recovery checkpoints, and fingerprint-based delta reminder |
 | | `ac adapter <subcommand>` | Capability matrix & stdout host config/rule snippets |
-| | `ac ui` | Local-only `127.0.0.1` console with built-in single-snapshot read-only **Governance Stats & Prime Budget** panel (default port `47890` with auto-fallback; read-only by default) |
+| | `ac ui [--enable-approvals]` | Local-only `127.0.0.1` console with built-in single-snapshot read-only **Governance Stats & Prime Budget** panel (default port `47890` with auto-fallback; read-only by default; opt-in `--enable-approvals` requires TTY) |
 | | `ac coldread <prompt\|score>` | 5-question cold-read handoff fidelity check & form scorer |
 
 </details>
