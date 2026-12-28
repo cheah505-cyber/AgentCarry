@@ -2,7 +2,7 @@
 
 ## Scope & One-Page Threat Model
 
-AgentCarry (`v1.5.0` line / `v1.6.0` hardening series) is a **local-first governance guardrail**, not an OS-level sandbox and not a cryptographic non-repudiation or compliance audit system.
+AgentCarry (`v1.6.1` / `v1.6.x` hardening series) is a **local-first governance guardrail**, not an OS-level sandbox and not a cryptographic non-repudiation or compliance audit system.
 
 | Threat / Attack Vector | Untrusted Source | Deterministic Control Enforced by Code | Honest Boundary (Not Guaranteed) |
 | :--- | :--- | :--- | :--- |
@@ -34,7 +34,7 @@ AgentCarry (`v1.5.0` line / `v1.6.0` hardening series) is a **local-first govern
 | **AgentCarry Core** (`ac`, `ac mcp`, `ac ui`, `ac backup`, `ac restore`) | Zero telemetry and zero outbound network calls. Runs locally on **Node.js `>= 24.0.0`** (`node:sqlite`). SQLite state and backups live under `~/.agentcarry/` (or `AGENTCARRY_HOME`), while repo binding metadata lives in `.agentcarry/project.toml`, `.git/` instance identity files, and optional `<commonGitDir>/info/exclude`. |
 | **User-Approved Acceptance Subprocesses** (`ac verify`) | Executes human-approved `acceptanceCommand` locally; child processes retain their own OS permissions and network behavior. Default projected output is secret-redacted (including loopback tunnel DB URLs) and bounded before persistence; `--json` omits raw `stdout`/`stderr` unless `--show-output` is explicitly passed. |
 | **Native Host CLI Invocations** (`ac setup`) | Probing (`--global` preview) and opt-in global MCP registration invoke installed host binaries directly via `spawnSync(..., { shell: false })` with a **10-second timeout** (`NATIVE_CLI_TIMEOUT_MS = 10_000`); executable identity (`dev`/`ino`/`size`/`mtime`, no symlink escape) is captured before and verified after probing, and re-verified before executing any global write. |
-| **Linux Desktop Approval Dialog** (`ac approvals watch --dialog`) | Invokes resolved `zenity` directly via `spawnSync(..., { shell: false })` with `--no-markup --default-cancel` (**default focus on `[Reject]`** to prevent accidental Enter approval; `kdialog` is intentionally excluded because it lacks a guaranteed default-cancel flag and parses Qt rich text). macOS and Windows fall back to CLI (`ac approve <code>` / `ac approvals watch`) or local Web UI (`ac ui --enable-approvals`). |
+| **Linux Desktop Approval Dialog** (`ac approvals watch [--all] --dialog`) | Invokes resolved `zenity` directly via `spawnSync(..., { shell: false })` with `--no-markup --default-cancel` (**default focus on `[Reject]`** to prevent accidental Enter approval; `kdialog` is intentionally excluded because it lacks a guaranteed default-cancel flag and parses Qt rich text). Cross-project `--all` mode re-verifies live repository scope before and after every prompt and requires a real controlling TTY. macOS and Windows fall back to CLI (`ac approve <code>` / `ac approvals watch`) or local Web UI (`ac ui --enable-approvals`). |
 | **Optional Evaluation Harness** (`evals/agent-bench/`) | Out-of-repo benchmark tooling only; sends external LLM HTTP requests solely when explicitly invoked by the user with configured provider credentials. |
 
 ### Platform & Windows ConPTY Boundaries

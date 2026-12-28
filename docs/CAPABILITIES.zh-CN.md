@@ -1,10 +1,10 @@
-# AgentCarry（智续）完整能力全景手册（`v1.5.0`）
+# AgentCarry（智续）完整能力全景手册（`v1.6.1`）
 
 <p>
   <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.md">English</a> | <strong>简体中文</strong> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/README.zh-CN.md">返回 README</a>
 </p>
 
-> 本手册覆盖 AgentCarry `v1.5.0`（npm 已发版基线，`Schema v8`）及 `main` 分支 `v1.6.0` 加固能力（`Schema v10`，Node.js `>= 24.0.0`，待 `DOGFOOD-14D` 到期后正式打标 `v1.6.0`）。尚在评估中的方向单独列于文末路线图。
+> 本手册覆盖 AgentCarry `v1.6.1`（`Schema v10`，Node.js `>= 24.0.0`），基于 `v1.5.0`–`v1.6.0` 正式版持续演进。尚在评估中的方向单独列于文末路线图。
 
 ---
 
@@ -114,14 +114,14 @@
 - **治理护栏 ≠ 操作系统沙箱 / 密码学强身份认证**：仅守护受控的 `ac` CLI / MCP / setup / backup / 本地 UI 入口，不限制同 UID 下的任意 Shell 命令，TTY `APPROVE` 也不能在密码学意义上证明操作人身份。详见 [SECURITY.md](../SECURITY.md)。
 - **不做通用个人记忆或向量 RAG 引擎**：刻意不引入向量库、云端强依赖（`v1.x` 纯单机本地优先）与后台大模型自动摘要调用。
 - **不静默修改宿主全局配置**：`ac adapter` 只打印片段；`ac setup` 默认只读；`ac setup --apply` 永不覆盖已有用户文件；修改全局宿主 MCP 必须显式传 `--apply --global`、在交互终端确认 `[y/N]` 并留存备份（仅限 7 个已审计宿主，`grok-build` 仅探测）。
-- **同机备份边界与安全恢复**：`~/.agentcarry/backups/` 下的本地快照须另行拷至离机加密存储方可抵御设备丢失；`main`（`v1.6.0` M3）已交付带 `.ac-restore.lock`、SHA-256 校验的 `ac restore`（覆盖已有目标时需交互 `--force` 确认并强制前置备份；手工离线流程仍见 [docs/offline-backup-restore.md](offline-backup-restore.md)）。
+- **同机备份边界与安全恢复**：`~/.agentcarry/backups/` 下的本地快照须另行拷至离机加密存储方可抵御设备丢失；自 `v1.6.0`（M3）起 `ac restore` 提供带 `.ac-restore.lock`、SHA-256 校验的安全恢复（覆盖已有目标时需交互 `--force` 确认并强制前置备份；手工离线流程仍见 [docs/offline-backup-restore.md](offline-backup-restore.md)）。
 - **分级宿主覆盖透明披露**：Tier 1 跨宿主实机签收覆盖 Claude Code、Codex CLI、Google Antigravity、Cursor CLI、OpenCode、OMP、Pi、Hermes Agent 与 OpenClaw；Gemini CLI 与 GitHub Copilot CLI 已通过隔离二进制验证（跨宿主切换待签收）；Cursor 桌面版 IDE 未实测；`grok-build` 保持仅探测（`manual_only`）。
 
 ---
 
 ## 四、后续演进路线（正在评估）
 
-*已在 `main` 分支实现（待 `DOGFOOD-14D` 到期后随 `v1.6.0` 打标）：* `Schema v9` 异步审批票据队列与本地 Web UI / Linux `zenity` 弹窗审批（M1）、`Schema v10` 确定性中断恢复快照与 Claude 检查点 Hook（M2）、带 `.ac-restore.lock` 的极简安全 `ac restore`（M3）、`ac init --local-only` 与 `ac setup --profile minimal|repo`（M4）、6/6 反向变异负面测试与密钥扫描扩展（M5），以及可选 CLI 专属 `ac handoff save --expected-handoff-id` 乐观锁（`HANDOFF-CAS-01`）。
+*已在 `v1.6.0`–`v1.6.1` 正式发布：* `Schema v9` 异步审批票据队列、跨项目 TTY 门禁 `ac approvals watch --all --dialog`、`ac approvals wait` 与本地 Web UI 审批（M1）、`Schema v10` 确定性中断恢复快照与 Claude 检查点 Hook（M2）、带 `.ac-restore.lock` 的极简安全 `ac restore`（M3）、`ac init --local-only` 与 `ac setup --profile minimal|repo`（M4）、6/6 反向变异负面测试与密钥扫描扩展（M5）、CLI/MCP `handoff save` 乐观锁（`HANDOFF-CAS-01`）、Pi 原生扩展包（`PI-PACKAGE-01`），以及 `ac prime` 动态尾 `pending_approvals` 提示与低噪声 `ac doctor` 诊断（`v1.6.1`）。
 
 *仍在评估中（尚未在 `main` 实现）：*
 

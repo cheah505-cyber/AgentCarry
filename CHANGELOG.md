@@ -2,6 +2,13 @@
 
 All notable changes to `@agentcarry/cli` are documented in this file.
 
+## [1.6.1] - 2026-12-28
+
+- **Cross-Project TTY-Gated Desktop Approvals (`ac approvals watch --all --dialog`)**: Added safe cross-project pending ticket discovery across `~/.agentcarry/projects/` with mandatory controlling-TTY enforcement, `--max-per-poll` (`1..32`, default `5`), `Project: <slug> (<canonicalRootPath>)` first-line dialog/terminal context, full newline/Bidi/secret fail-closed guards, pre- and post-prompt live scope re-binding (`rebindAndVerifyProjectScope`) to block TOCTOU manifest swaps, permanent `mismatch` classification for tampered `project_id`, and exponential backoff (`2→16` polls) for transient scope errors to prevent multi-project starvation.
+- **Read-Only Pending Approval Hint in `ac prime` Dynamic Tail**: Surfaces `pending_approvals: <N>` strictly after `DYNAMIC_BOUNDARY_MARKER` when pending tickets exist (`0` bytes when `0`, zero `staticPrefixSha256` drift, drops cleanly under tight `tokenBudget` without evicting `active_handoff`).
+- **Low-Noise `ac doctor` Diagnostics & Official `SKILL.md` Upgrade Path**: Added `info`-only checks for long `HANDOFF.md` (`>80` lines) and outdated official `~/.agents/skills/agentcarry/SKILL.md` (with symlink skipping, `--skip-global-configs` respect, unreadable-file error isolation, and zero false positives on user-customized skills), shared `skill-digests.ts` registry covering the `v1.6.0` bundled Skill fixture for clean in-place upgrades via `ac setup --apply --with-skill`.
+- **Governance & Anti-Bloat Hygiene**: Losslessly archived closed `v0.1–v1.6` tasks to `docs/archive/tasks-v0.1-v1.6.md`, converged `HANDOFF.md` to a permanent navigation stub, updated `PROC-01` allowlist with approval write-surface files, and refreshed `skills/agentcarry/SKILL.md`.
+
 ## [1.6.0] - 2026-12-28
 
 - **Async Human Approvals & Cross-Project Console (`M1`, `APPROVAL-WAIT-01`)**: Added 5-minute approval ticket queue (`ac approve <code>`, `ac approvals`), Linux `zenity` desktop dialog (`ac approvals watch --dialog`), cross-project browser console (`ac ui --enable-approvals`), read-only bounded polling (`ac approvals wait <requestId>`), active pending cap (`32`) with `action_hash` reuse, and separated bound-effect rendering.
