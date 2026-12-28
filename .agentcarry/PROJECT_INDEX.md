@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=f9ad2aa0d6eeae1c62575686da10dcbf9c7287f51d001f6833ff75538614ecae -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=2f8f5baa8e598b48083fe35efb2eec8f2be73a468ae8ca40e756da6dafa9fbb6 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -23,9 +23,9 @@
 - [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_5e13554c-daa7-408b-8b78-cd02552ed304` (from: `cli:local`)
-- next_first_action: Run DOGFOOD-14D passively through 2027-01-04 -> ac verify/done DOGFOOD-14D -> authorized merge of 4 ready branches, decide C09, bump version/counts & cut release.
-- blockers: Daily ac points to main dist(1.5.0), no build/test in main; no verify DOGFOOD-14D before 2027-01-04; no merge/push/release without auth.
+- handoff_id: `hoff_fadd886f-fa80-418e-a1b9-728ca4607ae6` (from: `cli:local`)
+- next_first_action: User runs npm login && npm publish --access public (or configures npm Trusted Publishing OIDC & reruns Release 52225394547), then sudo npm i -g @agentcarry/cli@1.6.0, verify pi.dev/packages listing, and post docs/launch/v1.6-launch-kit.md.
+- blockers: Release workflow 52225394547 failed npm publish with ENEEDAUTH (no NPM_TOKEN/OIDC); /usr/bin/ac owned by root requires user sudo upgrade after npm publish.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
