@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 
@@ -10,12 +10,15 @@ import {
   getProjectIndexRelativePath,
   openNodeSqliteAdapter,
   redactApprovalRecordForRead,
+  resolveAgentCarryHome,
   resolveBoundScope,
+  resolveProjectDbPath,
   runMigrations,
   type ApprovalExecutionResult,
   type ApprovalRequestRecord,
   type ApprovalResolutionResult,
   type BoundScopeResolution,
+  type ProjectRecord,
   type ScopeRecord,
 } from "../../core/index.js";
 import { sanitizeTerminalInline, scanFieldsForSecrets } from "../../security/index.js";
@@ -26,6 +29,7 @@ import {
   detectDialogBackend,
   evaluateDialogResult,
   readDialogEnvironment,
+  type DialogProjectContext,
 } from "../approval-dialog.js";
 import {
   emitInvalidArgsError,
@@ -44,12 +48,12 @@ const APPROVALS_HELP_TEXT = `Usage:
   ac approvals show <codeOrId> [--json] [--cwd <path>] [--home <path>]
   ac approvals approve <codeOrId> [--cwd <path>] [--home <path>] [--json]
   ac approvals reject <codeOrId> [--reason <text>] [--cwd <path>] [--home <path>] [--json]
-  ac approvals watch [--dialog] [--interval-ms <n>] [--cwd <path>] [--home <path>]
+  ac approvals watch [--all] [--dialog] [--interval-ms <n>] [--max-per-poll <n>] [--cwd <path>] [--home <path>]
   ac approvals wait <requestId> [--timeout-sec <n>] [--interval-ms <n>] [--action-hash <sha256>] [--cwd <path>] [--home <path>] [--json]
 
 Resolve human-approval tickets parked by non-interactive callers
 ("--human-approved-policy" without a TTY). One pending queue is shared by the CLI,
-"ac approvals watch --dialog" (single-project desktop/terminal helper), and
+"ac approvals watch [--all] --dialog" (desktop/terminal helper), and
 "ac ui --enable-approvals" (cross-project aggregated console on 127.0.0.1; supports
 SSH port forwarding via "ssh -L 47890:127.0.0.1:47890 <host>" and Windows ConPTY).
 
@@ -60,10 +64,13 @@ Subcommands:
                        action_hash/revision, asks [y/N] (default N), then atomically
                        executes and marks the ticket consumed. Empty input declines.
   reject               Must run in a real interactive terminal ([y/N], default N).
-  watch                Must run in a real interactive terminal (single bound project).
+  watch                Must run in a real interactive terminal. Default watches the single
+                       bound project; --all watches all registered projects under AGENTCARRY_HOME
+                       (re-binding & verifying each ticket's canonical project root before resolve).
                        Polls for new pending tickets; prompts [y] Approve / [r] Reject / [s] Skip.
                        --dialog: Linux zenity popup (--no-markup --default-cancel, focus Reject);
                        falls back to terminal prompts when no desktop session/binary exists.
+                       --max-per-poll: cap prompts per poll cycle (1..32, default 5) to prevent floods.
   wait                 Strictly read-only bounded poll for a full "apr_..." request ID
                        (default --timeout-sec 20, max 60; --interval-ms 100..5000, default 500).
                        Never re-executes write commands or mutates SQLite rows.
@@ -79,6 +86,10 @@ Exit status is non-zero whenever nothing was approved or executed.
 const DEFAULT_WATCH_INTERVAL_MS = 2000;
 const MIN_WATCH_INTERVAL_MS = 250;
 const MAX_WATCH_INTERVAL_MS = 60_000;
+const DEFAULT_WATCH_MAX_PER_POLL = 5;
+const MIN_WATCH_MAX_PER_POLL = 1;
+const MAX_WATCH_MAX_PER_POLL = 32;
+const SAFE_PROJECT_ID_RE = /^[A-Za-z0-9_-]{4,128}$/;
 const DEFAULT_WAIT_TIMEOUT_SEC = 20;
 const MIN_WAIT_TIMEOUT_SEC = 1;
 const MAX_WAIT_TIMEOUT_SEC = 60;
@@ -139,17 +150,24 @@ function recordContainsSecret(record: ApprovalRequestRecord): boolean {
   return approvalRecordContainsSecret(record);
 }
 
-export function renderApprovalCard(record: ApprovalRequestRecord, now: Date = new Date()): string {
+export function renderApprovalCard(
+  record: ApprovalRequestRecord,
+  now: Date = new Date(),
+  projectContext?: DialogProjectContext,
+): string {
+  const projectHeader = projectContext
+    ? `[Project: ${escapeVisibleControlChars(projectContext.slug)} | ${escapeVisibleControlChars(projectContext.canonicalRootPath)}]\n`
+    : "";
   if (recordContainsSecret(record)) {
     const safe = redactApprovalRecordForRead(record);
     return [
-      `[AgentCarry Approval] ${escapeVisibleControlChars(safe.action)}  code=${escapeVisibleControlChars(safe.shortCode)}  expires: ${formatRemaining(safe, now)}`,
+      `${projectHeader}[AgentCarry Approval] ${escapeVisibleControlChars(safe.action)}  code=${escapeVisibleControlChars(safe.shortCode)}  expires: ${formatRemaining(safe, now)}`,
       "  [REDACTED: secret-like content detected in ticket — refusing to display or approve]",
       `  action_hash=${safe.actionHash.slice(0, 12)}  revision=${safe.revision}`,
     ].join("\n");
   }
   return [
-    `[AgentCarry Approval] ${escapeVisibleControlChars(record.action)}  code=${escapeVisibleControlChars(record.shortCode)}  expires: ${formatRemaining(record, now)}`,
+    `${projectHeader}[AgentCarry Approval] ${escapeVisibleControlChars(record.action)}  code=${escapeVisibleControlChars(record.shortCode)}  expires: ${formatRemaining(record, now)}`,
     "  [BOUND EXECUTABLE EFFECT]",
     ...record.details.map((line) => `  - ${escapeVisibleControlChars(line)}`),
     `  [UNTRUSTED AGENT SUMMARY] ${escapeVisibleControlChars(record.summary)}`,
@@ -520,8 +538,13 @@ function runRejectFlow(args: {
   return reportResolution({ io, json: args.json, result: outcome.result, bound, homeDir: args.homeDir });
 }
 
-function promptWatchDecision(record: ApprovalRequestRecord, io: CliIo, now: Date): WatchDecision {
-  io.stderr(`\n${renderApprovalCard(record, now)}\n`);
+function promptWatchDecision(
+  record: ApprovalRequestRecord,
+  io: CliIo,
+  now: Date,
+  projectContext?: DialogProjectContext,
+): WatchDecision {
+  io.stderr(`\n${renderApprovalCard(record, now, projectContext)}\n`);
   const answer = (readInteractiveTtyLine("[y] Approve / [r] Reject / [s] Skip (default: Skip): ", io) ?? "")
     .trim()
     .toLowerCase();
@@ -534,13 +557,88 @@ function promptWatchDecision(record: ApprovalRequestRecord, io: CliIo, now: Date
   return "skip";
 }
 
+interface DiscoveredWatchTicket {
+  readonly project: ProjectRecord;
+  readonly record: ApprovalRequestRecord;
+}
+
+function discoverPendingTicketsAcrossProjects(
+  homeDir: string | undefined,
+  now: Date,
+): DiscoveredWatchTicket[] {
+  const acHome = resolveAgentCarryHome(homeDir);
+  const projectsRoot = join(acHome, "projects");
+  if (!existsSync(projectsRoot)) {
+    return [];
+  }
+  const entries = readdirSync(projectsRoot, { withFileTypes: true }).sort((a, b) =>
+    a.name < b.name ? -1 : a.name > b.name ? 1 : 0,
+  );
+  const discovered: DiscoveredWatchTicket[] = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory() || entry.isSymbolicLink() || !SAFE_PROJECT_ID_RE.test(entry.name)) {
+      continue;
+    }
+    let db: ReturnType<typeof openNodeSqliteAdapter> | null = null;
+    try {
+      const dbPath = resolveProjectDbPath(entry.name, homeDir);
+      if (!existsSync(dbPath)) {
+        continue;
+      }
+      db = openNodeSqliteAdapter(dbPath, { readOnly: true });
+      const store = new AgentCarryStore(db);
+      const project = store.getProject(entry.name);
+      if (!project) {
+        continue;
+      }
+      const pending = store
+        .listApprovalRequests(project.projectId, { all: false, now })
+        .filter((record) => record.effectiveState === "pending");
+      for (const record of pending) {
+        discovered.push({ project, record });
+      }
+    } catch {
+      // Isolate unreadable, pre-v9, symlinked, or corrupted project databases cleanly.
+    } finally {
+      db?.close();
+    }
+  }
+  return discovered;
+}
+
+function rebindAndVerifyProjectScope(args: {
+  readonly project: ProjectRecord;
+  readonly record: ApprovalRequestRecord;
+  readonly homeDir?: string;
+}): { readonly ok: true; readonly bound: BoundScopeResolution } | { readonly ok: false; readonly reason: string } {
+  try {
+    const liveBound = resolveBoundScope({
+      cwd: args.project.canonicalRootPath,
+      ...(args.homeDir !== undefined ? { homeDir: args.homeDir } : {}),
+    });
+    if (liveBound.projectId !== args.project.projectId || liveBound.projectId !== args.record.projectId) {
+      return {
+        ok: false,
+        reason: `APPROVAL_SCOPE_MISMATCH: live repository at "${sanitizeTerminalInline(args.project.canonicalRootPath)}" does not match ticket project "${args.record.projectId}"`,
+      };
+    }
+    return { ok: true, bound: liveBound };
+  } catch (error) {
+    return {
+      ok: false,
+      reason: `APPROVAL_SCOPE_MISMATCH: failed to re-bind "${sanitizeTerminalInline(args.project.canonicalRootPath)}" (${describeError(error)})`,
+    };
+  }
+}
 
 function runWatchFlow(args: {
   readonly io: CliIo;
   readonly cwd?: string;
   readonly homeDir?: string;
+  readonly allProjects: boolean;
   readonly dialog: boolean;
   readonly intervalMs: number;
+  readonly maxPerPoll: number;
 }): number {
   const io = args.io;
   // Agents must not background a watcher that rubber-stamps tickets; a real TTY is mandatory.
@@ -559,23 +657,69 @@ function runWatchFlow(args: {
       io.stderr(`--dialog unavailable (${detected.reason}); falling back to terminal prompts.\n`);
     }
   }
-  const bound = resolveBoundScopeForCli(args, io, "ac approvals watch");
-  if (!bound) {
+  const singleBound = args.allProjects
+    ? null
+    : resolveBoundScopeForCli(args, io, "ac approvals watch");
+  if (!args.allProjects && !singleBound) {
     return 1;
   }
   io.stderr(
-    `Watching pending approvals for ${bound.slug} every ${args.intervalMs}ms${backend ? ` via ${backend.backend}` : ""}. Press Ctrl+C to stop.\n`,
+    `Watching pending approvals for ${args.allProjects ? "all registered projects" : singleBound!.slug} every ${args.intervalMs}ms (max ${args.maxPerPoll}/poll)${backend ? ` via ${backend.backend}` : ""}. Press Ctrl+C to stop.\n`,
   );
   const runner = io.dialogRunner ?? defaultDialogRunner;
   const sleep = io.watchSleep ?? sleepSyncMs;
   const seen = new Set<string>();
   for (let polls = 1; ; polls += 1) {
-    const now = new Date();
-    const fresh = listTickets(bound, false, now).filter(
-      (record) => record.effectiveState === "pending" && !seen.has(record.requestId),
-    );
-    for (const record of fresh) {
-      seen.add(record.requestId);
+    const now = io.now ? io.now() : new Date();
+    const candidates: Array<{
+      readonly record: ApprovalRequestRecord;
+      readonly bound: BoundScopeResolution | null;
+      readonly project?: ProjectRecord;
+    }> = [];
+    if (args.allProjects) {
+      for (const item of discoverPendingTicketsAcrossProjects(args.homeDir, now)) {
+        const seenKey = `${item.project.projectId}:${item.record.requestId}`;
+        if (!seen.has(seenKey)) {
+          candidates.push({ record: item.record, bound: null, project: item.project });
+        }
+      }
+    } else {
+      for (const record of listTickets(singleBound!, false, now)) {
+        const seenKey = `${singleBound!.projectId}:${record.requestId}`;
+        if (record.effectiveState === "pending" && !seen.has(seenKey)) {
+          candidates.push({ record, bound: singleBound! });
+        }
+      }
+    }
+
+    const batch = candidates.slice(0, args.maxPerPoll);
+    const deferredCount = candidates.length - batch.length;
+    for (const item of batch) {
+      const record = item.record;
+      const seenKey = `${record.projectId}:${record.requestId}`;
+      seen.add(seenKey);
+
+      let targetBound: BoundScopeResolution;
+      let projectContext: DialogProjectContext | undefined;
+      if (args.allProjects) {
+        const verified = rebindAndVerifyProjectScope({
+          project: item.project!,
+          record,
+          ...(args.homeDir !== undefined ? { homeDir: args.homeDir } : {}),
+        });
+        if (!verified.ok) {
+          io.stderr(`Skipped ${record.shortCode} (${verified.reason}).\n`);
+          continue;
+        }
+        targetBound = verified.bound;
+        projectContext = {
+          slug: item.project!.slug,
+          canonicalRootPath: item.project!.canonicalRootPath,
+        };
+      } else {
+        targetBound = item.bound!;
+      }
+
       // Secret gate runs unconditionally BEFORE backend/terminal branching so fallback mode
       // can never echo or approve a secret-tainted ticket.
       if (recordContainsSecret(record)) {
@@ -587,7 +731,11 @@ function runWatchFlow(args: {
       }
       let decision: WatchDecision;
       if (backend) {
-        const textResult = buildDialogText(record, now);
+        const textResult = buildDialogText(
+          record,
+          now,
+          projectContext ? { projectContext } : undefined,
+        );
         if (!textResult.ok || textResult.redacted) {
           const reason = !textResult.ok
             ? textResult.reason
@@ -602,24 +750,44 @@ function runWatchFlow(args: {
           );
         }
       } else {
-        decision = promptWatchDecision(record, io, now);
+        decision = promptWatchDecision(record, io, now, projectContext);
       }
       if (decision === "skip") {
         io.stderr(`Skipped ${record.shortCode} (still pending).\n`);
         continue;
       }
+      if (args.allProjects) {
+        // Re-verify live project root immediately before resolution to prevent TOCTOU swaps.
+        const postPromptVerify = rebindAndVerifyProjectScope({
+          project: item.project!,
+          record,
+          ...(args.homeDir !== undefined ? { homeDir: args.homeDir } : {}),
+        });
+        if (!postPromptVerify.ok) {
+          io.stderr(`Skipped ${record.shortCode} (${postPromptVerify.reason}).\n`);
+          continue;
+        }
+        targetBound = postPromptVerify.bound;
+      }
       const outcome = resolveTicket({
-        bound,
+        bound: targetBound,
         record,
         decision,
         io,
-        resolvedVia: backend ? `cli:approvals:watch:${backend.backend}` : "cli:approvals:watch",
+        resolvedVia: backend
+          ? `cli:approvals:watch${args.allProjects ? ":all" : ""}:${backend.backend}`
+          : `cli:approvals:watch${args.allProjects ? ":all" : ""}`,
       });
       if (!outcome.ok) {
         io.stderr(`ac approvals watch: ${record.shortCode} ${decision} failed: ${outcome.message}\n`);
         continue;
       }
-      reportResolution({ io, json: false, result: outcome.result, bound, homeDir: args.homeDir });
+      reportResolution({ io, json: false, result: outcome.result, bound: targetBound, homeDir: args.homeDir });
+    }
+    if (deferredCount > 0) {
+      io.stderr(
+        `Deferred ${deferredCount} additional pending ticket(s) until next poll (cap=${args.maxPerPoll}/poll).\n`,
+      );
     }
     if (io.watchPollLimit !== undefined && polls >= io.watchPollLimit) {
       break;
@@ -836,8 +1004,10 @@ export function handleApprovalsCommand(args: readonly string[], io: CliIo): numb
         args: [...rest],
         allowPositionals: false,
         options: {
+          all: { type: "boolean", default: false },
           dialog: { type: "boolean", default: false },
           "interval-ms": { type: "string" },
+          "max-per-poll": { type: "string" },
           cwd: { type: "string" },
           home: { type: "string" },
           help: { type: "boolean", short: "h", default: false },
@@ -850,7 +1020,12 @@ export function handleApprovalsCommand(args: readonly string[], io: CliIo): numb
       io.stdout(APPROVALS_HELP_TEXT);
       return 0;
     }
-    if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "interval-ms"], io)) {
+    if (rejectEmptyStringFlags(parsed.values, ["cwd", "home", "interval-ms", "max-per-poll"], io)) {
+      return 2;
+    }
+    const allProjects = parsed.values.all === true;
+    if (allProjects && typeof parsed.values.cwd === "string") {
+      io.stderr('Invalid arguments: "--all" cannot be combined with "--cwd".\n');
       return 2;
     }
     let intervalMs = DEFAULT_WATCH_INTERVAL_MS;
@@ -867,10 +1042,26 @@ export function handleApprovalsCommand(args: readonly string[], io: CliIo): numb
       }
       intervalMs = value;
     }
+    let maxPerPoll = DEFAULT_WATCH_MAX_PER_POLL;
+    if (typeof parsed.values["max-per-poll"] === "string") {
+      const value = parsePositiveIntFlag(parsed.values["max-per-poll"], "max-per-poll", io);
+      if (value === null) {
+        return 2;
+      }
+      if (value < MIN_WATCH_MAX_PER_POLL || value > MAX_WATCH_MAX_PER_POLL) {
+        io.stderr(
+          `Invalid --max-per-poll value (must be between ${MIN_WATCH_MAX_PER_POLL} and ${MAX_WATCH_MAX_PER_POLL})\n`,
+        );
+        return 2;
+      }
+      maxPerPoll = value;
+    }
     return runWatchFlow({
       io,
+      allProjects,
       dialog: parsed.values.dialog === true,
       intervalMs,
+      maxPerPoll,
       ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
       ...(typeof parsed.values.home === "string" ? { homeDir: parsed.values.home } : {}),
     });

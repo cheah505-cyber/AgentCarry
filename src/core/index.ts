@@ -219,6 +219,11 @@ export {
   type InitProjectResult,
 } from "./scope/init.js";
 export {
+  LEGACY_BUNDLED_SKILL_SHA256S,
+  normalizeSkillTextForDigest,
+  sha256NormalizedSkillText,
+} from "./scope/skill-digests.js";
+export {
   LOCAL_ONLY_EXCLUDE_END_MARKER,
   LOCAL_ONLY_EXCLUDE_PATTERN,
   LOCAL_ONLY_EXCLUDE_START_MARKER,

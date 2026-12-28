@@ -138,6 +138,8 @@ export interface CompilePrimeInput {
   readonly activeScopedL2Count?: number;
   readonly includeL2DiscoveryHint?: boolean;
   readonly recoverySnapshot?: PrimeRecoverySnapshot;
+  /** Read-only count of active pending approval tickets in this project (0 on pre-v9 DBs). */
+  readonly pendingApprovalCount?: number;
 }
 
 export interface PrimeCompileResult {
@@ -158,6 +160,7 @@ export interface PrimeCompileResult {
   readonly prunedItems: readonly PrunedPrimeItem[];
   readonly pruningNoticeStyle: "full" | "compact" | "none";
   readonly deliveredScopedL2: readonly { readonly entryId: string; readonly revision: number }[];
+  readonly pendingApprovalCount: number;
   readonly activeScopedL2Count: number;
   readonly unmatchedL2HintShown: boolean;
   readonly prunedScopedL2Ids: readonly string[];
@@ -575,6 +578,7 @@ interface DynamicAssemblyOptions {
   readonly focusTaskWarning?: string;
   readonly includeFocusTaskWarning: boolean;
   readonly l2DiscoveryNotice?: string;
+  readonly pendingApprovalNotice?: string;
 }
 
 /** Renders the 4-line `### Recovery Snapshot (Read-Only)` block body from a probe snapshot. */
@@ -644,6 +648,10 @@ function assembleDynamicSuffix(options: DynamicAssemblyOptions): string {
   }
 
   sections.push(dynamicHeader);
+
+  if (options.pendingApprovalNotice) {
+    sections.push(options.pendingApprovalNotice);
+  }
 
   const recovery = selected.filter((c) => c.section === "recovery_snapshot");
   if (recovery.length > 0) {
@@ -1127,10 +1135,22 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
       ? `> Path-Scoped L2 Notice: ${activeScopedL2Count} active path-scoped rule(s) exist in this project, but 0 were evaluated (no target paths supplied). Before first editing a target file, run \`ac prime --path <file>\` (or MCP \`carry_prime(paths)\`).`
       : undefined;
 
+  const pendingApprovalCount =
+    typeof input.pendingApprovalCount === "number" &&
+    Number.isSafeInteger(input.pendingApprovalCount) &&
+    input.pendingApprovalCount > 0
+      ? input.pendingApprovalCount
+      : 0;
+  const pendingApprovalNotice =
+    pendingApprovalCount > 0
+      ? `### Pending Approvals\n- pending_approvals: ${pendingApprovalCount} (run \`ac approvals list\` or \`ac ui --enable-approvals\`)`
+      : undefined;
+
   const renderFinal = (
     style: PruningNoticeStyle,
     includeFocusTaskWarning: boolean,
     includeHint: boolean,
+    includePendingApprovals = false,
   ): { readonly suffix: string; readonly doc: string } => {
     const suffix = assembleDynamicSuffix({
       dynamicHeader,
@@ -1145,6 +1165,9 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
       ...(prunedFocusTaskId !== undefined ? { prunedFocusTaskId } : {}),
       includeFocusTaskWarning,
       ...(includeHint && l2DiscoveryNotice !== undefined ? { l2DiscoveryNotice } : {}),
+      ...(includePendingApprovals && pendingApprovalNotice !== undefined
+        ? { pendingApprovalNotice }
+        : {}),
     });
     return { suffix, doc: joinPrimeDocument(staticPrefix, suffix) };
   };
@@ -1178,10 +1201,22 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
 
   let unmatchedL2HintShown = false;
   if (l2DiscoveryNotice !== undefined) {
-    const withHint = renderFinal(selectedFinalStyle, includeFocusWarning, true);
+    const withHint = renderFinal(selectedFinalStyle, includeFocusWarning, true, false);
     if (estimateBilingualTokens(withHint.doc) <= tokenBudget) {
       finalRendered = withHint;
       unmatchedL2HintShown = true;
+    }
+  }
+
+  if (pendingApprovalNotice !== undefined) {
+    const withPending = renderFinal(
+      selectedFinalStyle,
+      includeFocusWarning,
+      unmatchedL2HintShown,
+      true,
+    );
+    if (estimateBilingualTokens(withPending.doc) <= tokenBudget) {
+      finalRendered = withPending;
     }
   }
 
@@ -1226,6 +1261,7 @@ export function compilePrimeContext(input: CompilePrimeInput): PrimeCompileResul
     prunedItems: pruned,
     pruningNoticeStyle,
     deliveredScopedL2,
+    pendingApprovalCount,
     activeScopedL2Count,
     unmatchedL2HintShown,
     prunedScopedL2Ids: finalSummary.prunedScopedL2Ids,
@@ -1342,6 +1378,14 @@ export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult 
       const l1Memories = store.listActiveL1Memories(bound.projectId);
       const activeScopedL2 = store.listActiveScopedL2Memories(bound.projectId);
       const staticRoutes = discoverStaticRoutePointers(bound.worktreePath);
+      let pendingApprovalCount = 0;
+      try {
+        pendingApprovalCount = store
+          .listApprovalRequests(bound.projectId, { all: false })
+          .filter((ticket) => ticket.effectiveState === "pending").length;
+      } catch {
+        pendingApprovalCount = 0; // Pre-v9 databases lack approval_requests table.
+      }
 
       // M2 Step 1b: strictly read-only recovery snapshot (zero writes, zero migrations).
       const recoveryCheckpoint = store.getRecoveryCheckpoint(bound.projectId, bound.scopeId) ?? null;
@@ -1379,6 +1423,7 @@ export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult 
         ...(changedPathsDegradedReason !== undefined ? { changedPathsDegradedReason } : {}),
         staticRoutes,
         recoverySnapshot,
+        pendingApprovalCount,
         ...(options.extraRedlines !== undefined ? { extraRedlines: options.extraRedlines } : {}),
         tokenBudget: options.tokenBudget ?? bound.tokenBudget,
       });

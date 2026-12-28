@@ -115,15 +115,28 @@ export function buildDialogArgs(_backend: DialogBackend, text: string): readonly
   ];
 }
 
+export interface DialogProjectContext {
+  readonly slug: string;
+  readonly canonicalRootPath: string;
+}
+
 export type DialogTextResult =
   | { readonly ok: true; readonly text: string; readonly redacted: boolean }
   | { readonly ok: false; readonly reason: "DIALOG_TEXT_TOO_LONG" };
 
-export function buildDialogText(record: ApprovalRequestRecord, now: Date = new Date()): DialogTextResult {
+export function buildDialogText(
+  record: ApprovalRequestRecord,
+  now: Date = new Date(),
+  options?: { readonly projectContext?: DialogProjectContext },
+): DialogTextResult {
   const msLeft = Date.parse(record.expiresAt) - now.getTime();
   const secondsLeft = msLeft > 0 ? Math.ceil(msLeft / 1000) : 0;
   const remaining = msLeft <= 0 ? "expired" : `in ${Math.floor(secondsLeft / 60)}m ${secondsLeft % 60}s`;
+  const projectLine = options?.projectContext
+    ? `Project: ${options.projectContext.slug} (${options.projectContext.canonicalRootPath})`
+    : null;
   const lines = [
+    ...(projectLine ? [projectLine] : []),
     `Action: ${record.action}`,
     `Code: ${record.shortCode}  (expires: ${remaining})`,
     "[BOUND EXECUTABLE EFFECT]",
@@ -144,6 +157,9 @@ export function buildDialogText(record: ApprovalRequestRecord, now: Date = new D
     scanTextForSecrets(deobfuscated).length > 0
   ) {
     const redacted = [
+      ...(options?.projectContext
+        ? [`Project: ${escapeVisibleControlChars(options.projectContext.slug)}`]
+        : []),
       `Action: ${escapeVisibleControlChars(record.action)}`,
       `Code: ${escapeVisibleControlChars(record.shortCode)}  (expires: ${remaining})`,
       `action_hash: ${record.actionHash.slice(0, 12)}…  revision: ${record.revision}`,

@@ -14,6 +14,7 @@ import {
   readSmallRegularBytesUnderRoot,
   readSmallRegularFileNoFollow,
 } from "../scope/path-safety.js";
+import { LEGACY_BUNDLED_SKILL_SHA256S, sha256NormalizedSkillText } from "../scope/skill-digests.js";
 import {
   inspectConcurrentMemorySources,
   validateClaudeMemoryProjectDir,
@@ -614,6 +615,15 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
           path: absDoc,
           remediation: "Keep root instructions concise and move details into linked docs or AgentCarry L1/L2.",
         });
+      } else if (relDoc === "HANDOFF.md" && lineCount > 80) {
+        findings.push({
+          ruleId: "DOC-06",
+          severity: "info",
+          title: `HANDOFF.md is long (${lineCount} lines, ~${tokens} tokens)`,
+          detail: "Live handoffs belong in AgentCarry SQLite (ac handoff save/show) and auto-exported .agentcarry/PROJECT_INDEX.md rather than manual Markdown logs.",
+          path: absDoc,
+          remediation: "Keep HANDOFF.md as a short navigation stub or rely on ac handoff show and ac export-index.",
+        });
       }
 
       // DOC-04: Dead relative Markdown links (strip code fences/inline code; verify symlink realpath)
@@ -696,6 +706,49 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
       });
       if (memoryFinding) {
         findings.push(memoryFinding);
+      }
+    }
+
+    // T3-X: Info-only check for outdated official user-level SKILL.md (skips symlinks, respects --skip-global-configs).
+    if (!options.skipDefaultGlobalConfigs) {
+      const skillHome = options.memoryHostHome ?? homedir();
+      const skillSegments = [".agents", "skills", "agentcarry", "SKILL.md"] as const;
+      let currentPath = skillHome;
+      let safeRegularSkill = true;
+      for (let i = 0; i < skillSegments.length; i += 1) {
+        currentPath = join(currentPath, skillSegments[i]!);
+        try {
+          const st = lstatSync(currentPath);
+          if (st.isSymbolicLink()) {
+            safeRegularSkill = false;
+            break;
+          }
+          const isLeaf = i === skillSegments.length - 1;
+          if (isLeaf ? !st.isFile() || st.size > 64 * 1024 : !st.isDirectory()) {
+            safeRegularSkill = false;
+            break;
+          }
+        } catch {
+          safeRegularSkill = false;
+          break;
+        }
+      }
+      if (safeRegularSkill) {
+        const skillContent = readSmallRegularFileNoFollow(currentPath, 64 * 1024);
+        if (
+          skillContent !== null &&
+          LEGACY_BUNDLED_SKILL_SHA256S.has(sha256NormalizedSkillText(skillContent))
+        ) {
+          findings.push({
+            ruleId: "DOC-06",
+            severity: "info",
+            title: "Outdated official user-level AgentCarry SKILL.md detected",
+            detail:
+              "~/.agents/skills/agentcarry/SKILL.md matches a prior official release; customized Skill files are never flagged.",
+            path: currentPath,
+            remediation: 'Run "ac setup --apply --with-skill" to back up and upgrade it in place.',
+          });
+        }
       }
     }
   }
