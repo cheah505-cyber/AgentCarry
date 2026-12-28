@@ -144,7 +144,7 @@ List Options:
   --all                    Include archived/consumed handoff history (default: active only)
 
 Save Options:
-  --done <text>            Summary of completed work (required)
+  --done <text>            Summary of completed work (required; include rejected approaches/failed paths if relevant)
   --next <text>            Concrete next first action (required)
   --task <taskId>          Optional task ID in the current scope
   --questions <text>       Optional open questions

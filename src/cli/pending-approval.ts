@@ -103,7 +103,7 @@ export function enqueuePendingApproval(args: {
   try {
     runMigrations(db);
     const store = new AgentCarryStore(db);
-    const { record } = store.createApprovalRequest({
+    const { record, replayed } = store.createApprovalRequest({
       projectId: bound.projectId,
       scopeId: bound.scopeId,
       action: request.action,
@@ -113,7 +113,25 @@ export function enqueuePendingApproval(args: {
       ttlMs,
       actor: requester,
     });
+    const priorRejectedCount = store
+      .listApprovalRequests(bound.projectId, { all: true })
+      .filter(
+        (t) =>
+          t.state === "rejected" &&
+          t.actionHash === record.actionHash &&
+          t.requestId !== record.requestId,
+      ).length;
     io.stderr(`${formatPendingApprovalNotice(record)}\n`);
+    if (replayed) {
+      io.stderr(
+        `Note: reused existing active pending approval ticket ${record.shortCode} (${record.requestId}) with identical action_hash.\n`,
+      );
+    }
+    if (priorRejectedCount > 0) {
+      io.stderr(
+        `Note: ${priorRejectedCount} prior request(s) with the same action_hash were rejected; verify preconditions changed before approving.\n`,
+      );
+    }
     return record;
   } catch (error) {
     io.stderr(`ac approval queue failed: ${describeApprovalQueueError(error)}\n`);

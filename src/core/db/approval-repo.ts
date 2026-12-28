@@ -19,6 +19,7 @@ import {
 import {
   APPROVAL_ACTIONS,
   DEFAULT_APPROVAL_TTL_MS,
+  MAX_ACTIVE_PENDING_APPROVALS_PER_PROJECT,
   MAX_APPROVAL_TTL_MS,
   type ActorContext,
   type ActorType,
@@ -1018,13 +1019,63 @@ export class ApprovalRepository {
         );
       }
 
-      const shortCode = this.#allocateShortCode(input.projectId);
       const actionHash = computeApprovalActionHash({
         projectId: input.projectId,
         scopeId,
         action: input.action,
         payloadJson,
       });
+
+      // C02: idempotently reuse an active (non-expired) pending ticket with identical
+      // (project, scope, action, action_hash) before enforcing the active-pending queue cap.
+      const existingPendingRow =
+        scopeId === null
+          ? this.#core.db.get<Record<string, unknown>>(
+              `SELECT * FROM approval_requests
+               WHERE project_id = ? AND scope_id IS NULL AND action = ? AND action_hash = ?
+                 AND state = 'pending' AND expires_at > ?
+               ORDER BY created_at DESC LIMIT 1`,
+              [input.projectId, input.action, actionHash, nowIso],
+            )
+          : this.#core.db.get<Record<string, unknown>>(
+              `SELECT * FROM approval_requests
+               WHERE project_id = ? AND scope_id = ? AND action = ? AND action_hash = ?
+                 AND state = 'pending' AND expires_at > ?
+               ORDER BY created_at DESC LIMIT 1`,
+              [input.projectId, scopeId, input.action, actionHash, nowIso],
+            );
+      if (existingPendingRow) {
+        const existingRecord = mapApprovalRow(existingPendingRow, now);
+        const origEvent = this.#core.db.get<{ event_id: string }>(
+          `SELECT event_id FROM audit_events
+           WHERE project_id = ? AND entity_type = 'approval' AND entity_id = ?
+             AND event_type = 'approval.requested'
+           ORDER BY seq ASC LIMIT 1`,
+          [input.projectId, existingRecord.requestId],
+        );
+        return {
+          kind: "result",
+          value: {
+            record: existingRecord,
+            eventId: origEvent?.event_id ?? `reused:${existingRecord.requestId}`,
+            replayed: true,
+          },
+        };
+      }
+
+      const activePendingRow = this.#core.db.get<{ cnt: number }>(
+        `SELECT COUNT(*) AS cnt FROM approval_requests
+         WHERE project_id = ? AND state = 'pending' AND expires_at > ?`,
+        [input.projectId, nowIso],
+      );
+      if (Number(activePendingRow?.cnt ?? 0) >= MAX_ACTIVE_PENDING_APPROVALS_PER_PROJECT) {
+        throw new StoreError(
+          "APPROVAL_QUEUE_FULL",
+          `Project has reached the maximum of ${MAX_ACTIVE_PENDING_APPROVALS_PER_PROJECT} active pending approval requests. Approve, reject, or wait for existing tickets to expire before queuing more.`,
+        );
+      }
+
+      const shortCode = this.#allocateShortCode(input.projectId);
       const detailsJson = stableJson(canonicalDetails);
       const contentHash = computeApprovalContentHash({
         requestId,

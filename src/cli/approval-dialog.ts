@@ -126,8 +126,9 @@ export function buildDialogText(record: ApprovalRequestRecord, now: Date = new D
   const lines = [
     `Action: ${record.action}`,
     `Code: ${record.shortCode}  (expires: ${remaining})`,
-    record.summary,
+    "[BOUND EXECUTABLE EFFECT]",
     ...record.details.map((line) => `  - ${line}`),
+    `[UNTRUSTED AGENT SUMMARY] ${record.summary}`,
     `action_hash: ${record.actionHash.slice(0, 12)}…  revision: ${record.revision}`,
     "",
     "Approve and execute now? (default: Reject)",

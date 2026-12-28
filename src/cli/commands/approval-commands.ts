@@ -150,8 +150,9 @@ export function renderApprovalCard(record: ApprovalRequestRecord, now: Date = ne
   }
   return [
     `[AgentCarry Approval] ${escapeVisibleControlChars(record.action)}  code=${escapeVisibleControlChars(record.shortCode)}  expires: ${formatRemaining(record, now)}`,
-    `  ${escapeVisibleControlChars(record.summary)}`,
+    "  [BOUND EXECUTABLE EFFECT]",
     ...record.details.map((line) => `  - ${escapeVisibleControlChars(line)}`),
+    `  [UNTRUSTED AGENT SUMMARY] ${escapeVisibleControlChars(record.summary)}`,
     `  action_hash=${record.actionHash.slice(0, 12)}  revision=${record.revision}  requested_by=${escapeVisibleControlChars(
       `${record.requestedByActorType}:${record.requestedByActorId}`,
     )}`,

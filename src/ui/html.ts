@@ -370,9 +370,9 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
       }
       const decision = await openConfirmModal({
         title: "Approve & Execute ticket " + ticket.shortCode,
-        lines: [ticket.action, ticket.summary]
+        lines: [ticket.action, "[BOUND EXECUTABLE EFFECT]"]
           .concat(Array.isArray(ticket.details) ? ticket.details : [])
-          .concat(["", "action_hash=" + ticket.actionHash.slice(0, 12) + "  revision=" + ticket.revision, "This executes exactly the bound request shown above."]),
+          .concat(["[UNTRUSTED AGENT SUMMARY] " + ticket.summary, "", "action_hash=" + ticket.actionHash.slice(0, 12) + "  revision=" + ticket.revision, "This executes ONLY the bound executable effect above (not the untrusted summary)."]),
         confirmLabel: "Approve & Execute",
         cancelLabel: "Cancel"
       });
@@ -394,7 +394,9 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
     async function handleRejectTicket(projectId, ticket) {
       const decision = await openConfirmModal({
         title: "Reject ticket " + ticket.shortCode,
-        lines: [ticket.action, ticket.summary].concat(Array.isArray(ticket.details) ? ticket.details : []),
+        lines: [ticket.action, "[BOUND EXECUTABLE EFFECT]"]
+          .concat(Array.isArray(ticket.details) ? ticket.details : [])
+          .concat(["[UNTRUSTED AGENT SUMMARY] " + ticket.summary]),
         confirmLabel: "Reject",
         cancelLabel: "Cancel",
         danger: true,
@@ -574,9 +576,10 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
             el("span", { className: "mono", "data-expires-at": a.expiresAt, text: "expires " + formatCountdown(a.expiresAt) }),
             actions
           ),
-          el("div", { text: a.summary }),
-          el("div", { className: "mono", text: "requested_by=" + a.requestedByActorId + " | rev=" + a.revision + " | action_hash=" + a.actionHash.slice(0, 12) }),
-          el("pre", { text: (Array.isArray(a.details) ? a.details : []).join("\\n") })
+          el("div", { className: "mono", text: "[BOUND EXECUTABLE EFFECT]" }),
+          el("pre", { text: (Array.isArray(a.details) ? a.details : []).join("\\n") }),
+          el("div", { className: "mono", text: "[UNTRUSTED AGENT SUMMARY] " + a.summary }),
+          el("div", { className: "mono", text: "requested_by=" + a.requestedByActorId + " | rev=" + a.revision + " | action_hash=" + a.actionHash.slice(0, 12) })
         ));
       }
       tickCountdowns();
