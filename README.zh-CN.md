@@ -64,7 +64,7 @@ flowchart LR
 
 | 角色 | 职责 |
 | :--- | :--- |
-| **你** | 在需要接力的分支跑一次 `ac init`；为要验收的任务在终端敲一次 `APPROVE` 批准测试命令，偶尔审核 AI 提案的长期规则。 |
+| **你** | 在需要接力的分支跑一次 `ac init`；为要验收的任务批准一次测试命令（终端 `APPROVE` / `ac approve <code>`、Linux 弹窗或 `ac ui --enable-approvals`），偶尔审核 AI 提案的长期规则。 |
 | **AI 助手** | 通过 CLI 或 7 工具 MCP 执行 `ac prime --changed`、认领任务、结单、保存 ≤500 tokens 交接、提出规则提案；通过 CLI 执行 `ac verify`（MCP 刻意不提供命令执行工具）。 |
 | **AgentCarry** | 按 `(clone, worktree, branch)` 隔离任务与交接状态；验后改代码即让旧证明失效；严控启动简报预算；对受支持写入字段扫描命中密钥与可疑记忆提案。 |
 
@@ -129,14 +129,30 @@ ac verify T1 && ac task done T1
 
 ---
 
-## 为什么使用 AgentCarry？
+## 安装之后，你能用它做什么？
 
-- **换工具也能接着干。** 直接读取待办任务和最近 ≤500 tokens 交接，无需复制聊天记录；也可用 `ac hibernate` / `ac wake` 挂起和唤醒整个项目。
-- **拒绝过期或被篡改的测试结果。** 验收与结单时（`ac verify` / `ac task done`）同时核对当前工作树与基线到 `HEAD` 的已提交差异；验后改代码、测试期间变动、以及未授权提交削弱受保护测试（`PROTECTED_PATH_COMMITTED`，含 `git replace` 伪造对象）都会被拦截——同时人类预授权 `--allow-protected-path` 让合规 AI 零 TTY 摩擦合法扩展指定单测。
-- **在质量零退化前提下控制上下文与 Token。** 保持静态前缀字节稳定、按编辑路径按需注入 L2 规则（`--changed` / `--path`）、严控交接棒 ≤500 tokens，并在 `ac stats` 与 `ac ui` 中直接可视化 `Prime Budget` 预算水位。
-- **关键决定由你批准。** 验收策略、允许修改的受保护测试路径、基线刷新（`--refresh-baseline`）以及 L1 / 路径 L2 规则的晋升均需你在真实终端交互确认（`APPROVE`）。
-- **工作过程可以追溯。** 零遥测、纯本机核对验收尝试、结单拒绝原因、提交 trailer（`ac provenance`）、本地统计（`ac stats`）与只读 `ac ui` 治理面板。
-- **完全本地运行。** 单个 npm 包 + Node 24（`node:sqlite`）——无需云服务、向量数据库或大模型 API Key。
+装好 `@agentcarry/cli`、在仓库里跑一次 `ac init`，这 7 件事就能直接用：
+
+1. **换工具、断会话、切分支，都能接着干。**  
+   在 Claude Code 里做到一半，换到 Codex CLI 或 Cursor CLI，也不用重新解释项目背景。运行 `ac prime --changed`，即可读取项目规则、不超过 500 tokens 的当前交接和未完成任务；已有恢复检查点时，还会对照当前 Git 状态提示此后的变动。配置相应 Hook 后，Claude Code 可在会话启动时自动加载上下文，并在压缩或结束会话时记录检查点。任务、交接和检查点按克隆、工作树和分支隔离，已批准的规则在同一项目内共享；用 `ac scope list` 和 `ac task list --all-refs` 可在本地跨分支查看现场与活跃任务。
+
+2. **「做完了」必须真的过了测试。**  
+   为任务指定经人工批准的验收命令（`--acceptance`）后，只有在当前代码版本上通过 `ac verify <id>`，`ac task done <id>` 才能结单。验收后代码发生改动、验收期间检测到文件变动，或发现未获授权的受保护测试/配置文件修改，都会阻止结单。需要让 Agent 合法扩展指定测试文件时，可通过 `--allow-protected-path <path>` 预先授权；用 `ac provenance` 把任务和验收记录写入 Git 提交 trailer。
+
+3. **自己先在团队仓库里用，不必让团队改配置。**  
+   运行 `ac setup --profile minimal --apply` 或 `ac init --local-only`，无需向仓库提交 `.agentcarry/`、`AGENTS.md` 或宿主配置。AgentCarry 使用 Git 本地排除规则（`.git/info/exclude`），让未跟踪的 `.agentcarry/` 文件不出现在 `git status` 中，不改动团队共享的 `.gitignore`。需要退出时，运行 `ac setup --uninstall` 只移除 AgentCarry 托管的配置块与 MCP 项，保留你的其余配置。
+
+4. **高风险操作，Agent 只能申请，由你来批。**  
+   修改验收策略、扩大受保护文件的授权范围或启用常驻规则，都必须经人工批准。支持异步审批的非交互操作会生成默认 5 分钟有效的审批工单：你可以在终端运行 `ac approve <code>`，在 Linux 上用 `ac approvals watch --dialog` 弹窗处理，或通过 `ac ui --enable-approvals` 在本地浏览器里集中审批多个项目的请求。Agent 可运行 `ac approvals wait <requestId>` 只读等待审批结果，不修改工单状态。
+
+5. **把越写越长的规则文件，管成有预算、按需加载的知识库。**  
+   用 `ac import --dry-run` 预览从 `CLAUDE.md`、`AGENTS.md` 和 `.claude/rules/*.md` 提取的规则，再用 `ac import` 提交审核；也可用 `ac distill` 或 `ac handoff save --lesson` 从已完成的工作中沉淀经验。常驻规则（`L1_HOT`）默认最多 12 条、合计 800 tokens，路径规则（`L2_WARM`）仅在匹配路径时按需加载。写入前会扫描受支持字段，拦截高置信度密钥匹配且不保存命中明文，疑似提示注入的提案会自动隔离；可用 `ac memory lint` 检查规则引用是否过期，用 `ac memory search` 离线检索。
+
+6. **休眠、体检、审计，全在本机。**  
+   搁置项目前运行 `ac hibernate`，把进度整理为不超过 500 tokens 的恢复摘要；几周后回来执行 `ac wake`，查看期间发生的 Git 变化再继续。用 `ac doctor --workspace` 检查多个仓库的健康状态，通过 `ac stats`、`ac events` 和默认只读的 `ac ui` 查看验收结果、结单被拒原因、上下文预算和审计轨迹。
+
+7. **数据留在本机，备份可校验、恢复带锁。**  
+   AgentCarry 使用 Node.js 24 及以上版本内置的 SQLite（`node:sqlite`），无需云服务、向量数据库或 LLM API 密钥。用 `ac backup` 生成一致的数据库快照和 SHA-256 校验清单，用 `ac backup verify <backup-file>` 校验完整性。`ac restore <backup-file>` 在加锁后执行原子替换；覆盖已有数据库时必须传 `--force` 并在交互式终端确认，替换前会自动备份原有状态。
 
 ### 不牺牲质量的 Token 效率（Quality-First）
 
@@ -287,7 +303,7 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 - **MCP 作用域隔离与 Standby**：MCP 客户端无法指定 `project_id`、`scope_id`、`cwd` 或 `actor`，任务与交接严格锁死在当前 `(clone, worktree, git_ref)`；在未初始化目录启动 `ac mcp` 会显式进入只读 **Standby 模式（`SCOPE_UNINITIALIZED`）**。
 - **写前安检**：对受支持的写入字段（含 `ac handoff save --lesson`）执行高置信度密钥模式扫描（命中拒绝并写入零明文 `handoff.write_blocked_secret` 等审计事件），并隔离低信任来源中可疑的 MemoryTrap 提示词注入提案。
 - **受控全局接入与备份**：`ac setup --apply --global` 仅对 7 个已审计宿主自动写入全局 MCP，强制交互终端确认、仓外备份（`0700`/`0600`）、10 秒无 Shell 子进程超时及 `XDG_CONFIG_HOME` / 重定向 fail-closed 检查（`grok-build` 仅探测）。
-- **本地面板边界**：`ac ui` 严格仅监听 `127.0.0.1`，默认只读（读取无需登录）；显式开启写审批（`ac ui --enable-approvals`）即提供**跨项目聚合审批台**（支持 Windows ConPTY 及远端 SSH 端口转发 `ssh -L 47890:127.0.0.1:47890 <host>`；`ac approvals watch [--dialog]` 则为绑定单项目的可选终端/桌面辅助），强制要求终端带外启动密钥（永不内嵌网页）、`Host`/`Origin` 校验与乐观修订锁。非交互 Agent 可通过只读 `ac approvals wait <requestId> --timeout-sec 20 --json` 等待消费结果并续跑，无需重发写命令。
+- **本地面板边界**：`ac ui` 严格仅监听 `127.0.0.1`，默认只读（读取无需登录）；显式开启写审批（`ac ui --enable-approvals`）即提供**跨项目聚合审批台**（支持 Windows ConPTY 及远端 SSH 端口转发 `ssh -L 47890:127.0.0.1:47890 <host>`；`ac approvals watch [--dialog]` 则为绑定单项目的可选终端/桌面辅助），强制要求终端带外启动密钥（永不内嵌网页）、`Host`/`Origin` 校验与乐观修订锁。非交互 Agent 可通过只读 `ac approvals wait <requestId> --timeout-sec 20 --json` 等待审批结果（是否继续由调用方决定），无需重发写命令。
 - 完整威胁模型与漏洞披露见 [SECURITY.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/SECURITY.md)，备份恢复手册见 [docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)。
 
 ---
@@ -295,30 +311,33 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 ## CLI 命令速查与基准验证
 
 <details>
-<summary><strong>点击展开全部 23 个 CLI 命令</strong></summary>
+<summary><strong>点击展开全部 26 个 CLI 命令</strong></summary>
 
 | 分组 | 命令 | 用途 |
 | :--- | :--- | :--- |
-| **连续性** | `ac init` | 生成 `.agentcarry/project.toml` 并绑定当前 Git clone/worktree/branch 作用域 |
-| | `ac setup [--apply] [--global] [--uninstall]` | 默认只读检测宿主/仓库/Skill 状态；`--apply` 无损创建/合并仓库配置与通用 `SKILL.md`；显式 `--global` 经 TTY `[y/N]` + 备份配置 7 个已审计宿主（`grok-build` 仅探测） |
-| | `ac backup [verify <文件>]` | 创建或校验 WAL 一致单文件 SQLite 备份 + SHA-256 manifest（`0700`/`0600`，禁止写入 Git 仓内） |
+| **连续性** | `ac init [--local-only]` | 生成 `.agentcarry/project.toml` 并绑定当前 Git clone/worktree/branch 作用域（`--local-only` 在未跟踪时写入 `.git/info/exclude`） |
+| | `ac setup [--apply] [--profile minimal\|repo] [--global]` / `ac setup --uninstall [--global]` | 默认只读检测宿主/仓库/Skill 状态；`--apply` 无损创建/合并仓库配置与通用 `SKILL.md`（`minimal` 保持 `.agentcarry/` 仅本地生效；`--profile` 与 `--uninstall` 互斥）；显式 `--global` 经 TTY `[y/N]` + 备份配置 7 个已审计宿主（`grok-build` 仅探测） |
+| | `ac backup [verify <backup-file>]` | 创建或校验 WAL 一致单文件 SQLite 备份 + SHA-256 manifest（`0700`/`0600`，禁止写入 Git 仓内） |
+| | `ac restore <backup-file> [--force]` | 在 `.ac-restore.lock` 加锁保护与强制前置备份下恢复已校验快照（`--force` 覆盖已有库须交互终端确认，与 `--json` 互斥） |
 | | `ac prime [--path\|--changed] [--task <id>] [--rules-page <n>]` | 编译缓存友好静态前缀 + 动态尾部，优先注入命中路径 L2 规则、披露被裁 ID，或只读分页补全密集 L2 规则 |
 | | `ac export-index` | 单向导出只读快照至 `.agentcarry/PROJECT_INDEX.md`（不反向写回 SQLite） |
-| | `ac handoff <save [--lesson]\|show\|list --all>` | 原子保存交接（可选同步捕获待审 `--lesson` 候选）、查看当前或列出历史 ≤500 tokens 交接 |
-| **验收与记忆** | `ac task <add\|list\|show\|log\|update\|set-policy\|cancel\|claim\|suspend\|resume\|verify\|done>` | 作用域任务状态机、只读历史 `log`、基线锚点、人类审批 `--allow-protected-path` / `--refresh-baseline` 与快照绑定强验收门禁 |
+| | `ac handoff <save [--lesson] [--expected-handoff-id <id>]\|show\|list --all>` | 原子保存交接（可选同步捕获待审 `--lesson` 候选或用 CAS 乐观锁防并发覆盖）、查看当前或列出历史 ≤500 tokens 交接 |
+| **验收与记忆** | `ac task <add\|list [--all-refs]\|show\|log\|update\|set-policy\|cancel\|claim\|suspend\|resume\|verify\|done>` | 作用域任务状态机、跨分支只读汇总 `list --all-refs`、只读历史 `log`、基线锚点、人类审批 `--allow-protected-path` / `--refresh-baseline` 与快照绑定强验收门禁 |
 | | `ac verify <taskId>` | 执行受信任验收命令并绑定当前工作树快照、基线到 HEAD 受保护路径审计与命令摘要（失败时输出脱敏首尾摘录；`--json` 默认省略原始流，加 `--show-output` 显式输出） |
 | | `ac provenance <trailer\|log>` | 生成标准 Git 提交 trailer（`AgentCarry-Task` / `AgentCarry-Verify`）或只读核对提交历史 |
 | | `ac memory <add\|list\|show\|history\|search\|promote\|quarantine\|revise\|confirm\|retire\|lint>` | L1/L2 记忆治理（含 `--path-glob` 路径 L2、只读防腐烂 `lint`、`history`、`revise`/`confirm`/`retire`、冷检索 `search`、证据锚点与零和置换） |
-| | `ac distill` / `ac import` | 从已验收历史提炼或从 `CLAUDE.md`/`AGENTS.md`/`.claude/rules/*.md` 导入候选规则至待审提案队列 |
+| | `ac distill` / `ac import [--dry-run] [--file <path>]` | 从已验收历史提炼或预览/导入 `CLAUDE.md`/`AGENTS.md`/`.claude/rules/*.md` 候选规则至待审提案队列 |
+| **审批队列** | `ac approve <code>` | 在真实交互终端批准待审异步工单（支持 6 位短码或完整 ID） |
+| | `ac approvals <list\|show\|approve\|reject\|watch [--dialog]\|wait <requestId>>` | 查看/处理共享审批队列、单项目终端或 Linux `zenity` 弹窗监听，或只读轮询审批结果（`wait`） |
 | **多仓与可观测** | `ac hibernate` / `ac wake` | 项目级挂起快照、唤醒 Git 漂移检测与跨 worktree 导出陈旧检测 |
 | | `ac scope list` | 列出所有已注册的 clone/worktree/branch 作用域与当前工作树可见性 |
 | | `ac events [--jsonl] [--all-scopes]` | 纯只读脱敏审计事件历史查询 |
-| | `ac doctor` | 只读单仓卫生体检（`DOC-01..07`）与可选 `--workspace` 多仓检查（`WS-01..03`） |
+| | `ac doctor [--strict] [--workspace]` | 只读单仓卫生体检（`DOC-01..07`）与可选 `--workspace` 多仓检查（`WS-01..03`） |
 | | `ac stats [--all-scopes] [--days <n>]` | 只读本地 SQLite 治理统计（验收尝试通过率、拒绝原因分布、单快照预算诊断、记忆与安全拦截汇总） |
 | **工具与面板** | `ac mcp` | 严格作用域绑定的 stdio MCP 服务（7 工具，未初始化目录自动进入只读 `Standby` 模式） |
-| | `ac hook <claude-session-start\|delta>` | Claude Code `SessionStart` 注入（含未绑定 manifest 提示）+ 基于指纹的增量提醒 |
+| | `ac hook <claude-session-start\|claude-checkpoint\|delta>` | Claude Code `SessionStart` 注入（含未绑定 manifest 提示）、`PreCompact`/`Stop`/`SessionEnd` 恢复检查点与基于指纹的增量提醒 |
 | | `ac adapter <subcommand>` | 查看能力矩阵与向终端打印各工具配置/规则片段 |
-| | `ac ui` | 本地 `127.0.0.1` 面板，内置单快照只读 **Governance Stats & Prime Budget** 统计卡片（默认端口 `47890`，冲突自动顺延，默认只读） |
+| | `ac ui [--enable-approvals]` | 本地 `127.0.0.1` 面板，内置单快照只读 **Governance Stats & Prime Budget** 统计卡片（默认端口 `47890`，冲突自动顺延，默认只读；开启 `--enable-approvals` 须交互终端） |
 | | `ac coldread <prompt\|score>` | 新会话盲测：5 个问题检验接班是否到位 |
 
 </details>

@@ -90,7 +90,7 @@ Commands:
   stats            Show strictly read-only governance, verification, and continuity statistics
   provenance       Generate or inspect read-only Git commit provenance trailers (trailer | log)
   mcp              Start strictly scope-bound stdio MCP server (7 tools, no project_id param)
-  hook             Run host lifecycle hook or event-driven delta reminder (claude-session-start | delta)
+  hook             Run host lifecycle hook or event-driven delta reminder (claude-session-start | claude-checkpoint | delta)
   adapter          Inspect host capability matrix or print read-only host config snippets (matrix | claude-config | codex-config | cursor-config | cursor-rules | antigravity-config | gemini-config | agents-bridge)
   coldread         Generate 5-question cold-read prompt or form-score a cross-host handoff answer (prompt | score)
 `;
