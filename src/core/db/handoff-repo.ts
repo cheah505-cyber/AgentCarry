@@ -13,6 +13,7 @@ import {
   actorFingerprint,
   computeHandoffContentHash,
   estimateBilingualTokens,
+  estimateLegacyBilingualTokensV15,
   mapHandoffRow,
   normalizeIdempotencyKey,
   sanitizeActorForBlockedAudit,
@@ -92,7 +93,7 @@ export class HandoffRepository {
       );
     }
 
-    const fingerprint = sha256Hex({
+    const baseFingerprintFields = {
       op: "saveHandoff",
       handoffId: input.handoffId ?? null,
       workspaceId,
@@ -103,20 +104,39 @@ export class HandoffRepository {
       nextFirstAction: input.nextFirstAction,
       openQuestions,
       blockers,
-      tokenCount: enforcedTokenCount,
       actor: actorFingerprint(input.actor),
       ...(normalizedLessons.length > 0 ? { lessons: normalizedLessons } : {}),
       ...(input.expectedHandoffId !== undefined
         ? { expectedHandoffId: input.expectedHandoffId }
         : {}),
+    };
+    // Bind request fingerprint strictly to explicit caller inputs rather than derived token counts
+    // so estimator calibrations never break idempotent retries across versions (DEC-03 / DEC-07).
+    const fingerprint = sha256Hex({
+      ...baseFingerprintFields,
+      declaredTokenCount: input.tokenCount ?? null,
     });
+    const legacyV15TokenCount = Math.max(
+      estimateLegacyBilingualTokensV15(fullNormalizedText),
+      input.tokenCount ?? 0,
+    );
+    const compatibleFingerprints = [
+      sha256Hex({ ...baseFingerprintFields, tokenCount: legacyV15TokenCount }),
+      ...(legacyV15TokenCount !== enforcedTokenCount
+        ? [sha256Hex({ ...baseFingerprintFields, tokenCount: enforcedTokenCount })]
+        : []),
+    ];
 
     type HandoffTxOutcome =
       | { readonly kind: "result"; readonly value: MutationResult<HandoffRecord> }
       | { readonly kind: "throw"; readonly error: Error };
 
     const outcome: HandoffTxOutcome = this.#core.db.transaction(() => {
-      const replay = this.#core.findIdempotentEvent<HandoffRecord>(idempotencyKey, fingerprint);
+      const replay = this.#core.findIdempotentEvent<HandoffRecord>(
+        idempotencyKey,
+        fingerprint,
+        compatibleFingerprints,
+      );
       if (replay) {
         return { kind: "result", value: replay };
       }

@@ -925,9 +925,6 @@ export class ApprovalRepository {
     if (scopeId !== null && scopeId.trim().length === 0) {
       failApprovalPayload(input.action, "scopeId must be a non-empty string when provided");
     }
-    const now = input.now ?? new Date();
-    const nowIso = now.toISOString();
-    const expiresAtIso = new Date(now.getTime() + ttlMs).toISOString();
     const details = input.details.map((line) => line.trim());
 
     type TxOutcome =
@@ -935,6 +932,12 @@ export class ApprovalRepository {
       | { readonly kind: "throw"; readonly error: Error };
 
     const outcome: TxOutcome = this.#core.db.transaction(() => {
+      // Sample clock AFTER acquiring BEGIN IMMEDIATE write lock so lock waits crossing TTL
+      // never reuse an expired ticket or miscount expired tickets against the queue cap.
+      const now = input.now ?? input.clock?.() ?? new Date();
+      const nowIso = now.toISOString();
+      const expiresAtIso = new Date(now.getTime() + ttlMs).toISOString();
+
       const project = this.#core.requireProject(input.projectId);
       if (project.workspaceId !== workspaceId) {
         throw new StoreError(
@@ -1028,6 +1031,8 @@ export class ApprovalRepository {
 
       // C02: idempotently reuse an active (non-expired) pending ticket with identical
       // (project, scope, action, action_hash) before enforcing the active-pending queue cap.
+      // Note: current APPROVAL_ACTIONS all require a non-null scopeId; the `scope_id IS NULL`
+      // branch is a defensive reservation for future project-level approvals.
       const existingPendingRow =
         scopeId === null
           ? this.#core.db.get<Record<string, unknown>>(
@@ -1160,6 +1165,29 @@ export class ApprovalRepository {
       throw outcome.error;
     }
     return outcome.value;
+  }
+
+  /** Strictly read-only COUNT(*) of prior rejected tickets sharing an action_hash. */
+  countRejectedApprovalsByActionHash(
+    projectId: string,
+    actionHash: string,
+    excludeRequestId?: string,
+  ): number {
+    if (!this.hasApprovalRequestsTable()) {
+      return 0;
+    }
+    const row = excludeRequestId
+      ? this.#core.db.get<{ cnt: number }>(
+          `SELECT COUNT(*) AS cnt FROM approval_requests
+           WHERE project_id = ? AND action_hash = ? AND state = 'rejected' AND request_id != ?`,
+          [projectId, actionHash, excludeRequestId],
+        )
+      : this.#core.db.get<{ cnt: number }>(
+          `SELECT COUNT(*) AS cnt FROM approval_requests
+           WHERE project_id = ? AND action_hash = ? AND state = 'rejected'`,
+          [projectId, actionHash],
+        );
+    return Number(row?.cnt ?? 0);
   }
 
   /** Strictly read-only; never flips `state` on expiry (returns `effectiveState` instead). */

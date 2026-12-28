@@ -28,9 +28,18 @@ function describeApprovalQueueError(error: unknown): string {
   return typeof code === "string" ? `${code}: ${message}` : message;
 }
 
-export function formatPendingApprovalNotice(record: ApprovalRequestRecord): string {
-  const ttlMinutes = Math.max(1, Math.round((Date.parse(record.expiresAt) - Date.parse(record.createdAt)) / 60_000));
-  return `PENDING_HUMAN_APPROVAL (code=${record.shortCode}, expires=${ttlMinutes}m): run "ac approve ${record.shortCode}" in your terminal, "ac approvals watch --dialog", or approve in "ac ui --enable-approvals". [request_id=${record.requestId} action_hash=${record.actionHash}; wait read-only via "ac approvals wait ${record.requestId} --timeout-sec 20 --json"]`;
+export function formatPendingApprovalNotice(
+  record: ApprovalRequestRecord,
+  now: Date = new Date(),
+): string {
+  const remainingMs = Math.max(0, Date.parse(record.expiresAt) - now.getTime());
+  const expiryLabel =
+    remainingMs === 0
+      ? "0s"
+      : remainingMs < 60_000
+        ? `${Math.max(1, Math.ceil(remainingMs / 1000))}s`
+        : `${Math.max(1, Math.round(remainingMs / 60_000))}m`;
+  return `PENDING_HUMAN_APPROVAL (code=${record.shortCode}, expires=${expiryLabel}): run "ac approve ${record.shortCode}" in your terminal, "ac approvals watch --dialog", or approve in "ac ui --enable-approvals". [request_id=${record.requestId} action_hash=${record.actionHash}; wait read-only via "ac approvals wait ${record.requestId} --timeout-sec 20 --json"]`;
 }
 
 /**
@@ -113,14 +122,11 @@ export function enqueuePendingApproval(args: {
       ttlMs,
       actor: requester,
     });
-    const priorRejectedCount = store
-      .listApprovalRequests(bound.projectId, { all: true })
-      .filter(
-        (t) =>
-          t.state === "rejected" &&
-          t.actionHash === record.actionHash &&
-          t.requestId !== record.requestId,
-      ).length;
+    const priorRejectedCount = store.countRejectedApprovalsByActionHash(
+      bound.projectId,
+      record.actionHash,
+      record.requestId,
+    );
     io.stderr(`${formatPendingApprovalNotice(record)}\n`);
     if (replayed) {
       io.stderr(

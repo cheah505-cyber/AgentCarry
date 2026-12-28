@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -10,10 +10,13 @@ import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 
 import { buildDialogText } from "../dist/cli/approval-dialog.js";
 import { runCli, type CliIo } from "../dist/cli/index.js";
+import { formatPendingApprovalNotice } from "../dist/cli/pending-approval.js";
 import {
+  ALLOWED_VERIFY_RUNTIME_PROBES,
   AgentCarryStore,
   MAX_ACTIVE_PENDING_APPROVALS_PER_PROJECT,
   StoreError,
+  buildCanonicalApprovalDetails,
   initProject,
   openNodeSqliteAdapter,
   runMigrations,
@@ -69,15 +72,23 @@ describe("V161-HYGIENE-01 Wave B: MCP C05/C06/C07 (<=5500B) and Approval C01/C02
     assert.ok(schemaBytes <= 5500, `Expected MCP tools/list <= 5500B target, got ${schemaBytes}B`);
 
     const readOnlyNames = new Set(["carry_prime", "carry_handoff_show", "carry_task_list"]);
+    const stateMutatingNames = new Set(["carry_handoff_save", "carry_task_claim", "carry_task_done"]);
     for (const tool of AGENTCARRY_MCP_TOOLS) {
       assert.ok(tool.annotations, `Missing annotations on ${tool.name}`);
       assert.equal(tool.annotations?.openWorldHint, false);
-      assert.equal(tool.annotations?.destructiveHint, false);
       if (readOnlyNames.has(tool.name)) {
         assert.equal(tool.annotations?.readOnlyHint, true);
+        assert.equal(tool.annotations?.destructiveHint, false);
         assert.equal(tool.annotations?.idempotentHint, true);
-      } else {
+      } else if (stateMutatingNames.has(tool.name)) {
         assert.equal(tool.annotations?.readOnlyHint, false);
+        assert.equal(tool.annotations?.destructiveHint, true);
+        assert.equal(tool.annotations?.idempotentHint, false);
+      } else {
+        // carry_memory_propose is strictly append-only (creates a new memory entry).
+        assert.equal(tool.name, "carry_memory_propose");
+        assert.equal(tool.annotations?.readOnlyHint, false);
+        assert.equal(tool.annotations?.destructiveHint, false);
         assert.equal(tool.annotations?.idempotentHint, false);
       }
     }
@@ -170,6 +181,40 @@ describe("V161-HYGIENE-01 Wave B: MCP C05/C06/C07 (<=5500B) and Approval C01/C02
         assert.equal(summary.passed, true);
         assert.equal(summary.exitCode, 0);
         assert.equal(summary.contentTreeDigestPrefix.length, 16);
+
+        // Filtered status + limit reports filtered totalCount (T2, T3 are ready; T1 is in_progress).
+        const readyPage = await client.callTool({
+          name: "carry_task_list",
+          arguments: { status: "ready", limit: 1 },
+        });
+        assert.ok(!readyPage.isError);
+        const readyPayload = JSON.parse((readyPage.content as Array<{ text: string }>)[0]!.text) as {
+          totalCount: number;
+          truncated: boolean;
+          tasks: Array<{ taskId: string }>;
+        };
+        assert.equal(readyPayload.totalCount, 2);
+        assert.equal(readyPayload.truncated, true);
+        assert.equal(readyPayload.tasks.length, 1);
+
+        // Corrupt verification_evidence_json surfaces { corrupt: true } without leaking raw evidence field.
+        const db = openNodeSqliteAdapter(
+          initProject({ cwd: repoDir, homeDir }).dbPath,
+        );
+        try {
+          db.run("UPDATE tasks SET verification_evidence_json = '{corrupt' WHERE task_id = 'T2'");
+        } finally {
+          db.close();
+        }
+        const corruptList = await client.callTool({ name: "carry_task_list", arguments: {} });
+        assert.ok(!corruptList.isError);
+        const corruptPayload = JSON.parse((corruptList.content as Array<{ text: string }>)[0]!.text) as {
+          tasks: Array<Record<string, unknown>>;
+        };
+        const t2 = corruptPayload.tasks.find((t) => t.taskId === "T2")!;
+        assert.equal("verificationEvidenceJson" in t2, false);
+        assert.equal(t2.hasVerificationEvidence, true);
+        assert.deepEqual(t2.verificationSummary, { corrupt: true });
       } finally {
         await client.close();
       }
@@ -270,6 +315,30 @@ describe("V161-HYGIENE-01 Wave B: MCP C05/C06/C07 (<=5500B) and Approval C01/C02
         const store = new AgentCarryStore(db);
         const tickets = store.listApprovalRequests(init.projectId);
         assert.equal(tickets.length, 1);
+
+        // Direct persistence invariant check: details_json equals canonical buildCanonicalApprovalDetails output.
+        const rawRow = db.get<{ details_json: string }>(
+          "SELECT details_json FROM approval_requests WHERE request_id = ?",
+          [tickets[0]!.requestId],
+        );
+        assert.ok(rawRow);
+        const expectedCanonical = buildCanonicalApprovalDetails(
+          tickets[0]!.action,
+          { scopeId: tickets[0]!.scopeId, worktreePath: repoDir },
+          JSON.parse(tickets[0]!.payloadJson) as Record<string, unknown>,
+        );
+        assert.deepEqual(JSON.parse(rawRow.details_json), expectedCanonical);
+
+        // Low-A: remaining TTL notice reflects actual remaining time rather than static createdAt->expiresAt.
+        const nearExpiryNow = new Date(Date.parse(tickets[0]!.expiresAt) - 10_000);
+        assert.match(formatPendingApprovalNotice(tickets[0]!, nearExpiryNow), /expires=10s/);
+
+        // Low-B: SQL COUNT(*) prior rejection helper returns exact count.
+        assert.equal(
+          store.countRejectedApprovalsByActionHash(init.projectId, tickets[0]!.actionHash, tickets[0]!.requestId),
+          1,
+        );
+
         const dialog = buildDialogText(tickets[0]!);
         assert.equal(dialog.ok, true);
         if (dialog.ok) {
@@ -366,5 +435,148 @@ describe("V161-HYGIENE-01 Wave B: MCP C05/C06/C07 (<=5500B) and Approval C01/C02
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it("R2: samples approval creation clock AFTER acquiring BEGIN IMMEDIATE write lock across TTL boundaries", async () => {
+    const root = createTempDir("ac-hygiene-r2-lock-");
+    const repoDir = join(root, "repo");
+    const homeDir = join(root, "home");
+    try {
+      initGitRepo(repoDir);
+      const init = initProject({ cwd: repoDir, homeDir });
+      const db = openNodeSqliteAdapter(init.dbPath);
+      try {
+        runMigrations(db);
+        const store = new AgentCarryStore(db);
+        const actor = {
+          actorId: "cli:local",
+          actorType: "cli_unverified" as const,
+          sourceOrigin: "cli:task:add",
+        };
+        const payload = {
+          taskId: "T-LOCK-1",
+          title: "Lock race test",
+          priority: "P2",
+          acceptanceCommand: "node -e 'console.log(42)'",
+        };
+
+        // 1. Real two-connection SQLite write-lock race crossing TTL.
+        const first = store.createApprovalRequest({
+          projectId: init.projectId,
+          scopeId: init.scopeId,
+          action: "task.add.acceptance_command",
+          summary: "Lock race test",
+          details: [],
+          payload,
+          ttlMs: 350,
+          actor,
+        });
+        assert.equal(first.replayed, false);
+
+        const holderScript = `
+          const { DatabaseSync } = require("node:sqlite");
+          const db = new DatabaseSync(process.argv[1]);
+          db.exec("PRAGMA busy_timeout = 5000;");
+          db.exec("BEGIN IMMEDIATE;");
+          process.stdout.write("LOCKED\\n");
+          setTimeout(() => {
+            db.exec("COMMIT;");
+            db.close();
+          }, 650);
+        `;
+        const holder = spawn(process.execPath, ["-e", holderScript, init.dbPath], {
+          stdio: ["ignore", "pipe", "pipe"],
+        });
+        await new Promise<void>((resolve, reject) => {
+          holder.stdout.on("data", (chunk: Buffer) => {
+            if (chunk.toString("utf8").includes("LOCKED")) resolve();
+          });
+          holder.on("error", reject);
+          holder.on("exit", (code) => {
+            if (code !== 0) reject(new Error(`lock holder exited ${code}`));
+          });
+        });
+
+        // Request enters while original ticket is still active (~250ms left), blocks on BEGIN IMMEDIATE
+        // until after original TTL expires (~650ms), and MUST create a fresh live ticket instead of reusing.
+        const second = store.createApprovalRequest({
+          projectId: init.projectId,
+          scopeId: init.scopeId,
+          action: "task.add.acceptance_command",
+          summary: "Lock race test",
+          details: [],
+          payload,
+          ttlMs: 5000,
+          actor,
+        });
+        await new Promise<void>((resolve) => holder.on("close", () => resolve()));
+
+        assert.equal(second.replayed, false);
+        assert.notEqual(second.record.requestId, first.record.requestId);
+        assert.equal(second.record.effectiveState, "pending");
+        const reloaded = store.getApprovalRequest(init.projectId, second.record.requestId);
+        assert.equal(reloaded?.effectiveState, "pending");
+
+        // 2. Deterministic clock-callback check: 32 tickets expire while awaiting lock -> no false APPROVAL_QUEUE_FULL.
+        const t0 = new Date(Date.now() + 60_000);
+        for (let i = 0; i < MAX_ACTIVE_PENDING_APPROVALS_PER_PROJECT; i += 1) {
+          store.createApprovalRequest({
+            projectId: init.projectId,
+            scopeId: init.scopeId,
+            action: "task.add.acceptance_command",
+            summary: `Cap lock ${i}`,
+            details: [],
+            payload: {
+              taskId: `T-CL-${i}`,
+              title: `Cap lock ${i}`,
+              priority: "P2",
+              acceptanceCommand: `node -e 'console.log(${i})'`,
+            },
+            ttlMs: 1000,
+            actor,
+            now: t0,
+          });
+        }
+        let clockCalls = 0;
+        const postLock = store.createApprovalRequest({
+          projectId: init.projectId,
+          scopeId: init.scopeId,
+          action: "task.add.acceptance_command",
+          summary: "Post lock expiry",
+          details: [],
+          payload: {
+            taskId: "T-CL-AFTER",
+            title: "Post lock expiry",
+            priority: "P2",
+            acceptanceCommand: "node -e 'console.log(999)'",
+          },
+          ttlMs: 5000,
+          actor,
+          clock: () => {
+            clockCalls += 1;
+            return new Date(t0.getTime() + 1500);
+          },
+        });
+        assert.equal(clockCalls, 1);
+        assert.equal(postLock.replayed, false);
+      } finally {
+        db.close();
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("R4: SECURITY.md C28 runtime probe allowlist matches ALLOWED_VERIFY_RUNTIME_PROBES exactly", () => {
+    const securityMd = readFileSync(join(process.cwd(), "SECURITY.md"), "utf8");
+    const c28Line = securityMd
+      .split("\n")
+      .find((line) => line.includes("Runtime Probe Allowlist") && line.includes("(C28)"));
+    assert.ok(c28Line, "Missing C28 section in SECURITY.md");
+    const listMatch = /`shell: false` \(([^)]+)\)/.exec(c28Line);
+    assert.ok(listMatch, `Could not parse C28 allowlist from: ${c28Line}`);
+    const documented = [...listMatch[1]!.matchAll(/`([^`]+)`/g)].map((m) => m[1]!).sort();
+    const actual = [...ALLOWED_VERIFY_RUNTIME_PROBES].sort();
+    assert.deepEqual(documented, actual);
   });
 });

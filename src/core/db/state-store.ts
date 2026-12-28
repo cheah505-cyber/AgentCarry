@@ -489,6 +489,19 @@ export class AgentCarryStore {
     return this.#approvals.createApprovalRequest(input);
   }
 
+  /** Strictly read-only COUNT(*) of prior rejected tickets sharing an action_hash. */
+  countRejectedApprovalsByActionHash(
+    projectId: string,
+    actionHash: string,
+    excludeRequestId?: string,
+  ): number {
+    return this.#approvals.countRejectedApprovalsByActionHash(
+      projectId,
+      actionHash,
+      excludeRequestId,
+    );
+  }
+
   /** Strictly read-only; returns `[]` on pre-v9 databases that lack the queue table. */
   listApprovalRequests(
     projectId: string,

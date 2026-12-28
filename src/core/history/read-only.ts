@@ -5,6 +5,7 @@ import {
   sanitizeHistoryControlChars,
   scanTextForSecrets,
 } from "../../security/index.js";
+import { StoreError } from "../db/errors.js";
 import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
 import {
   AgentCarryStore,
@@ -226,13 +227,29 @@ export function listScopedAuditEvents(options: ListScopedAuditEventsOptions = {}
   readonly hasMore: boolean;
   readonly nextSinceSeq: number | null;
 } {
+  const limit = options.limit;
+  if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1 || limit > 9999)) {
+    throw new StoreError(
+      "INVALID_AUDIT_QUERY",
+      `limit must be an integer between 1 and 9999, got ${String(limit)}`,
+    );
+  }
+  if (
+    options.sinceSeq !== undefined &&
+    (!Number.isSafeInteger(options.sinceSeq) || options.sinceSeq < 0)
+  ) {
+    throw new StoreError(
+      "INVALID_AUDIT_QUERY",
+      `sinceSeq must be a non-negative safe integer, got ${String(options.sinceSeq)}`,
+    );
+  }
   const bound = resolveHistoryBoundScope(options);
   const allScopes = options.allScopes === true;
   const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
   try {
     const store = new AgentCarryStore(db);
-    const limit = options.limit;
-    const queryLimit = limit !== undefined ? Math.min(limit + 1, 10_000) : undefined;
+    // Query limit + 1 (at most 10_000, matching StoreCore's upper bound) to detect hasMore cleanly.
+    const queryLimit = limit !== undefined ? limit + 1 : undefined;
     const queryOptions = {
       ...(queryLimit !== undefined ? { limit: queryLimit } : {}),
       ...(options.sinceSeq !== undefined ? { sinceSeq: options.sinceSeq } : {}),

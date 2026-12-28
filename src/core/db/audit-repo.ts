@@ -133,6 +133,7 @@ export class StoreCore {
   findIdempotentEventWithPayload<T>(
     idempotencyKey: string | null,
     expectedFingerprint: string,
+    compatibleFingerprints?: readonly string[],
   ): (MutationResult<T> & { readonly payloadJson: string }) | undefined {
     if (!idempotencyKey) {
       return undefined;
@@ -144,7 +145,13 @@ export class StoreCore {
       return undefined;
     }
     const event = mapAuditEventRow(row);
-    if (event.requestFingerprint !== expectedFingerprint) {
+    const matchesPrimary = event.requestFingerprint === expectedFingerprint;
+    const matchesCompat =
+      !matchesPrimary &&
+      event.requestFingerprint !== null &&
+      Array.isArray(compatibleFingerprints) &&
+      compatibleFingerprints.includes(event.requestFingerprint);
+    if (!matchesPrimary && !matchesCompat) {
       throw new IdempotencyConflictError(idempotencyKey);
     }
     if (!event.afterJson) {
@@ -164,8 +171,13 @@ export class StoreCore {
   findIdempotentEvent<T>(
     idempotencyKey: string | null,
     expectedFingerprint: string,
+    compatibleFingerprints?: readonly string[],
   ): MutationResult<T> | undefined {
-    const found = this.findIdempotentEventWithPayload<T>(idempotencyKey, expectedFingerprint);
+    const found = this.findIdempotentEventWithPayload<T>(
+      idempotencyKey,
+      expectedFingerprint,
+      compatibleFingerprints,
+    );
     if (!found) {
       return undefined;
     }

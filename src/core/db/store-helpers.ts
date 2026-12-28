@@ -52,6 +52,11 @@ export function sha256Hex(value: unknown): string {
  * - Other non-ASCII (rare scripts, emoji, supplementary planes): 1.8 tok/char
  */
 function isCommonCjkOrPunctCodePoint(cp: number): boolean {
+  // Exclude U+3030 (WAVY DASH) and U+303D (PART ALTERNATION MARK) which carry the Unicode Emoji
+  // property inside the CJK Symbols and Punctuation block so Emoji-class chars stay at 1.8.
+  if (cp === 0x3030 || cp === 0x303d) {
+    return false;
+  }
   return (
     (cp >= 0x4e00 && cp <= 0x9fff) || // CJK Unified Ideographs
     (cp >= 0x3400 && cp <= 0x4dbf) || // CJK Unified Ideographs Extension A
@@ -65,6 +70,19 @@ function isCommonCjkOrPunctCodePoint(cp: number): boolean {
     cp === 0x2026 || // HORIZONTAL ELLIPSIS
     cp === 0x00b7 // MIDDLE DOT
   );
+}
+
+/**
+ * Legacy v1.5.0 bilingual estimator (ASCII=0.25, all non-ASCII=1.8).
+ * Retained strictly for cross-version idempotency fingerprint compatibility on historical handoffs.
+ */
+export function estimateLegacyBilingualTokensV15(text: string): number {
+  let estimate = 0;
+  for (const ch of text) {
+    const codePoint = ch.codePointAt(0) ?? 0;
+    estimate += codePoint <= 0x7f ? 0.25 : 1.8;
+  }
+  return Math.ceil(estimate);
 }
 
 export function estimateBilingualTokens(text: string): number {

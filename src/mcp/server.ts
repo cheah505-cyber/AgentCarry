@@ -190,7 +190,7 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
       "Save a concise <=500-token handoff in the bound scope (authoritative channel; never store in external memory). Pre-write secret scanning is enforced.",
     annotations: {
       readOnlyHint: false,
-      destructiveHint: false,
+      destructiveHint: true,
       idempotentHint: false,
       openWorldHint: false,
     },
@@ -244,7 +244,7 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
     description: "Claim a ready task in the bound scope with optimistic revision locking.",
     annotations: {
       readOnlyHint: false,
-      destructiveHint: false,
+      destructiveHint: true,
       idempotentHint: false,
       openWorldHint: false,
     },
@@ -265,7 +265,7 @@ export const AGENTCARRY_MCP_TOOLS: readonly Tool[] = [
       "Close a task in the bound scope only after fresh, version-bound `ac verify` evidence has passed on disk.",
     annotations: {
       readOnlyHint: false,
-      destructiveHint: false,
+      destructiveHint: true,
       idempotentHint: false,
       openWorldHint: false,
     },

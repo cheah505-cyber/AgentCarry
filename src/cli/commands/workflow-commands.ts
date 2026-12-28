@@ -330,14 +330,48 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
     } catch (error) {
       const errCode = (error as { code?: unknown } | null)?.code;
       const errMsg = error instanceof Error ? error.message : "";
-      const allowed =
-        "--done, --next, --task, --questions, --blockers, --lesson, --expected-handoff-id, --actor-id, --idempotency-key, --cwd, --home, --json, -h/--help";
+      const allowedLongOptions = [
+        "--done",
+        "--next",
+        "--task",
+        "--questions",
+        "--blockers",
+        "--lesson",
+        "--expected-handoff-id",
+        "--actor-id",
+        "--idempotency-key",
+        "--cwd",
+        "--home",
+        "--json",
+        "--help",
+      ];
+      const knownConfusedAliases = new Set([
+        "--open-questions",
+        "--done-summary",
+        "--next-first-action",
+        "--task-id",
+        "--blocker",
+        "--question",
+        "--lessons",
+        "--summary",
+        "--status",
+        "--dry-run",
+        "--force",
+      ]);
+      const allowed = `${allowedLongOptions.slice(0, -1).join(", ")}, -h/--help`;
       let detail = "";
       if (errCode === "ERR_PARSE_ARGS_UNKNOWN_OPTION") {
-        const match = /'(--[a-z][a-z0-9-]{0,31}|-[a-zA-Z])'/.exec(errMsg);
-        const safeFlag =
-          match?.[1] && scanFieldsForSecrets({ flag: match[1] }).length === 0 ? match[1] : null;
-        detail = safeFlag ? `unknown option "${safeFlag}"` : "unknown option";
+        // Only echo a purely lowercase alphabetic/hyphen long option when it is a known MCP/CLI
+        // alias or within edit distance <= 2 of an allowed option (never echo hex/token-like flags
+        // or arbitrary short flags).
+        const match = /'(--[a-z][a-z-]{1,23})'/.exec(errMsg);
+        const candidate = match?.[1] ?? null;
+        const isSafeTypo =
+          candidate !== null &&
+          (knownConfusedAliases.has(candidate) ||
+            allowedLongOptions.some((opt) => boundedEditDistance(candidate, opt) <= 2)) &&
+          scanFieldsForSecrets({ flag: candidate }).length === 0;
+        detail = isSafeTypo ? `unknown option "${candidate}"` : "unknown option";
       } else if (errCode === "ERR_PARSE_ARGS_INVALID_OPTION_VALUE") {
         detail = "missing or invalid option value";
       } else if (errCode === "ERR_PARSE_ARGS_UNEXPECTED_POSITIONAL") {
@@ -605,36 +639,9 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
       io.stdout(`${JSON.stringify(payload, null, 2)}\n`);
     } else {
       const ev = result.evidence;
-      const failureOutputLines: string[] = [];
-      if (!ev.passed) {
-        if (ev.mutatedDuringVerify) {
-          failureOutputLines.push(
-            "  Reason:  working tree mutated during verification (fail-closed; re-run on a clean tree or with --isolated-worktree)",
-          );
-        }
-        if (ev.unexpectedDirtyProtectedPaths.length > 0) {
-          failureOutputLines.push(
-            `  Dirty Protected Paths: ${ev.unexpectedDirtyProtectedPaths.map(sanitizeTerminalInline).join(", ")}`,
-          );
-        }
-        if (ev.unexpectedCommittedProtectedPaths && ev.unexpectedCommittedProtectedPaths.length > 0) {
-          failureOutputLines.push(
-            `  Committed Protected Paths: ${ev.unexpectedCommittedProtectedPaths.map(sanitizeTerminalInline).join(", ")}`,
-          );
-        }
-        const displaySnippet = buildVerifyFailureDisplaySnippet(result.stdout, result.stderr);
-        if (displaySnippet.length > 0) {
-          failureOutputLines.push("  Output (sanitized):");
-          for (const line of displaySnippet.split("\n")) {
-            failureOutputLines.push(`    ${line}`);
-          }
-          failureOutputLines.push(
-            '  Tip:     Run with "--json --show-output" to inspect full raw stdout/stderr if truncated.',
-          );
-        } else {
-          failureOutputLines.push("  Output:  (no stdout/stderr captured)");
-        }
-      }
+      const failureOutputLines = !ev.passed
+        ? formatVerifyFailureDiagnostics(ev, { stdout: result.stdout, stderr: result.stderr })
+        : [];
       const signalSuffix = ev.signal !== null ? `, signal=${ev.signal}` : "";
       io.stdout(
         [
@@ -681,24 +688,88 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
       );
     } else if (error instanceof VerificationGateError && error.details) {
       const ev = error.details.evidence;
-      if (
-        ev !== null &&
-        typeof ev === "object" &&
-        typeof (ev as { outputSnippet?: unknown }).outputSnippet === "string"
-      ) {
-        const safeSnippet = projectSafeVerificationOutput(
-          (ev as { outputSnippet: string }).outputSnippet,
-        ).text.trim();
-        if (safeSnippet.length > 0) {
-          io.stderr("  Output (sanitized):\n");
-          for (const line of safeSnippet.split("\n")) {
-            io.stderr(`    ${line}\n`);
-          }
+      if (ev !== null && typeof ev === "object") {
+        for (const line of formatVerifyFailureDiagnostics(
+          ev as VerifyDiagnosticEvidenceLike,
+          undefined,
+        )) {
+          io.stderr(`${line}\n`);
         }
       }
     }
     return 1;
   }
+}
+
+interface VerifyDiagnosticEvidenceLike {
+  readonly mutatedDuringVerify?: unknown;
+  readonly unexpectedDirtyProtectedPaths?: unknown;
+  readonly unexpectedCommittedProtectedPaths?: unknown;
+  readonly outputSnippet?: unknown;
+}
+
+function formatVerifyFailureDiagnostics(
+  ev: VerifyDiagnosticEvidenceLike,
+  rawStreams?: { readonly stdout: string; readonly stderr: string },
+): string[] {
+  const lines: string[] = [];
+  if (ev.mutatedDuringVerify === true) {
+    lines.push(
+      "  Reason:  working tree mutated during verification (fail-closed; re-run on a clean tree or with --isolated-worktree)",
+    );
+  }
+  if (Array.isArray(ev.unexpectedDirtyProtectedPaths) && ev.unexpectedDirtyProtectedPaths.length > 0) {
+    lines.push(
+      `  Dirty Protected Paths: ${ev.unexpectedDirtyProtectedPaths
+        .filter((p): p is string => typeof p === "string")
+        .map(sanitizeTerminalInline)
+        .join(", ")}`,
+    );
+  }
+  if (
+    Array.isArray(ev.unexpectedCommittedProtectedPaths) &&
+    ev.unexpectedCommittedProtectedPaths.length > 0
+  ) {
+    lines.push(
+      `  Committed Protected Paths: ${ev.unexpectedCommittedProtectedPaths
+        .filter((p): p is string => typeof p === "string")
+        .map(sanitizeTerminalInline)
+        .join(", ")}`,
+    );
+  }
+  const displaySnippet = rawStreams
+    ? buildVerifyFailureDisplaySnippet(rawStreams.stdout, rawStreams.stderr)
+    : typeof ev.outputSnippet === "string"
+      ? projectSafeVerificationOutput(ev.outputSnippet).text.trim()
+      : "";
+  if (displaySnippet.length > 0) {
+    lines.push("  Output (sanitized):");
+    for (const line of displaySnippet.split("\n")) {
+      lines.push(`    ${line}`);
+    }
+    lines.push(
+      '  Tip:     Run with "--json --show-output" to inspect full raw stdout/stderr if truncated.',
+    );
+  } else if (rawStreams) {
+    lines.push("  Output:  (no stdout/stderr captured)");
+  }
+  return lines;
+}
+
+function boundedEditDistance(a: string, b: string): number {
+  if (Math.abs(a.length - b.length) > 2) {
+    return 3;
+  }
+  let prev = Array.from({ length: b.length + 1 }, (_, j) => j);
+  for (let i = 1; i <= a.length; i += 1) {
+    const curr = [i];
+    for (let j = 1; j <= b.length; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost);
+    }
+    prev = curr;
+  }
+  return prev[b.length]!;
 }
 
 export function handleTaskCommand(args: readonly string[], io: CliIo): number {

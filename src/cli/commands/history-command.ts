@@ -98,6 +98,7 @@ export function handleEventsCommand(args: readonly string[], io: CliIo): number 
     }
     sinceSeq = parsedSeq;
   }
+  const taskId = typeof parsed.values.task === "string" ? parsed.values.task : undefined;
   try {
     const result = listScopedAuditEvents({
       ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
@@ -105,7 +106,7 @@ export function handleEventsCommand(args: readonly string[], io: CliIo): number 
       allScopes: parsed.values["all-scopes"] === true,
       ...(limit !== undefined ? { limit } : {}),
       ...(sinceSeq !== undefined ? { sinceSeq } : {}),
-      ...(typeof parsed.values.task === "string" ? { taskId: parsed.values.task } : {}),
+      ...(taskId !== undefined ? { taskId } : {}),
     });
     if (parsed.values.jsonl) {
       for (const event of result.events) {
@@ -129,8 +130,16 @@ export function handleEventsCommand(args: readonly string[], io: CliIo): number 
       );
     }
     if (result.hasMore && result.nextSinceSeq !== null) {
+      const safeTaskFlag =
+        taskId !== undefined && /^[A-Za-z0-9._:-]{1,64}$/.test(taskId)
+          ? ` --task ${taskId}`
+          : "";
+      const taskNote =
+        taskId !== undefined && safeTaskFlag === ""
+          ? " (keep your original --task filter)"
+          : "";
       io.stdout(
-        `... more events available; continue with: ac events --since-seq ${result.nextSinceSeq}${limit !== undefined ? ` --limit ${limit}` : ""}${result.allScopes ? " --all-scopes" : ""}\n`,
+        `... more events available; continue with: ac events --since-seq ${result.nextSinceSeq}${limit !== undefined ? ` --limit ${limit}` : ""}${safeTaskFlag}${result.allScopes ? " --all-scopes" : ""}${taskNote}\n`,
       );
     }
     return 0;

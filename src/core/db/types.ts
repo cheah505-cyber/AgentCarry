@@ -310,6 +310,8 @@ export interface CreateApprovalRequestInput {
   readonly ttlMs?: number;
   readonly actor: ActorContext;
   readonly now?: Date;
+  /** Optional dynamic clock sampled AFTER acquiring the BEGIN IMMEDIATE write lock. */
+  readonly clock?: () => Date;
 }
 
 export type ApprovalResolutionDecision = "approve" | "reject";

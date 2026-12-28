@@ -8,11 +8,15 @@ import { describe, it } from "node:test";
 import { runCli, type CliIo } from "../dist/cli/index.js";
 import {
   AgentCarryStore,
+  IdempotencyConflictError,
+  StoreError,
   estimateBilingualTokens,
   initProject,
   lintScopedMemories,
+  listScopedAuditEvents,
   openNodeSqliteAdapter,
   runMigrations,
+  sha256Hex,
 } from "../dist/core/index.js";
 import { startLocalUiServer } from "../dist/ui/server.js";
 
@@ -61,8 +65,10 @@ describe("V161-HYGIENE-01 Wave A: A+B estimator/handoff UX, C08, C20, C24, and C
   it("A+B: calibrates common CJK/punctuation to 1.2 tok/char, reports field breakdown on >500 overflow, and exposes safe unknown flag hints without echoing secrets", () => {
     assert.equal(estimateBilingualTokens("abcd"), 1);
     assert.equal(estimateBilingualTokens("中文测试，。"), Math.ceil(6 * 1.2));
-    // Emoji / supplementary non-ASCII keeps conservative 1.8 tok/char.
+    // Emoji / supplementary non-ASCII and Emoji-property CJK punctuation (U+3030, U+303D) keep 1.8 tok/char.
     assert.equal(estimateBilingualTokens("😀😀"), Math.ceil(2 * 1.8));
+    assert.equal(estimateBilingualTokens("\u3030"), 2);
+    assert.equal(estimateBilingualTokens("\u303d"), 2);
 
     const root = createTempDir("ac-hygiene-ab-");
     const repoDir = join(root, "repo");
@@ -112,7 +118,7 @@ describe("V161-HYGIENE-01 Wave A: A+B estimator/handoff UX, C08, C20, C24, and C
       assert.match(overflow.stderr, /CJK=1\.2/);
       assert.ok(!overflow.stderr.includes("甲甲甲"));
 
-      // Safe unknown flag name is surfaced alongside allowed options.
+      // Safe unknown flag name (known confused alias or edit distance <= 2) is surfaced alongside allowed options.
       const typoFlag = captureCli([
         "handoff",
         "save",
@@ -131,25 +137,197 @@ describe("V161-HYGIENE-01 Wave A: A+B estimator/handoff UX, C08, C20, C24, and C
       assert.match(typoFlag.stderr, /unknown option "--open-questions"/);
       assert.match(typoFlag.stderr, /Allowed options:.*--questions/);
 
-      // Secret-like unknown flag must NEVER be echoed back.
-      const fakeSecret = ["ghp", "_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
-      const secretFlag = captureCli([
+      const nearTypoFlag = captureCli([
         "handoff",
         "save",
         "--cwd",
         repoDir,
         "--home",
         homeDir,
-        "--done",
+        "--don",
         "ok",
         "--next",
         "ok",
-        `--${fakeSecret}`,
-        "val",
       ]);
-      assert.equal(secretFlag.code, 2);
-      assert.ok(!secretFlag.stderr.includes(fakeSecret));
-      assert.match(secretFlag.stderr, /Allowed options:/);
+      assert.equal(nearTypoFlag.code, 2);
+      assert.match(nearTypoFlag.stderr, /unknown option "--don"/);
+
+      // Secret-like or non-typo unknown flags (hex/token/known prefix/uppercase short) must NEVER be echoed back.
+      const fakeSecret = ["ghp", "_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
+      const hexFlag = "deadbeefdeadbeefdeadbeefdeadbeef";
+      const tokenFlag = "token-abc123def456ghi789";
+      const skFlag = ["sk", "-", "abc123def456ghi789jkl012"].join("");
+      for (const bad of [`--${fakeSecret}`, `--${hexFlag}`, `--${tokenFlag}`, `--${skFlag}`, "-Z"]) {
+        const res = captureCli([
+          "handoff",
+          "save",
+          "--cwd",
+          repoDir,
+          "--home",
+          homeDir,
+          "--done",
+          "ok",
+          "--next",
+          "ok",
+          bad,
+          "val",
+        ]);
+        assert.equal(res.code, 2);
+        assert.ok(!res.stderr.includes(bad), `Unexpected echo of unsafe flag ${bad}: ${res.stderr}`);
+        assert.match(res.stderr, /\(unknown option\)/);
+        assert.match(res.stderr, /Allowed options:/);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("R1: preserves cross-version Chinese handoff idempotent replay without weakening conflict detection", () => {
+    const root = createTempDir("ac-hygiene-r1-idemp-");
+    const repoDir = join(root, "repo");
+    const homeDir = join(root, "home");
+    try {
+      initGitRepo(repoDir);
+      const init = initProject({ cwd: repoDir, homeDir });
+      const db = openNodeSqliteAdapter(init.dbPath);
+      try {
+        runMigrations(db);
+        const store = new AgentCarryStore(db);
+        const actor = {
+          actorId: "agent:test",
+          actorType: "agent" as const,
+          sourceOrigin: "cli:local",
+          trustLevel: "L2_TOOL_PROPOSED" as const,
+        };
+        const doneSummary = "中文交接测试内容";
+        const nextFirstAction = "继续执行下一步";
+        const key = "idemp-cn-cross-ver-1";
+
+        // Save a baseline handoff record, then append a synthetic v1.5.0 idempotent audit_event
+        // (using the legacy 1.8 tok/char fingerprint) to simulate an upgraded DB without mutating
+        // append-only audit rows.
+        const first = store.saveHandoff({
+          projectId: init.projectId,
+          scopeId: init.scopeId,
+          doneSummary,
+          nextFirstAction,
+          actor,
+        });
+        assert.equal(first.replayed, false);
+
+        const fullText = [doneSummary, nextFirstAction, "", ""].join("\n");
+        let legacyEst = 0;
+        for (const ch of fullText) {
+          legacyEst += (ch.codePointAt(0) ?? 0) <= 0x7f ? 0.25 : 1.8;
+        }
+        const legacyV15TokenCount = Math.ceil(legacyEst);
+        const legacyFingerprint = sha256Hex({
+          op: "saveHandoff",
+          handoffId: null,
+          workspaceId: "local-default",
+          projectId: init.projectId,
+          scopeId: init.scopeId,
+          taskId: null,
+          doneSummary,
+          nextFirstAction,
+          openQuestions: "",
+          blockers: "",
+          tokenCount: legacyV15TokenCount,
+          actor: {
+            actorType: actor.actorType,
+            actorId: actor.actorId,
+            sourceOrigin: actor.sourceOrigin,
+          },
+        });
+        db.run(
+          `INSERT INTO audit_events (
+            event_id, workspace_id, project_id, scope_id, entity_type, entity_id,
+            entity_revision, event_type, actor_type, actor_id, source_origin,
+            idempotency_key, request_fingerprint, schema_version,
+            before_json, after_json, payload_json, content_hash, created_at
+          ) VALUES (?, 'local-default', ?, ?, 'handoff', ?, 1, 'handoff.saved', ?, ?, ?, ?, ?, 10, NULL, ?, '{}', ?, ?)`,
+          [
+            "evt_legacy_v15_handoff",
+            init.projectId,
+            init.scopeId,
+            first.record.handoffId,
+            actor.actorType,
+            actor.actorId,
+            actor.sourceOrigin,
+            key,
+            legacyFingerprint,
+            JSON.stringify(first.record),
+            sha256Hex({ legacy: first.record.handoffId }),
+            new Date().toISOString(),
+          ],
+        );
+
+        // Exact retry under calibrated estimator MUST replay cleanly.
+        const replay = store.saveHandoff({
+          projectId: init.projectId,
+          scopeId: init.scopeId,
+          doneSummary,
+          nextFirstAction,
+          idempotencyKey: key,
+          actor,
+        });
+        assert.equal(replay.replayed, true);
+        assert.equal(replay.record.handoffId, first.record.handoffId);
+
+        // Mutating content, actor, explicit tokenCount, or expectedHandoffId MUST still conflict.
+        assert.throws(
+          () =>
+            store.saveHandoff({
+              projectId: init.projectId,
+              scopeId: init.scopeId,
+              doneSummary: `${doneSummary}改`,
+              nextFirstAction,
+              idempotencyKey: key,
+              actor,
+            }),
+          IdempotencyConflictError,
+        );
+        assert.throws(
+          () =>
+            store.saveHandoff({
+              projectId: init.projectId,
+              scopeId: init.scopeId,
+              doneSummary,
+              nextFirstAction,
+              tokenCount: 99,
+              idempotencyKey: key,
+              actor,
+            }),
+          IdempotencyConflictError,
+        );
+        assert.throws(
+          () =>
+            store.saveHandoff({
+              projectId: init.projectId,
+              scopeId: init.scopeId,
+              doneSummary,
+              nextFirstAction,
+              expectedHandoffId: "none",
+              idempotencyKey: key,
+              actor,
+            }),
+          IdempotencyConflictError,
+        );
+        assert.throws(
+          () =>
+            store.saveHandoff({
+              projectId: init.projectId,
+              scopeId: init.scopeId,
+              doneSummary,
+              nextFirstAction,
+              idempotencyKey: key,
+              actor: { ...actor, actorId: "agent:other" },
+            }),
+          IdempotencyConflictError,
+        );
+      } finally {
+        db.close();
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -188,6 +366,37 @@ describe("V161-HYGIENE-01 Wave A: A+B estimator/handoff UX, C08, C20, C24, and C
       const verifyRes = captureCli(["verify", "T-MUT", "--cwd", repoDir, "--home", homeDir]);
       assert.equal(verifyRes.code, 1);
       assert.match(verifyRes.stderr, /Repository content mutated during verification/);
+      assert.match(verifyRes.stderr, /Reason:\s+working tree mutated during verification/);
+      assert.match(verifyRes.stderr, /Output \(sanitized\):/);
+      assert.match(verifyRes.stderr, /mutated ok/);
+      assert.match(verifyRes.stderr, /--json --show-output/);
+
+      // Clean up dirty.txt and verify protected-path dirty diagnostics also reach CLI stderr.
+      unlinkSync(join(repoDir, "dirty.txt"));
+      const protAddRes = captureCli(
+        [
+          "task",
+          "add",
+          "Dirty protected verify test",
+          "--id",
+          "T-PROT",
+          "--acceptance",
+          "node -e \"require('node:fs').appendFileSync('.agentcarry/project.toml', '\\n# touched\\n'); console.log('touched manifest')\"",
+          "--human-approved-policy",
+          "--cwd",
+          repoDir,
+          "--home",
+          homeDir,
+        ],
+        { isInteractiveTty: true, confirmHumanApproval: () => true },
+      );
+      assert.equal(protAddRes.code, 0, protAddRes.stderr);
+      assert.equal(captureCli(["task", "claim", "T-PROT", "--cwd", repoDir, "--home", homeDir]).code, 0);
+      const protVerifyRes = captureCli(["verify", "T-PROT", "--cwd", repoDir, "--home", homeDir]);
+      assert.equal(protVerifyRes.code, 1);
+      assert.match(protVerifyRes.stderr, /Dirty Protected Paths:\s+\.agentcarry\/project\.toml/);
+      assert.match(protVerifyRes.stderr, /--json --show-output/);
+      runGit(repoDir, ["checkout", "--", ".agentcarry/project.toml"]);
 
       const failAddRes = captureCli(
         [
@@ -266,9 +475,83 @@ describe("V161-HYGIENE-01 Wave A: A+B estimator/handoff UX, C08, C20, C24, and C
       assert.ok(taskOnly.events.length >= 2);
       assert.ok(taskOnly.events.every((e) => e.entityType === "task" && e.entityId === "T1"));
 
-      // Invalid bounds fail with exit 2.
+      // R8: text continuation hint preserves --task filter so following it stays scoped to T1.
+      const textPage1 = captureCli(["events", "--task", "T1", "--limit", "1", "--cwd", repoDir, "--home", homeDir]);
+      assert.equal(textPage1.code, 0, textPage1.stderr);
+      const hintMatch = /continue with: ac events --since-seq (\d+) --limit 1 --task T1/.exec(textPage1.stdout);
+      assert.ok(hintMatch, `Expected --task T1 in continuation hint, got:\n${textPage1.stdout}`);
+      const textPage2 = captureCli([
+        "events",
+        "--since-seq",
+        hintMatch[1]!,
+        "--limit",
+        "1",
+        "--task",
+        "T1",
+        "--json",
+        "--cwd",
+        repoDir,
+        "--home",
+        homeDir,
+      ]);
+      assert.equal(textPage2.code, 0, textPage2.stderr);
+      const page2Parsed = JSON.parse(textPage2.stdout) as {
+        events: Array<{ entityId: string }>;
+      };
+      assert.equal(page2Parsed.events.length, 1);
+      assert.equal(page2Parsed.events[0]!.entityId, "T1");
+
+      // Invalid bounds fail with exit 2 in CLI and throw StoreError in SDK (R7).
       assert.equal(captureCli(["events", "--limit", "0", "--cwd", repoDir, "--home", homeDir]).code, 2);
       assert.equal(captureCli(["events", "--since-seq", "-1", "--cwd", repoDir, "--home", homeDir]).code, 2);
+      for (const badLimit of [0, -1, 1.5, 10_000, 10_001, Number.POSITIVE_INFINITY]) {
+        assert.throws(
+          () => listScopedAuditEvents({ cwd: repoDir, homeDir, limit: badLimit }),
+          (err: unknown) => err instanceof StoreError && err.code === "INVALID_AUDIT_QUERY",
+        );
+      }
+      for (const badSeq of [-1, 1.5, Number.NaN]) {
+        assert.throws(
+          () => listScopedAuditEvents({ cwd: repoDir, homeDir, sinceSeq: badSeq }),
+          (err: unknown) => err instanceof StoreError && err.code === "INVALID_AUDIT_QUERY",
+        );
+      }
+
+      // R7: 10,001 events queried at max SDK limit (9999) reports hasMore=true and leaves 2 events on page 2.
+      const bound = listScopedAuditEvents({ cwd: repoDir, homeDir }).scope;
+      const db = openNodeSqliteAdapter(bound.dbPath);
+      try {
+        runMigrations(db);
+        const nowIso = new Date().toISOString();
+        db.transaction(() => {
+          for (let i = 0; i < 10_001; i += 1) {
+            db.run(
+              `INSERT INTO audit_events (
+                event_id, workspace_id, project_id, scope_id, entity_type, entity_id,
+                entity_revision, event_type, actor_type, actor_id, source_origin,
+                idempotency_key, request_fingerprint, schema_version,
+                before_json, after_json, payload_json, content_hash, created_at
+              ) VALUES (?, 'local-default', ?, ?, 'task', 'T-BULK', 1, 'task.updated', 'agent', 'cli:bulk', 'cli:test', NULL, NULL, 10, NULL, NULL, '{}', ?, ?)`,
+              [`evt_bulk_${i}`, bound.projectId, bound.scopeId, `hash_${i}`, nowIso],
+            );
+          }
+        });
+      } finally {
+        db.close();
+      }
+      const bulkPage1 = listScopedAuditEvents({ cwd: repoDir, homeDir, taskId: "T-BULK", limit: 9999 });
+      assert.equal(bulkPage1.events.length, 9999);
+      assert.equal(bulkPage1.hasMore, true);
+      assert.ok(bulkPage1.nextSinceSeq !== null);
+      const bulkPage2 = listScopedAuditEvents({
+        cwd: repoDir,
+        homeDir,
+        taskId: "T-BULK",
+        limit: 9999,
+        sinceSeq: bulkPage1.nextSinceSeq!,
+      });
+      assert.equal(bulkPage2.events.length, 2);
+      assert.equal(bulkPage2.hasMore, false);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -348,25 +631,115 @@ describe("V161-HYGIENE-01 Wave A: A+B estimator/handoff UX, C08, C20, C24, and C
         assert.ok(!memShow.stdout.includes("\u001b["));
         assert.ok(!memShow.stdout.includes("\u202e"));
 
+        // R6: ac memory list error paths never echo untrusted ANSI/Bidi/secret args.
+        for (const badArgs of [
+          ["memory", "list", `--bad${ansiBidi}`, "--cwd", repoDir, "--home", homeDir],
+          ["memory", "list", "--tier", `${ansiBidi}-${fakeSecret}`, "--cwd", repoDir, "--home", homeDir],
+          ["memory", "list", "--state", `${ansiBidi}-${fakeSecret}`, "--cwd", repoDir, "--home", homeDir],
+          ["memory", "list", "--category", `${ansiBidi}-${fakeSecret}`, "--cwd", repoDir, "--home", homeDir],
+        ]) {
+          const badRes = captureCli(badArgs);
+          assert.equal(badRes.code, 2);
+          assert.ok(!badRes.stderr.includes("\u001b["), badRes.stderr);
+          assert.ok(!badRes.stderr.includes("\u202e"), badRes.stderr);
+          assert.ok(!badRes.stderr.includes(fakeSecret), badRes.stderr);
+        }
+
+        // Also seed a capsule + pending approval, then inject synthetic secrets across all 4 UI entities
+        // (tasks, memory_entries, capsules, audit_events) while asserting promotion/approval fields stay intact.
+        store.hibernateProject({
+          projectId: init.projectId,
+          scopeId: init.scopeId,
+          gitRef: "refs/heads/main",
+          gitHeadSha: runGit(repoDir, ["rev-parse", "HEAD"]).trim(),
+          gitDirtyCount: 0,
+          summaryText: "capsule summary for ui redaction test",
+          reason: "pause for ui redaction test",
+          resumeCondition: "resume immediately",
+          actor,
+        });
+        store.wakeProject({ projectId: init.projectId, scopeId: init.scopeId, actor });
+        const pendingApproval = store.createApprovalRequest({
+          projectId: init.projectId,
+          scopeId: init.scopeId,
+          action: "task.add.acceptance_command",
+          summary: "Pending UI integrity check",
+          details: [],
+          payload: {
+            taskId: "T-UI-APR",
+            title: "Pending UI integrity check",
+            priority: "P2",
+            acceptanceCommand: "node -e 'console.log(1)'",
+          },
+          actor: { actorId: "cli:local", actorType: "cli_unverified", sourceOrigin: "cli:test" },
+        });
+
         db.run("UPDATE tasks SET title = ? WHERE task_id = 'T-SAN'", [`leaked ${fakeSecret}`]);
         db.run("UPDATE memory_entries SET body = ? WHERE entry_id = ?", [
           `leaked ${fakeSecret}`,
           mem.record.entryId,
         ]);
-      } finally {
-        db.close();
-      }
+        db.run("UPDATE capsules SET summary_text = ? WHERE project_id = ?", [
+          `leaked ${fakeSecret}`,
+          init.projectId,
+        ]);
+        db.run(
+          `INSERT INTO audit_events (
+            event_id, workspace_id, project_id, scope_id, entity_type, entity_id,
+            entity_revision, event_type, actor_type, actor_id, source_origin,
+            idempotency_key, request_fingerprint, schema_version,
+            before_json, after_json, payload_json, content_hash, created_at
+          ) VALUES ('evt_ui_leak', 'local-default', ?, ?, 'task', 'T-SAN', 1, 'task.updated', 'agent', 'cli:test', 'cli:test', NULL, NULL, 10, NULL, NULL, ?, 'hash_ui_leak', ?)`,
+          [
+            init.projectId,
+            init.scopeId,
+            JSON.stringify({ note: `leaked ${fakeSecret}` }),
+            new Date().toISOString(),
+          ],
+        );
 
-      const ui = await startLocalUiServer({ homeDir, cwd: repoDir, port: 0 });
-      try {
-        const baseUrl = ui.url.replace(/\/$/, "");
-        const res = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(init.projectId)}`);
-        assert.equal(res.status, 200);
-        const text = await res.text();
-        assert.ok(!text.includes(fakeSecret), "UI /api/projects/:id leaked raw secret");
-        assert.ok(text.includes("[REDACTED_SECRET]"));
+        const expectedMemHash = mem.record.contentHash;
+        const expectedApprovalHash = pendingApproval.record.actionHash;
+        db.close();
+
+        const ui = await startLocalUiServer({ homeDir, cwd: repoDir, port: 0 });
+        try {
+          const baseUrl = ui.url.replace(/\/$/, "");
+          const res = await fetch(`${baseUrl}/api/projects/${encodeURIComponent(init.projectId)}`);
+          assert.equal(res.status, 200);
+          const text = await res.text();
+          assert.ok(!text.includes(fakeSecret), "UI /api/projects/:id leaked raw secret");
+          assert.ok(text.includes("[REDACTED_SECRET]"));
+          const body = JSON.parse(text) as {
+            tasks: Array<{ taskId: string; title: string }>;
+            memories: Array<{ entryId: string; body: string; contentHash: string }>;
+            capsules: Array<{ summaryText: string }>;
+            auditEvents: Array<{ eventId: string; payloadJson: string }>;
+            pendingApprovals: Array<{ requestId: string; actionHash: string; details: string[] }>;
+          };
+          assert.ok(body.tasks.some((t) => t.taskId === "T-SAN" && t.title.includes("[REDACTED_SECRET]")));
+          const uiMem = body.memories.find((m) => m.entryId === mem.record.entryId)!;
+          assert.ok(uiMem.body.includes("[REDACTED_SECRET]"));
+          assert.equal(uiMem.contentHash, expectedMemHash);
+          assert.ok(body.capsules.some((c) => c.summaryText.includes("[REDACTED_SECRET]")));
+          assert.ok(
+            body.auditEvents.some(
+              (e) => e.eventId === "evt_ui_leak" && e.payloadJson.includes("[REDACTED_SECRET]"),
+            ),
+          );
+          const uiApr = body.pendingApprovals.find((a) => a.requestId === pendingApproval.record.requestId)!;
+          assert.equal(uiApr.actionHash, expectedApprovalHash);
+          assert.ok(uiApr.details.length > 0);
+        } finally {
+          await ui.close();
+        }
+        return;
       } finally {
-        await ui.close();
+        try {
+          db.close();
+        } catch {
+          // already closed before starting UI server
+        }
       }
     } finally {
       rmSync(root, { recursive: true, force: true });

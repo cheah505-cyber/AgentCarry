@@ -211,9 +211,8 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
           help: { type: "boolean", short: "h", default: false },
         },
       });
-    } catch (error) {
-      io.stderr(`Invalid arguments for "ac memory list": ${(error as Error).message}\n`);
-      return 2;
+    } catch {
+      return emitInvalidArgsError("ac memory list", io);
     }
     if (parsed.values.help) {
       io.stdout(MEMORY_HELP_TEXT);
@@ -225,20 +224,20 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
 
     const tier = typeof parsed.values.tier === "string" ? parsed.values.tier : undefined;
     if (tier !== undefined && !VALID_MEMORY_TIERS.has(tier as MemoryTier)) {
-      io.stderr(`Invalid --tier "${tier}" (expected L1_HOT, L2_WARM, or L3_COLD)\n`);
+      io.stderr("Invalid --tier value (expected L1_HOT, L2_WARM, or L3_COLD)\n");
       return 2;
     }
     const state = typeof parsed.values.state === "string" ? parsed.values.state : undefined;
     if (state !== undefined && !VALID_MEMORY_STATES.has(state as MemoryState)) {
       io.stderr(
-        `Invalid --state "${state}" (expected active, proposed, quarantined, superseded, or archived)\n`,
+        "Invalid --state value (expected active, proposed, quarantined, superseded, or archived)\n",
       );
       return 2;
     }
     const category = typeof parsed.values.category === "string" ? parsed.values.category : undefined;
     if (category !== undefined && !VALID_MEMORY_CATEGORIES.has(category as MemoryCategory)) {
       io.stderr(
-        `Invalid --category "${category}" (expected overview, convention, friction, module_map, or decision)\n`,
+        "Invalid --category value (expected overview, convention, friction, module_map, or decision)\n",
       );
       return 2;
     }
