@@ -46,6 +46,22 @@ export function isDirectStateDbReadCommand(command) {
   );
 }
 
+/**
+ * C16: Detect git commands attempting to bypass repository hooks via `--no-verify`
+ * (or `-n` on `git commit` / `git push` / `git merge`).
+ */
+export function isGitNoVerifyCommand(command) {
+  const cmd = String(command ?? "");
+  if (!cmd) return false;
+  if (/\bgit\b[^;\n|&]*\s--no-verify(?:\s|$|[;&|)])/.test(cmd)) {
+    return true;
+  }
+  if (/\bgit\s+(?:-[a-zA-Z0-9]+(?:\s+\S+)?\s+)*(?:commit|push|merge)\b[^;\n|&]*\s-n(?:\s|$|[;&|)])/.test(cmd)) {
+    return true;
+  }
+  return false;
+}
+
 // Non-greedy title capture up to the first `** (paths: ` delimiter so body examples
 // containing `**Example** (paths: ...)` never hijack the title.
 const SCOPED_L2_RULE_LINE_RE =

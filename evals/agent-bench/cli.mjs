@@ -3,7 +3,7 @@
  * CLI entrypoint for AgentCarry P1 Real-Model Benchmark (evals/agent-bench).
  *
  * Subcommands:
- *   list                                List all 8 frozen scenarios & 4 arms
+ *   list                                List all 15 frozen scenarios & 4 arms
  *   prepare --scenario <id> --arm <arm> Prepare one isolated sandbox + PROMPT.md
  *   prepare-pilot --out-dir <dir>       Prepare the default 8-run pilot suite + PILOT_GUIDE.md
  *   score --run-dir <dir>               Score one completed run with out-of-repo verifier
