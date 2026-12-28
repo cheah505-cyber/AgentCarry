@@ -1550,57 +1550,88 @@ describe("v1.6 M1: approval ticket queue (Schema v9, ac approve / ac approvals, 
       writeFileSync(
         lockScript,
         `import { DatabaseSync } from "node:sqlite";
+import { createInterface } from "node:readline";
 const [dbPath, holdMs] = process.argv.slice(2);
 const db = new DatabaseSync(dbPath);
-db.exec("BEGIN IMMEDIATE;");
-process.stdout.write("LOCKED\\n");
-setTimeout(() => { try { db.exec("COMMIT;"); } catch {} db.close(); }, Number(holdMs));\n`,
+const rl = createInterface({ input: process.stdin });
+let locked = false;
+process.stdout.write("READY\\n");
+rl.once("line", () => {
+  locked = true;
+  db.exec("BEGIN IMMEDIATE;");
+  process.stdout.write("LOCKED\\n");
+  setTimeout(() => {
+    try { db.exec("COMMIT;"); } catch {}
+    db.close();
+    rl.close();
+  }, Number(holdMs));
+});
+rl.once("close", () => {
+  if (!locked) {
+    try { db.close(); } catch {}
+  }
+});\n`,
         "utf8",
       );
       const withLock = async (
         holdMs: number,
         action: (store: AgentCarryStore, projectId: string, requestId: string, actionHash: string) => void,
       ): Promise<void> => {
-        const { db, store, bound } = openWritableStore(repoDir, homeDir);
-        let request: ApprovalRequestRecord;
-        try {
-          request = store.createApprovalRequest({
-            projectId: bound.projectId, scopeId: bound.scopeId, action: "task.add.acceptance_command",
-            summary: "Lock expiry", details: [], payload: { title: "Lock expiry task", acceptanceCommand: "node -v" },
-            ttlMs: 400, actor: CLI_ACTOR,
-          }).record;
-        } finally {
-          db.close();
-        }
-        // Pre-open the runner connection BEFORE acquiring the external write lock so
-        // runMigrations() does not block first and expire the ticket prior to resolve().
+        // Pre-open the runner connection and pre-warm the child lock holder BEFORE creating the
+        // short-TTL ticket so slow Windows child-process spawn never eats into the TTL window.
         const runner = openWritableStore(repoDir, homeDir);
-        const child = spawn(process.execPath, [lockScript, bound.dbPath, String(holdMs)], {
-          stdio: ["ignore", "pipe", "pipe"],
+        const child = spawn(process.execPath, [lockScript, runner.bound.dbPath, String(holdMs)], {
+          stdio: ["pipe", "pipe", "pipe"],
         });
-        await new Promise<void>((resolvePromise, rejectPromise) => {
-          let out = "";
-          child.stdout.on("data", (chunk: Buffer) => {
-            out += chunk.toString("utf8");
-            if (out.includes("LOCKED")) resolvePromise();
+        let stdoutBuf = "";
+        const waitForMarker = (marker: string): Promise<void> =>
+          new Promise<void>((resolvePromise, rejectPromise) => {
+            if (stdoutBuf.includes(marker)) {
+              resolvePromise();
+              return;
+            }
+            const onData = (chunk: Buffer): void => {
+              stdoutBuf += chunk.toString("utf8");
+              if (stdoutBuf.includes(marker)) {
+                child.stdout.off("data", onData);
+                child.off("error", onError);
+                resolvePromise();
+              }
+            };
+            const onError = (err: Error): void => {
+              child.stdout.off("data", onData);
+              rejectPromise(err);
+            };
+            child.stdout.on("data", onData);
+            child.once("error", onError);
           });
-          child.on("error", rejectPromise);
-        });
         try {
+          await waitForMarker("READY");
+          const request = runner.store.createApprovalRequest({
+            projectId: runner.bound.projectId, scopeId: runner.bound.scopeId, action: "task.add.acceptance_command",
+            summary: "Lock expiry", details: [], payload: { title: "Lock expiry task", acceptanceCommand: "node -v" },
+            ttlMs: 800, actor: CLI_ACTOR,
+          }).record;
+          child.stdin.write("LOCK\n");
+          await waitForMarker("LOCKED");
           assert.ok(
             Date.now() < Date.parse(request.expiresAt),
             "ticket must still be unexpired immediately before entering resolveApprovalRequest",
           );
-          action(runner.store, bound.projectId, request.shortCode, request.actionHash);
+          action(runner.store, runner.bound.projectId, request.shortCode, request.actionHash);
         } finally {
           runner.db.close();
+          child.stdin.end();
           await new Promise<void>((resolvePromise) => {
+            if (child.exitCode !== null) {
+              resolvePromise();
+              return;
+            }
             child.once("close", () => resolvePromise());
-            if (child.exitCode !== null) resolvePromise();
           });
         }
       };
-      await withLock(900, (store, projectId, shortCode, actionHash) => {
+      await withLock(1300, (store, projectId, shortCode, actionHash) => {
         assert.throws(
           () => store.resolveApprovalRequest({
             projectId, idOrShortCode: shortCode, expectedRevision: 1, actionHash,
@@ -1610,7 +1641,7 @@ setTimeout(() => { try { db.exec("COMMIT;"); } catch {} db.close(); }, Number(ho
           (error: unknown) => error instanceof StoreError && error.code === "APPROVAL_EXPIRED",
         );
       });
-      await withLock(900, (store, projectId, shortCode, actionHash) => {
+      await withLock(1300, (store, projectId, shortCode, actionHash) => {
         assert.throws(
           () => store.resolveApprovalRequest({
             projectId, idOrShortCode: shortCode, expectedRevision: 1, actionHash,
@@ -1621,7 +1652,7 @@ setTimeout(() => { try { db.exec("COMMIT;"); } catch {} db.close(); }, Number(ho
         );
       });
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }
   });
 
