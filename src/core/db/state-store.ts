@@ -3,7 +3,7 @@ import { SecurityGateError, type SecretFinding } from "../../security/index.js";
 import type { VerificationGateErrorCode } from "../verify/policy.js";
 import { buildHandoffLessonFields, validateHandoffLessons } from "../handoff/lessons.js";
 import { MAX_HANDOFF_LESSONS_TOTAL_TOKENS } from "./types.js";
-import { StoreCore } from "./audit-repo.js";
+import { StoreCore, type AuditEventQueryOptions } from "./audit-repo.js";
 import { ApprovalRepository, executeApprovalAction } from "./approval-repo.js";
 import { CapsuleRepository } from "./capsule-repo.js";
 import { CheckpointRepository } from "./checkpoint-repo.js";
@@ -469,16 +469,18 @@ export class AgentCarryStore {
     scopeId: string,
     entityId?: string,
     entityType?: AuditEventRecord["entityType"],
+    options?: AuditEventQueryOptions,
   ): AuditEventRecord[] {
-    return this.#core.listScopeAuditEvents(projectId, scopeId, entityId, entityType);
+    return this.#core.listScopeAuditEvents(projectId, scopeId, entityId, entityType, options);
   }
 
   listAuditEvents(
     projectId: string,
     entityId?: string,
     entityType?: AuditEventRecord["entityType"],
+    options?: AuditEventQueryOptions,
   ): AuditEventRecord[] {
-    return this.#core.listAuditEvents(projectId, entityId, entityType);
+    return this.#core.listAuditEvents(projectId, entityId, entityType, options);
   }
 
   /** Parks a non-TTY `--human-approved-policy` request as a 5-minute pending ticket (M1). */

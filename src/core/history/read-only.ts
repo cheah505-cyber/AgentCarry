@@ -214,24 +214,39 @@ export function getScopedMemoryHistory(
 
 export interface ListScopedAuditEventsOptions extends HistoryReadOptions {
   readonly allScopes?: boolean;
+  readonly limit?: number;
+  readonly sinceSeq?: number;
+  readonly taskId?: string;
 }
 
 export function listScopedAuditEvents(options: ListScopedAuditEventsOptions = {}): {
   readonly scope: BoundScopeResolution;
   readonly allScopes: boolean;
   readonly events: readonly HistoryAuditEvent[];
+  readonly hasMore: boolean;
+  readonly nextSinceSeq: number | null;
 } {
   const bound = resolveHistoryBoundScope(options);
   const allScopes = options.allScopes === true;
   const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
   try {
     const store = new AgentCarryStore(db);
-    const events = (
-      allScopes
-        ? store.listAuditEvents(bound.projectId)
-        : store.listScopeAuditEvents(bound.projectId, bound.scopeId)
-    ).map(projectAuditEvent);
-    return { scope: sanitizeHistoryRecord(bound), allScopes, events };
+    const limit = options.limit;
+    const queryLimit = limit !== undefined ? Math.min(limit + 1, 10_000) : undefined;
+    const queryOptions = {
+      ...(queryLimit !== undefined ? { limit: queryLimit } : {}),
+      ...(options.sinceSeq !== undefined ? { sinceSeq: options.sinceSeq } : {}),
+    };
+    const entityId = options.taskId;
+    const entityType = options.taskId !== undefined ? ("task" as const) : undefined;
+    const raw = allScopes
+      ? store.listAuditEvents(bound.projectId, entityId, entityType, queryOptions)
+      : store.listScopeAuditEvents(bound.projectId, bound.scopeId, entityId, entityType, queryOptions);
+    const hasMore = limit !== undefined && raw.length > limit;
+    const sliced = hasMore ? raw.slice(0, limit) : raw;
+    const events = sliced.map(projectAuditEvent);
+    const nextSinceSeq = events.length > 0 ? events[events.length - 1]!.seq : null;
+    return { scope: sanitizeHistoryRecord(bound), allScopes, events, hasMore, nextSinceSeq };
   } finally {
     db.close();
   }

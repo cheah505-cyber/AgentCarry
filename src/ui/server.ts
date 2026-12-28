@@ -24,6 +24,7 @@ import {
   resolveProjectDbPath,
   runDoctor,
   runMigrations,
+  sanitizeHistoryRecord,
   type ActorContext,
   type ApprovalResolutionResult,
   type ApprovalRequestRecord,
@@ -624,9 +625,12 @@ function loadProjectDetail(
     for (const scope of scopes) {
       tasks.push(...store.listTasks(projectId, scope.scopeId));
     }
-    const memories = store.listMemoryEntries(projectId);
-    const capsules = store.listCapsules(projectId);
-    const auditEvents = store.listAuditEvents(projectId).slice(-50).reverse();
+    const safeTasks = sanitizeHistoryRecord(tasks);
+    const safeMemories = sanitizeHistoryRecord(store.listMemoryEntries(projectId));
+    const safeCapsules = sanitizeHistoryRecord(store.listCapsules(projectId));
+    const safeAuditEvents = sanitizeHistoryRecord(
+      store.listAuditEvents(projectId, undefined, undefined, { limit: 50, order: "desc" }),
+    );
     // Same single read snapshot; defensive secret redaction prevents corrupted DB rows from leaking.
     const pendingApprovals: UiApprovalRequestRecord[] = store
       .listApprovalRequests(projectId)
@@ -654,7 +658,16 @@ function loadProjectDetail(
       stats = null;
     }
 
-    return { project, scopes, tasks, memories, capsules, auditEvents, pendingApprovals, stats };
+    return {
+      project,
+      scopes,
+      tasks: safeTasks,
+      memories: safeMemories,
+      capsules: safeCapsules,
+      auditEvents: safeAuditEvents,
+      pendingApprovals,
+      stats,
+    };
   } finally {
     if (inReadTx) {
       try {

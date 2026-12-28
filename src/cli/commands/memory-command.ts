@@ -26,6 +26,7 @@ import {
   emitInvalidArgsError,
   parsePositiveIntFlag,
   rejectEmptyStringFlags,
+  sanitizeCliErrorMessage,
   sanitizeTerminalInline,
   summarizeHistoryPayload,
   type CliIo,
@@ -259,13 +260,13 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
       } else {
         for (const entry of result.entries) {
           io.stdout(
-            `[${entry.tier}][${entry.state}][${entry.category}] ${entry.entryId} (rev=${entry.revision}, trust=${entry.trustLevel}, tokens=${entry.tokenCount}): ${entry.title}\n`,
+            `[${sanitizeTerminalInline(entry.tier)}][${sanitizeTerminalInline(entry.state)}][${sanitizeTerminalInline(entry.category)}] ${sanitizeTerminalInline(entry.entryId)} (rev=${entry.revision}, trust=${sanitizeTerminalInline(entry.trustLevel)}, tokens=${entry.tokenCount}): ${sanitizeTerminalInline(entry.title)}\n`,
           );
         }
       }
       return 0;
     } catch (error) {
-      io.stderr(`ac memory list failed: ${(error as Error).message}\n`);
+      io.stderr(`ac memory list failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
       return 1;
     }
   }
@@ -283,9 +284,8 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
           help: { type: "boolean", short: "h", default: false },
         },
       });
-    } catch (error) {
-      io.stderr(`Invalid arguments for "ac memory show": ${(error as Error).message}\n`);
-      return 2;
+    } catch {
+      return emitInvalidArgsError("ac memory show", io);
     }
     if (parsed.values.help) {
       io.stdout(MEMORY_HELP_TEXT);
@@ -322,22 +322,22 @@ export function handleMemoryCommand(args: readonly string[], io: CliIo): number 
         const e = result.entry;
         io.stdout(
           [
-            `Memory ${e.entryId} [${e.tier}/${e.state}/${e.category}] (rev=${e.revision}, tokens=${e.tokenCount})`,
-            `  Title:       ${e.title}`,
-            `  Trust:       ${e.trustLevel} (source=${e.sourceOrigin})`,
-            `  Trigger:     ${e.triggerCond}`,
-            `  Origin Why:  ${e.originWhy}`,
-            `  Anchors:     ${e.evidenceAnchors.map((a) => a.raw).join(", ") || "(none)"}`,
-            ...(e.quarantineReason ? [`  Quarantine:  ${e.quarantineReason}`] : []),
-            ...(e.supersededByEntryId ? [`  Superseded:  ${e.supersededByEntryId}`] : []),
-            `  Body:        ${e.body}`,
+            `Memory ${sanitizeTerminalInline(e.entryId)} [${sanitizeTerminalInline(e.tier)}/${sanitizeTerminalInline(e.state)}/${sanitizeTerminalInline(e.category)}] (rev=${e.revision}, tokens=${e.tokenCount})`,
+            `  Title:       ${sanitizeTerminalInline(e.title)}`,
+            `  Trust:       ${sanitizeTerminalInline(e.trustLevel)} (source=${sanitizeTerminalInline(e.sourceOrigin)})`,
+            `  Trigger:     ${sanitizeTerminalInline(e.triggerCond)}`,
+            `  Origin Why:  ${sanitizeTerminalInline(e.originWhy)}`,
+            `  Anchors:     ${e.evidenceAnchors.map((a) => sanitizeTerminalInline(a.raw)).join(", ") || "(none)"}`,
+            ...(e.quarantineReason ? [`  Quarantine:  ${sanitizeTerminalInline(e.quarantineReason)}`] : []),
+            ...(e.supersededByEntryId ? [`  Superseded:  ${sanitizeTerminalInline(e.supersededByEntryId)}`] : []),
+            `  Body:        ${sanitizeTerminalInline(e.body)}`,
             "",
           ].join("\n"),
         );
       }
       return 0;
     } catch (error) {
-      io.stderr(`ac memory show failed: ${(error as Error).message}\n`);
+      io.stderr(`ac memory show failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
       return 1;
     }
   }

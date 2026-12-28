@@ -45,16 +45,42 @@ export function sha256Hex(value: unknown): string {
 }
 
 /**
- * DEC-06 conservative bilingual token estimator:
- * ASCII characters count as 0.25 tok/char; non-ASCII (e.g. CJK) count as 1.8 tok/char.
+ * Conservative bilingual token estimator:
+ * - ASCII (<= 0x7f): 0.25 tok/char
+ * - Common CJK ideographs & CJK/fullwidth punctuation: 1.2 tok/char
+ *   (calibrated against modern tokenizers where common CJK averages ~0.6-1.2 tok/char)
+ * - Other non-ASCII (rare scripts, emoji, supplementary planes): 1.8 tok/char
  */
+function isCommonCjkOrPunctCodePoint(cp: number): boolean {
+  return (
+    (cp >= 0x4e00 && cp <= 0x9fff) || // CJK Unified Ideographs
+    (cp >= 0x3400 && cp <= 0x4dbf) || // CJK Unified Ideographs Extension A
+    (cp >= 0x3000 && cp <= 0x303f) || // CJK Symbols and Punctuation
+    (cp >= 0xff01 && cp <= 0xff60) || // Fullwidth ASCII variants & punctuation
+    cp === 0x2014 || // EM DASH
+    cp === 0x2018 || // LEFT SINGLE QUOTATION MARK
+    cp === 0x2019 || // RIGHT SINGLE QUOTATION MARK
+    cp === 0x201c || // LEFT DOUBLE QUOTATION MARK
+    cp === 0x201d || // RIGHT DOUBLE QUOTATION MARK
+    cp === 0x2026 || // HORIZONTAL ELLIPSIS
+    cp === 0x00b7 // MIDDLE DOT
+  );
+}
+
 export function estimateBilingualTokens(text: string): number {
-  let estimate = 0;
+  // Use exact integer twentieths (5=0.25, 24=1.2, 36=1.8) to avoid IEEE-754 summation drift.
+  let twentieths = 0;
   for (const ch of text) {
     const codePoint = ch.codePointAt(0) ?? 0;
-    estimate += codePoint <= 0x7f ? 0.25 : 1.8;
+    if (codePoint <= 0x7f) {
+      twentieths += 5;
+    } else if (isCommonCjkOrPunctCodePoint(codePoint)) {
+      twentieths += 24;
+    } else {
+      twentieths += 36;
+    }
   }
-  return Math.ceil(estimate);
+  return Math.ceil(twentieths / 20);
 }
 
 export function normalizeIdempotencyKey(key: string | undefined): string | null {

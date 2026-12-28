@@ -103,7 +103,7 @@ describe("AC-011: ac doctor (DOC-01..07 + workspace guardrails WS-01..03), ac di
       assert.equal(findings().length, 0);
       writeFileSync(preferred, "line\n".repeat(121));
       assert.ok(findings().some((f) => f.severity === "warn" && f.title.includes("PROJECT_SUMMARY.md")));
-      writeFileSync(preferred, "汉".repeat(1500));
+      writeFileSync(preferred, "汉".repeat(2200));
       assert.ok(findings().some((f) => f.severity === "warn" && f.detail.includes("tokens")));
       unlinkSync(preferred);
       const outside = join(root, "outside.md");

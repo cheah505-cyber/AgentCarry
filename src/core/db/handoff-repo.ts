@@ -76,9 +76,19 @@ export class HandoffRepository {
     const computedTokens = estimateBilingualTokens(fullNormalizedText);
     const enforcedTokenCount = Math.max(computedTokens, input.tokenCount ?? 0);
     if (enforcedTokenCount > MAX_HANDOFF_TOKENS) {
+      const doneTokens = estimateBilingualTokens(input.doneSummary);
+      const nextTokens = estimateBilingualTokens(input.nextFirstAction);
+      const blockersTokens = blockers ? estimateBilingualTokens(blockers) : 0;
+      const questionsTokens = openQuestions ? estimateBilingualTokens(openQuestions) : 0;
+      const breakdown = [
+        `done=${doneTokens}`,
+        `next=${nextTokens}`,
+        ...(blockersTokens > 0 ? [`blockers=${blockersTokens}`] : []),
+        ...(questionsTokens > 0 ? [`questions=${questionsTokens}`] : []),
+      ].join(", ");
       throw new StoreError(
         "HANDOFF_TOKEN_LIMIT",
-        `Handoff exceeds ${MAX_HANDOFF_TOKENS} tokens (estimated=${computedTokens}, declared=${input.tokenCount ?? 0})`,
+        `Handoff exceeds ${MAX_HANDOFF_TOKENS} tokens (estimated=${computedTokens}, declared=${input.tokenCount ?? 0}; breakdown: ${breakdown}; estimator: ASCII=0.25, CJK=1.2, other non-ASCII=1.8 tok/char)`,
       );
     }
 
