@@ -287,7 +287,7 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 8. **Why did `ac setup --apply --global` refuse to modify a host when `XDG_CONFIG_HOME` (or `CODEX_HOME` / `CLAUDE_CONFIG_DIR`) is set?**
    By design (fail-closed safety). When a host config redirection environment variable (`XDG_CONFIG_HOME`, `CODEX_HOME`, `OPENCODE_CONFIG`, `OPENCODE_CONFIG_DIR`, `GEMINI_CLI_HOME`, `PI_CODING_AGENT_DIR`, `CLAUDE_CONFIG_DIR`, `COPILOT_HOME`, or `GROK_HOME`) points outside the expected default home location—or is whitespace-only—`ac setup` refuses automatic global edits so it cannot silently mutate an unbacked file. Unset the custom redirect (or configure that host manually using the printed command).
 9. **How do I back up and restore `~/.agentcarry/` state across machines?**
-   Run `ac backup` inside your repo to create a WAL-consistent single-file SQLite snapshot + SHA-256 manifest under `~/.agentcarry/backups/<project_id>/`, verify it with `ac backup verify <backup-file>`, and copy both files to encrypted off-device storage (preserving the original `.db` filename). The published `v1.5.0` release uses the verified manual offline restore procedure ([docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)); `main` (`v1.6.0` M3) additionally implements `ac restore` for verified cold recovery and explicitly approved forced replacement.
+   Run `ac backup` inside your repo to create a WAL-consistent single-file SQLite snapshot + SHA-256 manifest under `~/.agentcarry/backups/<project_id>/`, verify it with `ac backup verify <backup-file>`, and copy both files to encrypted off-device storage (preserving the original `.db` filename). Restore with locked `ac restore <backup-file> [--force]` (taking a mandatory pre-restore backup and requiring interactive TTY confirmation for `--force`), or follow the verified manual offline restore runbook ([docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)) as fallback.
 
 ---
 
@@ -296,7 +296,7 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 - **Governance guardrail, not an OS sandbox or cryptographic identity system**: Enforces checks on supported `ac` CLI / MCP / UI / setup / backup entrypoints; does not sandbox arbitrary same-UID shell commands, cannot cryptographically authenticate who sat at an interactive TTY (`APPROVE`), and cannot prevent an agent from claiming success in plain chat outside `ac task done`. The `Memory Boundary` rule in `AGENTS.md` / `.cursor/rules/agentcarry.mdc` is prompt-level guidance—AgentCarry does not intercept host writes to built-in or external memory stores.
 - **Per-branch initialization**: New branches or worktrees require `ac init` (or `ac hibernate` → `ac wake` to transfer context).
 - **Platform & host coverage**: `v1.5.0` verified across Linux, macOS, and Windows in CI (Node 24; Windows skips POSIX-only PTY tests). Cursor Desktop IDE is untested; Gemini CLI and GitHub Copilot CLI have isolated binary checks (cross-host handoff signoff pending); `grok-build` is probe-only (`manual_only`).
-- **Local-first & offline restore**: Multi-machine cloud sync is deferred; `v1.x` is single-machine local-first. Local backups (`ac backup`) live on the same machine unless copied off-device. On `v1.5.0`, restoration follows the manual offline runbook ([docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)); `main` (`v1.6.0` M3) adds locked `ac restore` (keeping the runbook as offline fallback).
+- **Local-first & offline restore**: Multi-machine cloud sync is deferred; `v1.x` is single-machine local-first. Local backups (`ac backup`) live on the same machine unless copied off-device. Restoration uses locked `ac restore` (keeping the manual offline runbook [docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md) as fallback).
 
 ---
 
@@ -364,11 +364,11 @@ Run `node evals/dogfood.mjs report` at the root. `dogfood-14d.jsonl` in the AC d
 
 Optional host integration: `evals/dogfood-hook.mjs <host> start|end` accepts a JSON session event on stdin and groups by host and session ID. Lifecycle-only evidence leaves governance fields `null`. `node evals/herdr-dogfood.mjs` independently subscribes to local Herdr protocol 22 pane detection and exit events (default socket or `HERDR_SOCKET_PATH`), never terminal output. `herdrPanes` is the last observation per server instance, pane and host, not a live roster. Do not add it to `sessions` or `launches`. Disabling host sampling does not stop the separate Herdr observer; stop that process independently.
 
-Recorded release baseline (`v1.5.0`, 3-OS GitHub Actions CI verified on Node 24):
-- `ac prime` used **835 estimated tokens** vs. **1,033** for a full-history text dump (**19.2% fewer** on the synthetic fixture; path lengths affect estimates).
+Recorded release baseline (`v1.6.0`, Node 24; 3-OS GitHub Actions CI runs on release tag):
+- `ac prime` used **924 estimated tokens** vs. **1,033** for a full-history text dump (**10.6% fewer** on the synthetic fixture, incl. recovery snapshot; path lengths affect estimates).
 - **11/11** compilations (including path-scoped L2 rule injection) produced the exact same static-prefix SHA-256 hash (`100%` prefix stability, not a provider cache-hit SLA).
 - `ac hook delta` emitted no reminder text (`0` prompt tokens) when passed back a matching `--last-fingerprint` (`--json` and MCP `carry_prime` still return compact metadata).
-- **177/177** unit/integration tests with **0 failures** (incl. live kernel PTY `APPROVE`, Schema v8 `T1–T17`, M2 first-edit L2, M3 anti-rot & handoff lessons, M4 history/Standby, `ac backup`, and 7+1 host `ac setup` regressions), **6/6** local anti-drift & security probes, **11/11** `evals/agent-bench` self-tests, and **10/10** dogfood self-tests (`npm run test:eval-gates`).
+- **284/284** unit/integration tests across 32 suites with **0 failures** (incl. live kernel PTY `APPROVE`, Schema v8–v10, async approvals & `ac approvals wait`, `ac restore`, `--local-only` / `--profile minimal`, MCP 7 annotated tools `<=5500 B`, Pi package extension, and eval hardening), **6/6** local anti-drift & security probes, **11/11** `evals/agent-bench` self-tests, and **13/13** dogfood self-tests (`npm run test:eval-gates`).
 
 </details>
 
@@ -376,10 +376,7 @@ Recorded release baseline (`v1.5.0`, 3-OS GitHub Actions CI verified on Node 24)
 
 ## Roadmap (Under Consideration)
 
-*Implemented on `main` ahead of the `v1.6.0` release (pending `DOGFOOD-14D` completion):*
-- **`Schema v9–v10` & `v1.6.0` hardening (M1–M5)**: Async approval ticket queue + local Web UI approvals + Linux `zenity` dialog (`M1`), deterministic interrupt recovery snapshot + `--all-refs` + Claude checkpoint hooks (`M2`), minimal safe `ac restore` with `.ac-restore.lock` and `--force` TTY gate (`M3`), `ac init --local-only` & `ac setup --profile minimal|repo` (`M4`), 6/6 reverse mutation negative tests & expanded secret scanner (`M5`), and optional CLI-only `ac handoff save --expected-handoff-id` CAS guard (`HANDOFF-CAS-01`).
-
-*Under consideration — not yet shipped in `v1.5.0` or `main`:*
+*Under consideration — not yet shipped in `v1.6.0`:*
 
 - **Direct API `usage` / provider prompt-cache sampling**: Real provider `cached_tokens` / `prompt_cache_hit_tokens` telemetry sampling across live coding sessions.
 - **Optional lifecycle hooks**: Evaluating additional opt-in host hooks (beyond Claude Code's `M2` `Stop` recovery checkpoint) only where real compliance data confirms clear net benefit under `DEC-07` (quality-first).

@@ -2,6 +2,15 @@
 
 All notable changes to `@agentcarry/cli` are documented in this file.
 
+## [1.6.0] - 2026-12-28
+
+- **Async Human Approvals & Cross-Project Console (`M1`, `APPROVAL-WAIT-01`)**: Added 5-minute approval ticket queue (`ac approve <code>`, `ac approvals`), Linux `zenity` desktop dialog (`ac approvals watch --dialog`), cross-project browser console (`ac ui --enable-approvals`), read-only bounded polling (`ac approvals wait <requestId>`), active pending cap (`32`) with `action_hash` reuse, and separated bound-effect rendering.
+- **Interrupt Recovery, Cross-Branch Visibility & Zero-Noise Tryout (`M2`, `M4`)**: Added deterministic recovery checkpoints (`ac hook claude-checkpoint` for `PreCompact`/`Stop`/`SessionEnd`), read-only `ac task list --all-refs`, `ac init --local-only`, and `ac setup --profile minimal|repo`.
+- **Locked Atomic Restore & Security Hardening (`M3`, `M5`)**: Added `.ac-restore.lock` protected `ac restore <backup-file> [--force]` with mandatory pre-restore backup and interactive TTY confirmation, expanded secret scanning, reverse mutation negative tests, and tightened `PROTECTED_PATH_RES`.
+- **Governance & UX Hygiene (`BRIDGE-COMPACT-01`, `HANDOFF-CAS-01`, `V161-HYGIENE-01`)**: Compacted `AGENTS.md` bridge template, added `--expected-handoff-id` CAS guard to CLI & MCP `handoff save`, bounded `ac events` pagination (`--limit`/`--since-seq`/`--task`), calibrated CJK token estimation (`1.2` tok/char) with overflow field breakdown and sanitized flag errors, tightened MCP 7 annotated tools (`<=5500 B`), and added sparse-checkout handling in `ac memory lint`.
+- **Pi Coding Agent Package (`PI-PACKAGE-01`)**: Packaged cache-safe Pi extension (`dist/pi/extension.js`), `/ac` commands, and Pi package gallery metadata.
+- **Evaluation Hardening & Documentation (`EVAL-HARDEN-01`, `DOC-README-V160-01`)**: Added `pass@k`/`pass^k` harness metrics, `evals/perf-benchmark.mjs`, refreshed bilingual README workflows and 26-command CLI reference, aligned `ac --help` `hook` subcommands, and added `docs/launch/v1.6-launch-kit.md`.
+
 ## [1.5.0] - 2026-12-22
 
 - Added first-edit path-scoped L2 rule delivery priority (`ac prime --changed` / `--path` / `--rules-page`) and conditional 1-line L2 existence hint (`--no-l2-hint`).

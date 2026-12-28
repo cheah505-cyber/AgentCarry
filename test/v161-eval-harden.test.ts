@@ -489,8 +489,10 @@ describe("EVAL-HARDEN-01: C15, C16, C17, C18, C04, C19, C21, and C27", () => {
         };
         const tBase = new Date("2026-12-28T00:00:00.000Z");
         for (let i = 0; i < 300; i += 1) {
-          // Spread across timestamps so first 280 expire and last 20 remain active pending.
-          const createdAt = new Date(tBase.getTime() + (i < 280 ? 0 : 1_000_000) + i * 10);
+          // Spread first 280 tickets across 10 waves of 28 (spaced >5min TTL so each wave stays under the C02 32-active cap)
+          // and place the final 20 tickets in wave 10 so they remain active pending at evalNow.
+          const wave = i < 280 ? Math.floor(i / 28) : 10;
+          const createdAt = new Date(tBase.getTime() + wave * 400_000 + (i % 28) * 10);
           const created = store.createApprovalRequest({
             projectId: init.projectId,
             scopeId: init.scopeId,
@@ -520,7 +522,7 @@ describe("EVAL-HARDEN-01: C15, C16, C17, C18, C04, C19, C21, and C27", () => {
           }
         }
 
-        const evalNow = new Date(tBase.getTime() + 1_050_000);
+        const evalNow = new Date(tBase.getTime() + 4_050_000);
         const t0 = performance.now();
         const activeOnly = store.listApprovalRequests(init.projectId, { all: false, now: evalNow });
         const allRows = store.listApprovalRequests(init.projectId, { all: true, now: evalNow });
