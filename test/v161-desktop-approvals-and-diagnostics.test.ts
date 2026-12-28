@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { describe, it } from "node:test";
@@ -407,6 +407,28 @@ describe("v1.6.1 Stage 2: cross-project watch --all --dialog, prime pending appr
         symlinkReport.findings.some((f) => f.title.includes("Outdated official user-level AgentCarry SKILL.md")),
         false,
       );
+
+      // Unreadable SKILL.md (chmod 000 on POSIX non-root) MUST NOT abort runDoctor.
+      if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0) {
+        rmSync(skillPath, { force: true });
+        writeFileSync(skillPath, v160Skill, "utf8");
+        chmodSync(skillPath, 0o000);
+        try {
+          const unreadableReport = runDoctor({
+            cwd: repoDir,
+            homeDir: acHome,
+            memoryHostHome: fakeUserHome,
+          });
+          assert.equal(unreadableReport.errorCount, 0);
+          assert.equal(unreadableReport.warnCount, 0);
+          assert.equal(
+            unreadableReport.findings.some((f) => f.title.includes("Outdated official user-level AgentCarry SKILL.md")),
+            false,
+          );
+        } finally {
+          chmodSync(skillPath, 0o600);
+        }
+      }
     } finally {
       rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
     }

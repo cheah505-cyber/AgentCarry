@@ -734,7 +734,12 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
         }
       }
       if (safeRegularSkill) {
-        const skillContent = readSmallRegularFileNoFollow(currentPath, 64 * 1024);
+        let skillContent: string | null = null;
+        try {
+          skillContent = readSmallRegularFileNoFollow(currentPath, 64 * 1024);
+        } catch {
+          skillContent = null;
+        }
         if (
           skillContent !== null &&
           LEGACY_BUNDLED_SKILL_SHA256S.has(sha256NormalizedSkillText(skillContent))
