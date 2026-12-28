@@ -1215,12 +1215,21 @@ describe("v1.6 M1: approval ticket queue (Schema v9, ac approve / ac approvals, 
         assert.equal(started.stdout().includes("Approval Secret"), false);
         started.child.kill("SIGTERM");
       } finally {
-        if (started.child.exitCode === null) {
+        if (started.child.exitCode === null && started.child.signalCode === null) {
           started.child.kill("SIGKILL");
+        }
+        if (started.child.exitCode === null && started.child.signalCode === null) {
+          await new Promise<void>((resolveExit) => {
+            const timer = setTimeout(resolveExit, 2_000);
+            started.child.once("close", () => {
+              clearTimeout(timer);
+              resolveExit();
+            });
+          });
         }
       }
     } finally {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
     }
   });
 
