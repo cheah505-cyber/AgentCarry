@@ -116,11 +116,17 @@ export interface RunDoctorOptions {
   readonly memoryHostHome?: string;
 }
 
-function readSmallExternalFileSafe(filePath: string): string | null {
+function readSmallExternalFileSafeDetailed(
+  filePath: string,
+): { readonly content: string | null; readonly tooLarge: boolean } {
   try {
-    return readSmallRegularFileNoFollow(filePath, MAX_DOCTOR_READ_BYTES);
-  } catch {
-    return null;
+    return {
+      content: readSmallRegularFileNoFollow(filePath, MAX_DOCTOR_READ_BYTES),
+      tooLarge: false,
+    };
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    return { content: null, tooLarge: code === "FILE_TOO_LARGE" };
   }
 }
 
@@ -302,7 +308,6 @@ const DEFAULT_GLOBAL_CONFIG_SPECS: readonly (readonly string[])[] = [
 function resolveRegularFileUnderNoSymlinkSegments(
   baseDir: string,
   segments: readonly string[],
-  maxBytes: number,
 ): string | null {
   let currentPath = baseDir;
   for (let i = 0; i < segments.length; i += 1) {
@@ -313,7 +318,7 @@ function resolveRegularFileUnderNoSymlinkSegments(
         return null;
       }
       const isLeaf = i === segments.length - 1;
-      if (isLeaf ? !st.isFile() || st.size > maxBytes : !st.isDirectory()) {
+      if (isLeaf ? !st.isFile() : !st.isDirectory()) {
         return null;
       }
     } catch {
@@ -326,13 +331,10 @@ function resolveRegularFileUnderNoSymlinkSegments(
 function getDefaultGlobalConfigPaths(homeBase = homedir()): string[] {
   // Check every path segment with lstat so symlinked host directories (e.g. ~/.claude -> outside)
   // and leaf symlinks are rejected before read; do not pre-read realpath-dedup candidates (M-06).
+  // Oversized regular files remain eligible so readSmallExternalFileSafeDetailed can disclose truncation.
   const safePaths: string[] = [];
   for (const segments of DEFAULT_GLOBAL_CONFIG_SPECS) {
-    const resolvedPath = resolveRegularFileUnderNoSymlinkSegments(
-      homeBase,
-      segments,
-      MAX_DOCTOR_READ_BYTES,
-    );
+    const resolvedPath = resolveRegularFileUnderNoSymlinkSegments(homeBase, segments);
     if (resolvedPath !== null) {
       safePaths.push(resolvedPath);
     }
@@ -432,7 +434,7 @@ function collectScopedRuleFilesUnderRepo(
   relDir: string,
   ext: ".mdc" | ".md",
   host: string,
-  budget: { remainingBytes: number; truncated: boolean },
+  budget: { remainingBytes: number; truncated: boolean; skippedDirs: string[] },
 ): Array<{ readonly entry: InstructionSourceEntry; readonly content: string }> {
   const dirAbs = join(repoRoot, relDir);
   let dirStat;
@@ -445,6 +447,7 @@ function collectScopedRuleFilesUnderRepo(
     return [];
   }
   const names: string[] = [];
+  let dirScanOverflow = false;
   let dir;
   try {
     dir = opendirSync(dirAbs);
@@ -460,7 +463,7 @@ function collectScopedRuleFilesUnderRepo(
       }
       scanned += 1;
       if (scanned > MAX_RULE_DIR_SCAN_ENTRIES) {
-        budget.truncated = true;
+        dirScanOverflow = true;
         break;
       }
       const name = dirent.name;
@@ -478,8 +481,14 @@ function collectScopedRuleFilesUnderRepo(
       // Ignore close error.
     }
   }
-  // Sort deterministically across filesystems before enforcing the per-directory file cap.
-  names.sort();
+  if (dirScanOverflow) {
+    // Do not emit a readdir-order-dependent partial subset when the hard scan cap is exceeded.
+    budget.truncated = true;
+    budget.skippedDirs.push(relDir);
+    return [];
+  }
+  // Sort deterministically by code unit across filesystems before enforcing the per-directory file cap.
+  names.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
   let selectedNames = names;
   if (names.length > MAX_RULE_DIR_FILES) {
     budget.truncated = true;
@@ -692,13 +701,22 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
   }
 
   const seenGlobalCanonical = new Set<string>();
-  const ruleScanBudget = { remainingBytes: MAX_RULE_SOURCES_TOTAL_BYTES, truncated: false };
+  const ruleScanBudget = {
+    remainingBytes: MAX_RULE_SOURCES_TOTAL_BYTES,
+    truncated: false,
+    skippedDirs: [] as string[],
+  };
   const collectedRuleSources: Array<{
     readonly entry: InstructionSourceEntry;
     readonly content: string;
   }> = [];
   for (const cfgPath of globalConfigs) {
-    const content = readSmallExternalFileSafe(cfgPath);
+    const readRes = readSmallExternalFileSafeDetailed(cfgPath);
+    if (readRes.tooLarge) {
+      ruleScanBudget.truncated = true;
+      continue;
+    }
+    const content = readRes.content;
     if (!content) {
       continue;
     }
@@ -1210,11 +1228,15 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
   };
 
   if (ruleScanBudget.truncated) {
+    const skippedDirNote =
+      ruleScanBudget.skippedDirs.length > 0
+        ? ` Skipped oversized rule dir(s) exceeding entry cap: ${ruleScanBudget.skippedDirs.join(", ")}.`
+        : "";
     findings.push({
       ruleId: "DOC-02",
       severity: "info",
       title: "Rule source scan hit safety limits and was truncated",
-      detail: `Bounded rule inventory enforces max ${Math.round(MAX_DOCTOR_READ_BYTES / 1024)} KiB per file, ${MAX_RULE_DIR_FILES} files / ${MAX_RULE_DIR_SCAN_ENTRIES} entries per rules dir, and ${Math.round(MAX_RULE_SOURCES_TOTAL_BYTES / (1024 * 1024))} MiB total bytes.`,
+      detail: `Bounded rule inventory enforces max ${Math.round(MAX_DOCTOR_READ_BYTES / 1024)} KiB per file, ${MAX_RULE_DIR_FILES} files / ${MAX_RULE_DIR_SCAN_ENTRIES} entries per rules dir, and ${Math.round(MAX_RULE_SOURCES_TOTAL_BYTES / (1024 * 1024))} MiB total bytes.${skippedDirNote}`,
       ...(repoRoot ? { path: repoRoot } : {}),
       remediation: "Consolidate or prune excess instruction files under .cursor/rules or .claude/rules.",
     });

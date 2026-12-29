@@ -102,7 +102,7 @@ export function handleStatsCommand(args: readonly string[], io: CliIo): number {
     const qual = stats.verification.quality;
     const firstPassText =
       qual.firstPassRatePct !== null ? `${qual.firstPassRatePct}%` : "n/a";
-    const fc = qual.failureCategories;
+    const rc = qual.rejectionCategories;
     const lines = [
       `AgentCarry Stats — ${sanitizeTerminalInline(stats.scope.slug)} [${scopeLabel}] (${windowLabel})`,
       `  Tasks:        total=${stats.tasks.total} (in_progress=${stats.tasks.inProgress}, ready=${stats.tasks.ready}, suspended=${stats.tasks.suspended}, done=${stats.tasks.done}, archived=${stats.tasks.archived})`,
@@ -114,7 +114,7 @@ export function handleStatsCommand(args: readonly string[], io: CliIo): number {
         : []),
       ...(qual.tasksVerified > 0 || stats.verification.completeRejected > 0
         ? [
-            `  Verify Qual:  first_pass=${firstPassText} (${qual.firstPassTasks}/${qual.tasksVerified} tasks, retry_pass=${qual.retryPassTasks}, never_passed=${qual.neverPassedTasks}), slow(>${Math.round(qual.slowVerifyThresholdMs / 1000)}s)=${qual.slowVerifyCount}, fail_buckets(cmd=${fc.commandFailed}, stale=${fc.staleAfterEdit}, protected=${fc.protectedPathBlocked}, unverified=${fc.unverifiedCompletion}, other=${fc.snapshotOrPolicyOther})`,
+            `  Verify Qual:  first_pass=${firstPassText} (${qual.firstPassTasks}/${qual.tasksVerified} tasks, retry_pass=${qual.retryPassTasks}, never_passed=${qual.neverPassedTasks}), slow(>${Math.round(qual.slowVerifyThresholdMs / 1000)}s)=${qual.slowVerifyCount}, rej_buckets(failed_verify=${rc.failedVerification}, stale=${rc.staleAfterEdit}, protected=${rc.protectedPathBlocked}, unverified=${rc.unverifiedCompletion}, other=${rc.snapshotOrPolicyOther})`,
           ]
         : []),
       ...(rejectionEntries.length > 0

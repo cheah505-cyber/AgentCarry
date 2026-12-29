@@ -57,27 +57,27 @@ describe("Direction B2: idempotent managed pointer bridges for existing secondar
         writeFileSync(join(repo, rel), content, "utf8");
       }
 
-      // First apply under `--profile minimal` MUST NOT touch any of the 5 repo host files.
-      const minApply = applySetup({
-        cwd: repo,
-        homeDir,
-        agentCarryHomeDir: acHome,
-        profile: "minimal",
-        hosts: ["codex-cli"],
-        pathEnv: "",
-      });
-      assert.equal(minApply.failedCount, 0);
-      for (const [rel, content] of Object.entries(originals)) {
-        assert.equal(readFileSync(join(repo, rel), "utf8"), content, `minimal must not touch ${rel}`);
-      }
-
-      // Apply under `repo` profile (no explicit `--host` filter -> detects & bridges all 5 existing host files).
-      // Seed a fake codex binary so default auto-detection selects at least one host.
+      // First apply under `--profile minimal` (with AND without explicit `--host`) MUST NOT touch any of the 5 repo host files.
       const fakeBin = join(tmp, "bin");
       mkdirSync(fakeBin, { recursive: true });
       const fakeCodex = join(fakeBin, process.platform === "win32" ? "codex.cmd" : "codex");
       writeFileSync(fakeCodex, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
 
+      for (const minOpts of [{ hosts: ["codex-cli"] as const, pathEnv: "" }, { pathEnv: fakeBin }]) {
+        const minApply = applySetup({
+          cwd: repo,
+          homeDir,
+          agentCarryHomeDir: acHome,
+          profile: "minimal",
+          ...minOpts,
+        });
+        assert.equal(minApply.failedCount, 0);
+        for (const [rel, content] of Object.entries(originals)) {
+          assert.equal(readFileSync(join(repo, rel), "utf8"), content, `minimal must not touch ${rel}`);
+        }
+      }
+
+      // Apply under `repo` profile (no explicit `--host` filter -> detects & bridges all 5 existing host files).
       const firstApply = applySetup({
         cwd: repo,
         homeDir,
@@ -269,7 +269,118 @@ describe("Direction B2: idempotent managed pointer bridges for existing secondar
       assert.equal(inspectHostPointerBridgeMerge(customized, "CLAUDE.md").status, "manual_merge_required");
       assert.equal(inspectHostPointerBridgeUninstall(customized, "CLAUDE.md").status, "manual_required");
 
-      // 4. Doctor flags unbridged .windsurfrules / .clinerules (regular files) as DOC-02 warn and skips symlink/directory safely.
+      // 4. Oversize (>128 KiB) host file & `.clinerules -> outsideDir` directory symlink MUST fail closed.
+      const oversizeRepo = join(tmp, "oversize-repo");
+      const oversizeOutside = join(tmp, "oversize-outside");
+      mkdirSync(oversizeRepo, { recursive: true });
+      mkdirSync(oversizeOutside, { recursive: true });
+      initTempGitRepo(oversizeRepo);
+      const bigGemini = `${"x".repeat(128 * 1024 + 16)}\n`;
+      writeFileSync(join(oversizeRepo, "GEMINI.md"), bigGemini, "utf8");
+      writeFileSync(join(oversizeOutside, "note.md"), "# Outside\n", "utf8");
+      symlinkSync(oversizeOutside, join(oversizeRepo, ".clinerules"));
+
+      const oversizePlan = inspectSetup({
+        cwd: oversizeRepo,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        profile: "repo",
+        pathEnv: fakeBin,
+      });
+      assert.equal(oversizePlan.actions.find((a) => a.id === "repo-gemini-md-bridge")?.status, "blocked");
+      assert.equal(oversizePlan.actions.find((a) => a.id === "repo-clinerules-bridge")?.status, "blocked");
+      const oversizeApply = applySetup({
+        cwd: oversizeRepo,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        profile: "repo",
+        pathEnv: fakeBin,
+      });
+      assert.equal(
+        oversizeApply.outcomes.find((o) => o.id === "repo-gemini-md-bridge")?.outcome,
+        "failed",
+      );
+      assert.equal(
+        oversizeApply.outcomes.find((o) => o.id === "repo-clinerules-bridge")?.outcome,
+        "failed",
+      );
+      assert.equal(readFileSync(join(oversizeRepo, "GEMINI.md"), "utf8"), bigGemini);
+      assert.equal(readFileSync(join(oversizeOutside, "note.md"), "utf8"), "# Outside\n");
+      const oversizeUninstall = uninstallSetup({
+        cwd: oversizeRepo,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        pathEnv: fakeBin,
+      });
+      assert.equal(
+        oversizeUninstall.outcomes.find((o) => o.id === "repo-clinerules-bridge")?.outcome,
+        "failed",
+      );
+
+      // 5. BOM, mixed EOL, and empty-file roundtrips must preserve exact bytes with removeFile=false.
+      for (const sample of ["", "\uFEFF# BOM Rules\r\nLine 2\nLine 3\r\n", "# Mixed\r\nLine 2\n\n"]) {
+        const m = inspectHostPointerBridgeMerge(sample, "CLAUDE.md");
+        assert.equal(m.status, "ready_to_merge");
+        const u = inspectHostPointerBridgeUninstall(m.mergedContent!, "CLAUDE.md");
+        assert.equal(u.status, "ready_to_uninstall");
+        assert.equal(u.removeFile, false);
+        assert.equal(Buffer.from(u.nextContent!, "utf8").equals(Buffer.from(sample, "utf8")), true);
+      }
+
+      // 6. Approved plan tamper and live drift after inspect MUST throw APPROVED_PLAN_MISMATCH without writing.
+      const casRepo = join(tmp, "cas-repo");
+      mkdirSync(casRepo, { recursive: true });
+      initTempGitRepo(casRepo);
+      const casOrig = "# Claude CAS\nLine 1.\n";
+      writeFileSync(join(casRepo, "CLAUDE.md"), casOrig, "utf8");
+      const approvedPlan = inspectSetup({
+        cwd: casRepo,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        profile: "repo",
+        hosts: ["claude-code"],
+        pathEnv: "",
+      });
+      const tamperedPlan = {
+        ...approvedPlan,
+        actions: approvedPlan.actions.map((a) =>
+          a.id === "repo-claude-md-bridge" ? { ...a, contentToWrite: "# Tampered\n" } : a,
+        ),
+      };
+      assert.throws(
+        () =>
+          applySetup({
+            cwd: casRepo,
+            homeDir,
+            agentCarryHomeDir: acHome,
+            profile: "repo",
+            hosts: ["claude-code"],
+            pathEnv: "",
+            approvedPlan: tamperedPlan,
+          }),
+        /APPROVED_PLAN_MISMATCH/,
+      );
+      assert.equal(readFileSync(join(casRepo, "CLAUDE.md"), "utf8"), casOrig);
+
+      // Live modification after inspect must also be rejected with APPROVED_PLAN_MISMATCH.
+      const drifted = "# Claude CAS\nModified concurrently.\n";
+      writeFileSync(join(casRepo, "CLAUDE.md"), drifted, "utf8");
+      assert.throws(
+        () =>
+          applySetup({
+            cwd: casRepo,
+            homeDir,
+            agentCarryHomeDir: acHome,
+            profile: "repo",
+            hosts: ["claude-code"],
+            pathEnv: "",
+            approvedPlan,
+          }),
+        /APPROVED_PLAN_MISMATCH/,
+      );
+      assert.equal(readFileSync(join(casRepo, "CLAUDE.md"), "utf8"), drifted);
+
+      // 7. Doctor flags unbridged .windsurfrules / .clinerules (regular files) as DOC-02 warn and skips symlink/directory safely.
       const docRepo = join(tmp, "doc-repo");
       mkdirSync(docRepo, { recursive: true });
       initTempGitRepo(docRepo);

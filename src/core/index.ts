@@ -532,8 +532,8 @@ export {
   type ScopedPrimeBudgetStats,
   type ScopedStatsSummary,
   type VerificationDurationStats,
-  type VerificationFailureCategories,
   type VerificationQualityStats,
+  type VerificationRejectionCategories,
 } from "./stats/stats.js";
 export {
   BACKUP_FORMAT_VERSION,

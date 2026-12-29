@@ -25,7 +25,10 @@ import {
   probeWorktreeRecoveryFingerprint,
 } from "../prime/recovery.js";
 import { resolveBoundScope, type BoundScopeResolution } from "../scope/init.js";
-import { VERIFICATION_GATE_ERROR_CODES } from "../verify/policy.js";
+import {
+  VERIFICATION_GATE_ERROR_CODES,
+  type VerificationGateErrorCode,
+} from "../verify/policy.js";
 
 export interface GetScopedStatsOptions {
   readonly cwd?: string;
@@ -89,14 +92,51 @@ export interface VerificationDurationStats {
   readonly maxMs: number | null;
 }
 
-export interface VerificationFailureCategories {
-  readonly commandFailed: number;
+/**
+ * Exhaustive, mutually exclusive partition of `task.complete_rejected` events
+ * (`sum(rejectionCategories) === verification.completeRejected`).
+ * Command-level verification failures (`task.verified_failed`) are reported
+ * separately on `verification.failed`.
+ */
+export interface VerificationRejectionCategories {
+  readonly failedVerification: number;
   readonly staleAfterEdit: number;
   readonly protectedPathBlocked: number;
   readonly unverifiedCompletion: number;
   readonly snapshotOrPolicyOther: number;
 }
 
+type RejectionCategoryKey = keyof VerificationRejectionCategories;
+
+const REJECTION_CODE_CATEGORY: Readonly<Record<VerificationGateErrorCode, RejectionCategoryKey>> = {
+  VERIFICATION_FAILED: "failedVerification",
+  VERIFICATION_EVIDENCE_STALE: "staleAfterEdit",
+  PROTECTED_PATH_DIRTY: "protectedPathBlocked",
+  PROTECTED_PATH_COMMITTED: "protectedPathBlocked",
+  VERIFY_CLOSURE_POLICY_DRIFT: "protectedPathBlocked",
+  INVALID_ALLOWED_PROTECTED_PATH: "protectedPathBlocked",
+  VERIFICATION_REQUIRED: "unverifiedCompletion",
+  MISSING_ACCEPTANCE_COMMAND: "unverifiedCompletion",
+  INVALID_ACCEPTANCE_COMMAND: "unverifiedCompletion",
+  VERIFICATION_ATTEMPTS_EXCEEDED: "unverifiedCompletion",
+  VERIFICATION_MUTATED_CONTENT: "snapshotOrPolicyOther",
+  VERIFICATION_SNAPSHOT_REJECTED: "snapshotOrPolicyOther",
+  ISOLATED_WORKTREE_REQUIRES_CLEAN_TREE: "snapshotOrPolicyOther",
+  GIT_INDEX_FLAGGED_PATHS: "snapshotOrPolicyOther",
+  INVALID_VERIFICATION_TIMESTAMP: "snapshotOrPolicyOther",
+  INVALID_VERIFICATION_EVIDENCE: "snapshotOrPolicyOther",
+  HUMAN_APPROVAL_REQUIRES_TTY: "snapshotOrPolicyOther",
+  INVALID_ENTITY_ID: "snapshotOrPolicyOther",
+  INVALID_VERIFY_SEED: "snapshotOrPolicyOther",
+  INVALID_MAX_VERIFY_ATTEMPTS: "snapshotOrPolicyOther",
+  INVALID_ADR_REF: "snapshotOrPolicyOther",
+};
+
+/**
+ * Window-scoped verification quality breakdown derived from `audit_events`.
+ * `tasksVerified`/`firstPassTasks`/`retryPassTasks`/`neverPassedTasks` reflect
+ * task verification timelines observed within the selected time window.
+ */
 export interface VerificationQualityStats {
   readonly tasksVerified: number;
   readonly firstPassTasks: number;
@@ -105,7 +145,7 @@ export interface VerificationQualityStats {
   readonly firstPassRatePct: number | null;
   readonly slowVerifyThresholdMs: number;
   readonly slowVerifyCount: number;
-  readonly failureCategories: VerificationFailureCategories;
+  readonly rejectionCategories: VerificationRejectionCategories;
 }
 
 export interface ApprovalInterventionStats {
@@ -735,29 +775,21 @@ export function computeScopedStatsInReadTx(
       slowVerifyCount += 1;
     }
   }
-  let staleAfterEdit = 0;
-  let protectedPathBlocked = 0;
-  let unverifiedCompletion = 0;
-  let snapshotOrPolicyOther = 0;
+  const rejectionCategories = {
+    failedVerification: 0,
+    staleAfterEdit: 0,
+    protectedPathBlocked: 0,
+    unverifiedCompletion: 0,
+    snapshotOrPolicyOther: 0,
+  };
   for (const [code, count] of Object.entries(sortedReasons)) {
-    if (code === "VERIFICATION_EVIDENCE_STALE") {
-      staleAfterEdit += count;
-    } else if (
-      code === "PROTECTED_PATH_MODIFIED" ||
-      code === "PROTECTED_PATH_UNTRACKED" ||
-      code === "PROTECTED_PATH_COMMITTED" ||
-      code === "VERIFY_CLOSURE_POLICY_DRIFT"
-    ) {
-      protectedPathBlocked += count;
-    } else if (
-      code === "VERIFICATION_REQUIRED" ||
-      code === "ACCEPTANCE_COMMAND_REQUIRED" ||
-      code === "VERIFY_ATTEMPTS_EXCEEDED"
-    ) {
-      unverifiedCompletion += count;
-    } else {
-      snapshotOrPolicyOther += count;
-    }
+    const bucket: RejectionCategoryKey = Object.prototype.hasOwnProperty.call(
+      REJECTION_CODE_CATEGORY,
+      code,
+    )
+      ? REJECTION_CODE_CATEGORY[code as VerificationGateErrorCode]
+      : "snapshotOrPolicyOther";
+    rejectionCategories[bucket] += count;
   }
   const quality: VerificationQualityStats = {
     tasksVerified,
@@ -767,13 +799,7 @@ export function computeScopedStatsInReadTx(
     firstPassRatePct,
     slowVerifyThresholdMs: SLOW_VERIFY_THRESHOLD_MS,
     slowVerifyCount,
-    failureCategories: {
-      commandFailed: verifiedFailed,
-      staleAfterEdit,
-      protectedPathBlocked,
-      unverifiedCompletion,
-      snapshotOrPolicyOther,
-    },
+    rejectionCategories,
   };
 
   // Read-only human approval intervention stats (gracefully unavailable on pre-v9 DBs).

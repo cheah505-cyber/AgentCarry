@@ -356,6 +356,69 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
         oversizeReport.findings.some((f) => f.ruleId === "DOC-02" && f.severity === "info" && f.title.includes("truncated")),
         true,
       );
+
+      // 7. Global L0 config exceeding 512 KiB also discloses truncation explicitly (both explicit and default global paths).
+      rmSync(join(repo, ".cursor", "rules"), { recursive: true, force: true });
+      const oversizeGlobal = join(tmp, "oversize-CLAUDE.md");
+      writeFileSync(oversizeGlobal, "g".repeat(600 * 1024), "utf8");
+      const oversizeGlobalReport = core.runDoctor({
+        cwd: repo,
+        homeDir: acHome,
+        memoryHostHome: fakeUserHome,
+        skipDefaultGlobalConfigs: true,
+        globalConfigPaths: [oversizeGlobal],
+      });
+      assert.equal(oversizeGlobalReport.ruleSources.truncated, true);
+      assert.equal(
+        oversizeGlobalReport.ruleSources.sources.some((s) => s.path === oversizeGlobal),
+        false,
+      );
+      assert.equal(
+        oversizeGlobalReport.findings.some((f) => f.ruleId === "DOC-02" && f.severity === "info" && f.title.includes("truncated")),
+        true,
+      );
+
+      // 8. Directory exceeding 512-entry hard cap yields identical, order-independent output (no nondeterministic partial sample).
+      const fwdRepo = join(tmp, "cap-fwd");
+      const revRepo = join(tmp, "cap-rev");
+      mkdirSync(join(fwdRepo, ".cursor", "rules"), { recursive: true });
+      mkdirSync(join(revRepo, ".cursor", "rules"), { recursive: true });
+      initTempGitRepo(fwdRepo);
+      initTempGitRepo(revRepo);
+      core.initProject({ cwd: fwdRepo, homeDir: acHome });
+      core.initProject({ cwd: revRepo, homeDir: acHome });
+      for (let i = 0; i < 600; i += 1) {
+        writeFileSync(join(fwdRepo, ".cursor", "rules", `r-${String(i).padStart(3, "0")}.mdc`), `# R${i}\n`, "utf8");
+      }
+      for (let i = 599; i >= 0; i -= 1) {
+        writeFileSync(join(revRepo, ".cursor", "rules", `r-${String(i).padStart(3, "0")}.mdc`), `# R${i}\n`, "utf8");
+      }
+      const fwdCapReport = core.runDoctor({
+        cwd: fwdRepo,
+        homeDir: acHome,
+        memoryHostHome: fakeUserHome,
+        skipDefaultGlobalConfigs: true,
+      });
+      const revCapReport = core.runDoctor({
+        cwd: revRepo,
+        homeDir: acHome,
+        memoryHostHome: fakeUserHome,
+        skipDefaultGlobalConfigs: true,
+      });
+      assert.equal(fwdCapReport.ruleSources.truncated, true);
+      assert.equal(revCapReport.ruleSources.truncated, true);
+      assert.equal(fwdCapReport.ruleSources.scopedCount, 0);
+      assert.equal(revCapReport.ruleSources.scopedCount, 0);
+      assert.deepEqual(
+        fwdCapReport.ruleSources.sources.map((s) => s.relativePath),
+        revCapReport.ruleSources.sources.map((s) => s.relativePath),
+      );
+      assert.equal(
+        fwdCapReport.findings.some(
+          (f) => f.ruleId === "DOC-02" && f.severity === "info" && f.detail.includes(".cursor/rules"),
+        ),
+        true,
+      );
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -547,14 +610,16 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
           firstPassRatePct: 33.3,
           slowVerifyThresholdMs: 10_000,
           slowVerifyCount: 0,
-          failureCategories: {
-            commandFailed: 2,
+          rejectionCategories: {
+            failedVerification: 0,
             staleAfterEdit: 1,
             protectedPathBlocked: 0,
             unverifiedCompletion: 0,
             snapshotOrPolicyOther: 0,
           },
         });
+        const rcSum = Object.values(stats.verification.quality.rejectionCategories).reduce((a, b) => a + b, 0);
+        assert.equal(rcSum, stats.verification.completeRejected);
 
         assert.deepEqual(stats.approvals, {
           available: true,
@@ -571,7 +636,7 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
         assert.match(io.out(), /Verify Time:\s+samples=4, avg=\d+ms, p50=\d+ms, p95=\d+ms, max=\d+ms/);
         assert.match(
           io.out(),
-          /Verify Qual:\s+first_pass=33\.3% \(1\/3 tasks, retry_pass=1, never_passed=1\), slow\(>10s\)=0, fail_buckets\(cmd=2, stale=1, protected=0, unverified=0, other=0\)/,
+          /Verify Qual:\s+first_pass=33\.3% \(1\/3 tasks, retry_pass=1, never_passed=1\), slow\(>10s\)=0, rej_buckets\(failed_verify=0, stale=1, protected=0, unverified=0, other=0\)/,
         );
         assert.match(io.out(), /Approvals:\s+total=4 \(approved=1, rejected=1, expired=1, pending=1\)/);
       } finally {
@@ -627,6 +692,122 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
       assert.equal(edgeStats.verification.durationStats.sampleCount, 1);
       assert.equal(edgeStats.verification.durationStats.avgMs, 250);
       assert.equal(edgeStats.verification.durationStats.maxMs, 250);
+
+      // Exhaustive rejectionCategories classification & strict conservation (`sum === completeRejected`)
+      const rejRepo = join(tmp, "rej-buckets-repo");
+      const rejHome = join(tmp, "rej-buckets-home");
+      mkdirSync(rejRepo, { recursive: true });
+      mkdirSync(rejHome, { recursive: true });
+      initTempGitRepo(rejRepo);
+      core.initProject({ cwd: rejRepo, homeDir: rejHome });
+      mkdirSync(join(rejRepo, "test"), { recursive: true });
+      writeFileSync(join(rejRepo, "test", "guard.test.ts"), "export const v = 1;\n", "utf8");
+      runGit(rejRepo, ["add", ".agentcarry/project.toml", "test/guard.test.ts"]);
+      runGit(rejRepo, ["commit", "-m", "commit manifest and protected test"]);
+      const rejBound = core.resolveBoundScope({ cwd: rejRepo, homeDir: rejHome });
+
+      // Real workflow rejections:
+      // 1) MISSING_ACCEPTANCE_COMMAND -> unverifiedCompletion
+      core.addScopedTask({
+        cwd: rejRepo,
+        homeDir: rejHome,
+        taskId: "T-REJ-NOCMD",
+        title: "No acceptance command",
+        actor: humanActor,
+      });
+      core.claimScopedTask({ cwd: rejRepo, homeDir: rejHome, taskId: "T-REJ-NOCMD", actor: humanActor });
+      assert.throws(
+        () => core.completeScopedTask({ cwd: rejRepo, homeDir: rejHome, taskId: "T-REJ-NOCMD", actor: humanActor }),
+        /MISSING_ACCEPTANCE_COMMAND|acceptanceCommand/,
+      );
+
+      // 2) VERIFICATION_FAILED -> failedVerification (separate from verification.failed!)
+      core.addScopedTask({
+        cwd: rejRepo,
+        homeDir: rejHome,
+        taskId: "T-REJ-FAIL",
+        title: "Failed verify task",
+        acceptanceCommand: "node -e \"process.exit(1)\"",
+        actor: humanActor,
+      });
+      core.claimScopedTask({ cwd: rejRepo, homeDir: rejHome, taskId: "T-REJ-FAIL", actor: humanActor });
+      core.verifyScopedTask({ cwd: rejRepo, homeDir: rejHome, taskId: "T-REJ-FAIL", actor: humanActor });
+      assert.throws(
+        () => core.completeScopedTask({ cwd: rejRepo, homeDir: rejHome, taskId: "T-REJ-FAIL", actor: humanActor }),
+        /verification failed/,
+      );
+
+      // 3) PROTECTED_PATH_DIRTY -> protectedPathBlocked
+      core.addScopedTask({
+        cwd: rejRepo,
+        homeDir: rejHome,
+        taskId: "T-REJ-PROT",
+        title: "Protected dirty task",
+        acceptanceCommand: "node -e \"require('node:fs').statSync('test/guard.test.ts')\"",
+        actor: humanActor,
+      });
+      core.claimScopedTask({ cwd: rejRepo, homeDir: rejHome, taskId: "T-REJ-PROT", actor: humanActor });
+      core.verifyScopedTask({ cwd: rejRepo, homeDir: rejHome, taskId: "T-REJ-PROT", actor: humanActor });
+      writeFileSync(join(rejRepo, "test", "guard.test.ts"), "export const v = 2;\n", "utf8");
+      assert.throws(
+        () => core.completeScopedTask({ cwd: rejRepo, homeDir: rejHome, taskId: "T-REJ-PROT", actor: humanActor }),
+        /unexpected dirty test\/config path/,
+      );
+
+      // 4) Seed VERIFICATION_ATTEMPTS_EXCEEDED + VERIFICATION_EVIDENCE_STALE + CORRUPT_PAYLOAD events directly
+      const rejDb = core.openNodeSqliteAdapter(rejBound.dbPath);
+      try {
+        const nowIso = new Date().toISOString();
+        const insertRej = `INSERT INTO audit_events (
+          event_id, workspace_id, project_id, scope_id, entity_type, entity_id, entity_revision,
+          event_type, actor_type, actor_id, source_origin, payload_json, after_json, content_hash, created_at
+        ) VALUES (?, ?, ?, ?, 'task', 'T-REJ-SEED', 1, 'task.complete_rejected', 'human', 'human:tester', 'test', ?, NULL, ?, ?)`;
+        rejDb.run(insertRej, [
+          "evt_rej_attempts",
+          "local-default",
+          rejBound.projectId,
+          rejBound.scopeId,
+          JSON.stringify({ reasonCode: "VERIFICATION_ATTEMPTS_EXCEEDED" }),
+          "hash_rej_attempts",
+          nowIso,
+        ]);
+        rejDb.run(insertRej, [
+          "evt_rej_stale",
+          "local-default",
+          rejBound.projectId,
+          rejBound.scopeId,
+          JSON.stringify({ reasonCode: "VERIFICATION_EVIDENCE_STALE" }),
+          "hash_rej_stale",
+          nowIso,
+        ]);
+        rejDb.run(insertRej, [
+          "evt_rej_corrupt",
+          "local-default",
+          rejBound.projectId,
+          rejBound.scopeId,
+          "{not-json",
+          "hash_rej_corrupt",
+          nowIso,
+        ]);
+      } finally {
+        rejDb.close();
+      }
+
+      const rejStats = core.getScopedStats({ cwd: rejRepo, homeDir: rejHome });
+      assert.equal(rejStats.verification.failed, 1);
+      assert.equal(rejStats.verification.completeRejected, 6);
+      assert.deepEqual(rejStats.verification.quality.rejectionCategories, {
+        failedVerification: 1,
+        staleAfterEdit: 1,
+        protectedPathBlocked: 1,
+        unverifiedCompletion: 2,
+        snapshotOrPolicyOther: 1,
+      });
+      const rejBucketSum = Object.values(rejStats.verification.quality.rejectionCategories).reduce(
+        (a, b) => a + b,
+        0,
+      );
+      assert.equal(rejBucketSum, rejStats.verification.completeRejected);
 
       // Pre-v9 legacy DB without approval_requests table (and legacy missing-column table) must stay read-only and degrade gracefully
       const legacyRepo = join(tmp, "legacy-repo");
