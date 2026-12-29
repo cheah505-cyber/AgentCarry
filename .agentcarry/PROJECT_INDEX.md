@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=28fec93907e8d3871e5691c420254f4f9e4771696cfe2efa62a8505e6178bc55 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=e9c78026cb34c5aecd79a1df77da7a871a36518cc9d6912b46be49f24f2c1d49 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -22,8 +22,8 @@
 - [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_eaa251bd-7c75-4bba-865b-64cbb10a254d` (from: `cli:local`)
-- next_first_action: Wait for Round-2 dual-blind PROC-01 PASS on audited_range=58dfa83944d336dc4f56b749d30c649c7950333c..66023bef3116efdf3db5587fa3458a91c7df290a and 66023be CI green, then archive PROC-01 card and package v1.6.4 release.
+- handoff_id: `hoff_4d238d58-d09d-4fe1-bb81-c4695d5a0550` (from: `cli:local`)
+- next_first_action: Confirm 50b17ab Windows CI job finishes green (3/4 already PASS; runtime code identical to 4/4 PASS 66023be); optionally create GitHub Release notes for v1.6.4 or collect user feedback.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
