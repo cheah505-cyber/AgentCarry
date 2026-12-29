@@ -8,11 +8,13 @@ import {
   claimScopedTask,
   cancelScopedTask,
   completeScopedTask,
+  computeManifestClosurePolicyDigest,
   extractControlledAuditDetails,
   getScopedTaskLog,
   listProjectTasksAcrossRefs,
   listScopedHandoffs,
   listScopedTasks,
+  readExistingManifest,
   resolveBoundScope,
   resumeScopedTask,
   saveScopedHandoff,
@@ -54,6 +56,55 @@ function formatScopeApprovalDetails(scope: BoundScopeResolution): readonly strin
     `project=${sanitizeTerminalInline(scope.slug)} (${sanitizeTerminalInline(scope.projectId)})`,
     `scope=${sanitizeTerminalInline(scope.scopeId)} (${sanitizeTerminalInline(scope.gitRef)})`,
   ];
+}
+
+function captureManifestClosureApprovalSnapshot(worktreePath: string): {
+  readonly digest: string;
+  readonly detailLines: readonly string[];
+} {
+  const manifest = readExistingManifest(worktreePath)?.manifest;
+  const digest = computeManifestClosurePolicyDigest(manifest);
+  const inputPaths = manifest?.verifyInputPaths ?? [];
+  const runtimeProbes = manifest?.verifyRuntimeProbes ?? [];
+  const detailLines: string[] = [`verify_closure_digest=${digest.slice(0, 16)}`];
+  if (inputPaths.length > 0) {
+    const sample = inputPaths.slice(0, 5).map(sanitizeTerminalInline).join(", ");
+    detailLines.push(
+      `verify_input_paths=${sample}${inputPaths.length > 5 ? ` (+${inputPaths.length - 5} more)` : ""}`,
+    );
+  }
+  if (runtimeProbes.length > 0) {
+    detailLines.push(
+      `verify_runtime_probes=${runtimeProbes.map(sanitizeTerminalInline).join(", ")}`,
+    );
+  }
+  return { digest, detailLines };
+}
+
+function verifyPostApprovalClosureUnchanged(args: {
+  readonly commandLabel: string;
+  readonly worktreePath: string;
+  readonly expectedDigest: string;
+  readonly io: CliIo;
+}): boolean {
+  let liveDigest: string;
+  try {
+    liveDigest = computeManifestClosurePolicyDigest(
+      readExistingManifest(args.worktreePath)?.manifest,
+    );
+  } catch (error) {
+    args.io.stderr(
+      `${args.commandLabel} failed: unable to re-verify manifest closure after approval (${sanitizeCliErrorMessage((error as Error).message)}).\n`,
+    );
+    return false;
+  }
+  if (liveDigest !== args.expectedDigest) {
+    args.io.stderr(
+      `${args.commandLabel} failed: .agentcarry/project.toml verify_input_paths or verify_runtime_probes changed during approval (expected closure ${args.expectedDigest.slice(0, 16)}, observed ${liveDigest.slice(0, 16)}). Re-run to approve the updated closure policy.\n`,
+    );
+    return false;
+  }
+  return true;
 }
 
 function verifyPostApprovalScopeUnchanged(args: {
@@ -666,7 +717,7 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
           ...(ev.isolatedWorktree ? ["  Isolated: true (detached worktree)"] : []),
           ...(result.absentInputPaths.length > 0
             ? [
-                `  Absent:  ${result.absentInputPaths.length} verify_input_paths entry/entries not found on disk (${result.absentInputPaths.slice(0, 5).join(", ")}${result.absentInputPaths.length > 5 ? ", ..." : ""})`,
+                `  Absent:  ${result.absentInputPaths.length} verify_input_paths entry/entries not found on disk (${result.absentInputPaths.slice(0, 5).map(sanitizeTerminalInline).join(", ")}${result.absentInputPaths.length > 5 ? ", ..." : ""})`,
               ]
             : []),
           ...(result.record.baselineGitHeadSha === null
@@ -923,6 +974,8 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
 
     let preloadedAddScope: BoundScopeResolution | undefined;
     let addBaselineHead: string | undefined;
+    let addClosureDigest: string | undefined;
+    let addClosureDetails: readonly string[] = [];
     let validatedAdrRef: string | undefined;
     if (parsed.values["human-approved-policy"] === true) {
       const addPreSecrets = scanFieldsForSecrets({
@@ -963,6 +1016,9 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
           return 1;
         }
       }
+      let addClosureSnapshot:
+        | ReturnType<typeof captureManifestClosureApprovalSnapshot>
+        | undefined;
       try {
         preloadedAddScope = resolveBoundScope({
           ...(typeof parsed.values.cwd === "string" ? { cwd: parsed.values.cwd } : {}),
@@ -970,6 +1026,9 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
         });
         if (typeof parsed.values.acceptance === "string") {
           addBaselineHead = readLiveGitHeadSha(preloadedAddScope.worktreePath);
+          addClosureSnapshot = captureManifestClosureApprovalSnapshot(
+            preloadedAddScope.worktreePath,
+          );
         }
         if (typeof parsed.values["adr-ref"] === "string") {
           // Validate now so a parked ticket can never create an ADR ref the direct path would reject.
@@ -982,6 +1041,8 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
         io.stderr(`ac task add failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`);
         return 1;
       }
+      addClosureDigest = addClosureSnapshot?.digest;
+      addClosureDetails = addClosureSnapshot?.detailLines ?? [];
     }
 
     const actor = buildCliActor({
@@ -1000,6 +1061,7 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
             ? [`allowed_protected_paths=${validatedAllowedProtectedPaths.map(sanitizeTerminalInline).join(", ")}`]
             : []),
           ...(addBaselineHead !== undefined ? [`baseline_git_head=${addBaselineHead}`] : []),
+          ...addClosureDetails,
           ...(typeof parsed.values.id === "string" ? [`task_id=${sanitizeTerminalInline(parsed.values.id)}`] : []),
           ...(validatedAdrRef !== undefined ? [`adr_ref=${sanitizeTerminalInline(validatedAdrRef)}`] : []),
         ],
@@ -1013,6 +1075,9 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
             : {}),
           ...(maxVerifyAttempts !== undefined ? { maxVerifyAttempts } : {}),
           ...(addBaselineHead !== undefined ? { defaultBaselineGitHeadSha: addBaselineHead } : {}),
+          ...(addClosureDigest !== undefined
+            ? { policyManifestClosureDigest: addClosureDigest }
+            : {}),
           ...(validatedAllowedProtectedPaths !== undefined
             ? { allowedProtectedPaths: validatedAllowedProtectedPaths }
             : rawAllowedProtectedPaths.length > 0
@@ -1052,6 +1117,19 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
       return 1;
     }
 
+    if (
+      preloadedAddScope !== undefined &&
+      addClosureDigest !== undefined &&
+      !verifyPostApprovalClosureUnchanged({
+        commandLabel: "ac task add",
+        worktreePath: preloadedAddScope.worktreePath,
+        expectedDigest: addClosureDigest,
+        io,
+      })
+    ) {
+      return 1;
+    }
+
     try {
       const result = addScopedTask({
         ...(preloadedAddScope !== undefined ? { boundScope: preloadedAddScope } : {}),
@@ -1065,6 +1143,9 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
           : {}),
         ...(maxVerifyAttempts !== undefined ? { maxVerifyAttempts } : {}),
         ...(addBaselineHead !== undefined ? { defaultBaselineGitHeadSha: addBaselineHead } : {}),
+        ...(addClosureDigest !== undefined
+          ? { policyManifestClosureDigest: addClosureDigest }
+          : {}),
         ...(validatedAllowedProtectedPaths !== undefined
           ? { allowedProtectedPaths: validatedAllowedProtectedPaths }
           : rawAllowedProtectedPaths.length > 0
@@ -1497,15 +1578,17 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
       preloadedTask.baselineGitHeadSha === null &&
       preloadedTask.status === "ready";
     let liveHeadForPrompt: string | undefined;
-    if (refreshBaseline || shouldAutoAnchorBaseline) {
-      try {
+    let policyClosureSnapshot: ReturnType<typeof captureManifestClosureApprovalSnapshot>;
+    try {
+      if (refreshBaseline || shouldAutoAnchorBaseline) {
         liveHeadForPrompt = readLiveGitHeadSha(preloadedScope.worktreePath);
-      } catch (error) {
-        io.stderr(
-          `ac task set-policy failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`,
-        );
-        return 1;
       }
+      policyClosureSnapshot = captureManifestClosureApprovalSnapshot(preloadedScope.worktreePath);
+    } catch (error) {
+      io.stderr(
+        `ac task set-policy failed: ${sanitizeCliErrorMessage((error as Error).message)}\n`,
+      );
+      return 1;
     }
 
     const actor = buildCliActor({
@@ -1545,6 +1628,7 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
                     `baseline_git_head=(none; preserved on ${preloadedTask.status} legacy task — pass --refresh-baseline after reviewing prior commits to anchor)`,
                   ]
                 : []),
+          ...policyClosureSnapshot.detailLines,
         ],
         // Non-TTY callers park exactly these parameters; nothing is re-derived at approval time.
         pendingPayload: {
@@ -1562,6 +1646,7 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
           ...(shouldAutoAnchorBaseline && liveHeadForPrompt !== undefined
             ? { defaultBaselineGitHeadSha: liveHeadForPrompt }
             : {}),
+          policyManifestClosureDigest: policyClosureSnapshot.digest,
           ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
         },
       },
@@ -1590,6 +1675,17 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
       return 1;
     }
 
+    if (
+      !verifyPostApprovalClosureUnchanged({
+        commandLabel: "ac task set-policy",
+        worktreePath: preloadedScope.worktreePath,
+        expectedDigest: policyClosureSnapshot.digest,
+        io,
+      })
+    ) {
+      return 1;
+    }
+
     try {
       const result = setScopedTaskPolicy({
         boundScope: preloadedScope,
@@ -1606,6 +1702,7 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
           : shouldAutoAnchorBaseline && liveHeadForPrompt !== undefined
             ? { defaultBaselineGitHeadSha: liveHeadForPrompt }
             : {}),
+        policyManifestClosureDigest: policyClosureSnapshot.digest,
         actor,
         ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
       });

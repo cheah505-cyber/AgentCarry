@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=68d804f3eb5fb316c924193f2b70dbc79df6cc3263ab717981d9ad284a3f7a16 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=93638957909a64328dcdf450b7f58ccdf46a9db8c68f66a96316d9a809ba6aef -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -22,8 +22,8 @@
 - [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_76bdfb9c-c38c-463f-89f0-0266d521e76c` (from: `cli:local`)
-- next_first_action: 1) Run GPT/Kimi dual-blind review on docs/reviews/2026-12-29-monorepo-dir-scope-review-card.md; 2) Before any release, run PROC-01 dual-blind code audit on 9e41803..77e9a21 (touches src/core/verify/* & CLI error surfaces).
+- handoff_id: `hoff_a68295a7-d7f9-4632-b1d8-906d43e71f9a` (from: `cli:local`)
+- next_first_action: Run PROC-01 dual-blind code audit on 9e41803..171bbf3 via docs/reviews/2026-12-29-v163-proc01-code-audit-card.md (GPT + Kimi), adjudicate findings, then prepare release.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`

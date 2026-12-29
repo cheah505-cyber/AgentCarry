@@ -34,7 +34,7 @@
   - **反篡改验收机制**：
     - 可通过 `ac verify <id> --isolated-worktree` 在独立临时 Git worktree 中运行验收（该模式隔离检出目录，不提供操作系统级沙箱）；
     - `VERIFICATION_MUTATED_CONTENT` 在测试运行期间检测到仓库内容被修改时直接判失败；
-    - 拦截隐藏 Git 索引标志（`skip-worktree` / `assume-unchanged`）及未解决的 gitlink 合并冲突以防止对快照隐藏改动（含 `skip-worktree` 标志的 sparse-checkout 工作树在 `ac verify` 下当前严格 fail-closed，正式验收请在完整非稀疏 worktree/clone 中执行），并支持 `--seed` 确定性复播记录。
+    - 拦截隐藏 Git 索引标志（`skip-worktree` / `assume-unchanged`）、未解决的 gitlink 合并冲突，以及非 UTF-8、含反斜杠或盘符前缀的脏文件名以防快照漏检或解析歧义（含 `skip-worktree` 标志的 sparse-checkout 工作树在 `ac verify` 下当前严格 fail-closed，正式验收请在完整非稀疏 worktree/clone 中执行），并支持 `--seed` 确定性复播记录。
     - **Monorepo 实战边界与工作流（`M5` + `L1`/`L4` + `SP1`）**：每个 `(clone, worktree, gitRef)` 维持单一权威 `scope_id` 与全工作树 `contentTreeDigest`（验收命令可按包局部执行，但证据不局部失明，防跨包与根配置篡改稀释）。跨包改动用 `ac prime --path` / `--changed`（L2 候选匹配上限解耦至 512）分发规则；多 Agent 并行使用独立 `git worktree`（先提交根 `.agentcarry/project.toml` 并在各 worktree 运行 `ac init`，不并发执行项目级 `hibernate`/`wake`）；gitignored 输入用 `verify_input_paths` 声明精确仓库相对路径（拒绝 `*?[]{}` 通配符；配置非空 `verify_input_paths` 时 `--isolated-worktree` 严格拒绝）。跨生态锁文件与工作区清单（`Cargo.lock`、`uv.lock`、`poetry.lock`、`go.sum`、`pnpm-workspace.yaml`、`go.work` 等）在根目录及嵌套子包均受保护。
   - **脱敏失败诊断与安全输出投影（`ac verify`）**：在截断前对完整 `stdout`/`stderr` 流执行安全投影——整块脱敏 PEM 私钥与高置信度密钥、剥离终端转义/Bidi/不可见字符并做 fail-closed 二次复扫——同时以首尾平衡窗口保留关键根因（落库 ≤1024 UTF-8 字节；CLI 失败摘录 ≤60 行 / ≤4096 字节且 `stderr` 不饿死 `stdout`）。`ac verify --json` 默认省略原始 `stdout`/`stderr`（需原始流可显式加 `--show-output`）。
   - **结单复核与拒绝审计**：请求结单时（`ac task done` / `carry_task_done`），AgentCarry 重新核对工作树快照、基线到 `HEAD` 的已提交受保护路径差异与命令摘要。证据缺失、受保护文件变脏（`PROTECTED_PATH_DIRTY`）、未授权已提交受保护路径（`PROTECTED_PATH_COMMITTED`）或证据过期（`VERIFICATION_EVIDENCE_STALE`）均阻止结单；验收门禁拒绝会记录审计事件，记录失败时明确报告。

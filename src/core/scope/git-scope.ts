@@ -419,7 +419,7 @@ export function collectChangedWorktreePaths(
         env: buildSanitizedGitEnv(),
         timeout: GIT_TIMEOUT_MS,
         killSignal: "SIGKILL",
-        maxBuffer: 4 * 1024 * 1024,
+        maxBuffer: 32 * 1024 * 1024,
         stdio: ["ignore", "pipe", "pipe"],
       },
     );

@@ -271,23 +271,31 @@ export function generateProvenanceTrailer(
       );
     }
 
-    const anchoredClosureDigest = getAnchoredTaskPolicyClosureDigest(
-      store,
-      bound.projectId,
-      bound.scopeId,
-      task.taskId,
-    );
-    if (anchoredClosureDigest !== null) {
-      const currentClosureDigest = computeManifestClosurePolicyDigest(
-        readExistingManifest(bound.worktreePath)?.manifest,
+    try {
+      const anchoredClosureDigest = getAnchoredTaskPolicyClosureDigest(
+        store,
+        bound.projectId,
+        bound.scopeId,
+        task.taskId,
       );
-      if (currentClosureDigest !== anchoredClosureDigest) {
-        return buildResult(
-          false,
-          "unverified",
-          "Manifest verify_input_paths or verify_runtime_probes drifted since human policy approval",
+      if (anchoredClosureDigest !== null) {
+        const currentClosureDigest = computeManifestClosurePolicyDigest(
+          readExistingManifest(bound.worktreePath)?.manifest,
         );
+        if (currentClosureDigest !== anchoredClosureDigest) {
+          return buildResult(
+            false,
+            "unverified",
+            "Manifest verify_input_paths or verify_runtime_probes drifted since human policy approval",
+          );
+        }
       }
+    } catch {
+      return buildResult(
+        false,
+        "unverified",
+        "Unable to verify manifest closure policy (manifest invalid or closure anchor corrupted)",
+      );
     }
 
     let liveSnapshot: ReturnType<typeof computeWorktreeContentSnapshot>;

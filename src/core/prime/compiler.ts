@@ -25,7 +25,10 @@ import {
   computeBestGlobMatchSpecificity,
   normalizeTargetRelPath,
 } from "../memory/path-glob.js";
-import { selectChangedWorktreePathsFromStatus } from "../scope/git-scope.js";
+import {
+  collectChangedWorktreePaths,
+  selectChangedWorktreePathsFromStatus,
+} from "../scope/git-scope.js";
 import {
   RECOVERY_PROBE_DEFAULT_TIMEOUT_MS,
   evaluateRecoverySnapshot,
@@ -189,6 +192,8 @@ export interface PrimeScopeOptions {
   readonly scopedL2TokenBudget?: number;
   readonly focusTaskId?: string;
   readonly includeL2DiscoveryHint?: boolean;
+  /** Optional override for the recovery probe timeout budget (ms); defaults to 2000ms. */
+  readonly recoveryProbeTimeoutMs?: number;
 }
 
 export type ScopedL2RulesPageErrorCode =
@@ -1412,7 +1417,8 @@ export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult 
   // Run read-only filesystem and Git probes outside the SQLite read transaction so slow
   // filesystems never hold WAL read snapshots across subprocesses.
   const staticRoutes = discoverStaticRoutePointers(bound.worktreePath);
-  const probeDeadlineMs = performance.now() + RECOVERY_PROBE_DEFAULT_TIMEOUT_MS;
+  const probeTimeoutMs = options.recoveryProbeTimeoutMs ?? RECOVERY_PROBE_DEFAULT_TIMEOUT_MS;
+  const probeDeadlineMs = performance.now() + probeTimeoutMs;
   const dirtyStatusHolder: { sample: DirtyStatusRawSample | null } = { sample: null };
   const liveProbe = probeWorktreeRecoveryFingerprint(bound.worktreePath, scope.gitRef, {
     deadlineMs: probeDeadlineMs,
@@ -1427,18 +1433,24 @@ export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult 
   });
 
   if (useChangedFromProbe) {
+    // Decouple L2 rule-matching candidate recall cap from legacy 64-path display cap so
+    // cross-package monorepo edits do not silently drop tail-alphabet package rules.
+    const l2CandidateCap = Math.max(maxPaths, MAX_CHANGED_L2_MATCH_PATHS);
     const sample = dirtyStatusHolder.sample;
     if (sample !== null && sample.ok && sample.raw !== null) {
-      // Decouple L2 rule-matching candidate recall cap from legacy 64-path display cap so
-      // cross-package monorepo edits do not silently drop tail-alphabet package rules.
-      const l2CandidateCap = Math.max(maxPaths, MAX_CHANGED_L2_MATCH_PATHS);
       const changed = selectChangedWorktreePathsFromStatus(sample.raw, l2CandidateCap);
       targetPaths = changed.paths;
       truncatedPathCount = changed.truncatedCount;
       skippedPathCount = changed.skippedCount ?? 0;
     } else {
-      const reason = sample?.failure ?? "probe_timeout";
-      changedPathsDegradedReason = `git status --porcelain failed/timed out: ${reason.slice(0, 120)}`;
+      // If the 2s shared recovery probe timed out or failed before status finished,
+      // fall back to the dedicated 5s git-status collector so L2 rule recall never
+      // silently drops (DEC-07).
+      const fallback = collectChangedWorktreePaths(bound.worktreePath, l2CandidateCap);
+      targetPaths = fallback.paths;
+      truncatedPathCount = fallback.truncatedCount;
+      skippedPathCount = fallback.skippedCount ?? 0;
+      changedPathsDegradedReason = fallback.degradedReason;
     }
   }
 

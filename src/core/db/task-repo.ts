@@ -390,7 +390,10 @@ export class TaskRepository {
           ...(input.actor.actorType === "human" &&
           acceptanceCommand !== null &&
           input.policyManifestClosureDigest
-            ? { policyManifestClosureDigest: input.policyManifestClosureDigest }
+            ? {
+                policyClosureAnchorVersion: 1,
+                policyManifestClosureDigest: input.policyManifestClosureDigest,
+              }
             : {}),
         },
         now,
@@ -1270,7 +1273,10 @@ export class TaskRepository {
             ? { allowedProtectedPathCount: allowedProtectedPaths.length }
             : {}),
           ...(input.policyManifestClosureDigest
-            ? { policyManifestClosureDigest: input.policyManifestClosureDigest }
+            ? {
+                policyClosureAnchorVersion: 1,
+                policyManifestClosureDigest: input.policyManifestClosureDigest,
+              }
             : {}),
         },
         now,

@@ -139,27 +139,46 @@ function assertSnapshotDeadline(budget: SnapshotWorkBudget): void {
   }
 }
 
+function remainingSnapshotBudgetMs(budget: SnapshotWorkBudget, capMs: number): number {
+  const remaining = Math.floor(budget.deadlineMs - performance.now());
+  if (remaining <= 0) {
+    assertSnapshotDeadline(budget);
+  }
+  return Math.max(1, Math.min(capMs, remaining));
+}
+
 function runGitBuffer(
   worktreePath: string,
   args: readonly string[],
   maxBuffer = GIT_SMALL_MAX_BUFFER,
+  budget?: SnapshotWorkBudget,
 ): Buffer {
+  const timeout = budget
+    ? remainingSnapshotBudgetMs(budget, GIT_SNAPSHOT_TIMEOUT_MS)
+    : GIT_SNAPSHOT_TIMEOUT_MS;
   return execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "gc.auto=0", ...args], {
     cwd: worktreePath,
     env: buildSanitizedGitEnv(),
-    timeout: GIT_SNAPSHOT_TIMEOUT_MS,
+    timeout,
     killSignal: "SIGKILL",
     maxBuffer,
     stdio: ["ignore", "pipe", "pipe"],
   });
 }
 
-function tryRunGitUtf8(worktreePath: string, args: readonly string[]): string | null {
+function tryRunGitUtf8(
+  worktreePath: string,
+  args: readonly string[],
+  budget?: SnapshotWorkBudget,
+): string | null {
   try {
-    return runGitBuffer(worktreePath, args, GIT_SMALL_MAX_BUFFER)
+    return runGitBuffer(worktreePath, args, GIT_SMALL_MAX_BUFFER, budget)
       .toString("utf8")
       .replace(/\r?\n$/, "");
-  } catch {
+  } catch (error) {
+    if (error instanceof VerificationGateError) {
+      throw error;
+    }
     return null;
   }
 }
@@ -167,14 +186,15 @@ function tryRunGitUtf8(worktreePath: string, args: readonly string[]): string | 
 function readOptionalConfigDigest(
   worktreePath: string,
   relativePath: string,
-  scratch?: Buffer,
+  budget: SnapshotWorkBudget,
 ): string {
+  assertSnapshotDeadline(budget);
   try {
     const hashed = hashRegularFileUnderRoot(
       worktreePath,
       relativePath,
       MAX_CONFIG_HASH_BYTES,
-      { allowEmpty: true, ...(scratch ? { scratch } : {}) },
+      { allowEmpty: true, scratch: budget.scratch, deadlineMs: budget.deadlineMs },
     );
     return hashed.contentSha256;
   } catch (error) {
@@ -360,11 +380,13 @@ export function parseLsFilesVerboseStageZ(raw: Buffer): ParsedGitIndexInspection
  */
 function inspectGitIndexAndGitlinks(
   worktreePath: string,
+  budget: SnapshotWorkBudget,
 ): Array<{ readonly path: string; readonly gitlinkSha: string }> {
   const raw = runGitBuffer(
     worktreePath,
     ["ls-files", "-v", "--stage", "-z"],
     GIT_LS_FILES_MAX_BUFFER,
+    budget,
   );
   const parsed = parseLsFilesVerboseStageZ(raw);
   if (parsed.flaggedPathCount > 0) {
@@ -469,6 +491,7 @@ function fingerprintWorktreePath(
     const hashed = hashRegularFileUnderRoot(worktreePath, relPath, maxForThisFile, {
       allowEmpty: true,
       scratch: budget.scratch,
+      deadlineMs: budget.deadlineMs,
     });
     budget.remainingBytes -= hashed.size;
     return { path: relPath, status, kind: "file", digest: hashed.contentSha256 };
@@ -480,8 +503,12 @@ function fingerprintWorktreePath(
   );
 }
 
-function resolveSubmoduleGitRef(submodulePath: string, headSha: string): string {
-  const sym = tryRunGitUtf8(submodulePath, ["symbolic-ref", "--quiet", "HEAD"]);
+function resolveSubmoduleGitRef(
+  submodulePath: string,
+  headSha: string,
+  budget: SnapshotWorkBudget,
+): string {
+  const sym = tryRunGitUtf8(submodulePath, ["symbolic-ref", "--quiet", "HEAD"], budget);
   if (sym && sym.length > 0) {
     return sym;
   }
@@ -499,7 +526,7 @@ function readEcosystemLockDigests(
     if (!existsSync(absPath)) {
       continue;
     }
-    const digest = readOptionalConfigDigest(worktreePath, relPath, budget.scratch);
+    const digest = readOptionalConfigDigest(worktreePath, relPath, budget);
     if (digest !== "ABSENT") {
       digests[relPath] = digest;
     }
@@ -566,6 +593,7 @@ function fingerprintDirectoryClosure(
         const hashed = hashRegularFileUnderRoot(worktreePath, childRel, maxForThisFile, {
           allowEmpty: true,
           scratch: budget.scratch,
+          deadlineMs: budget.deadlineMs,
         });
         budget.remainingBytes -= hashed.size;
         entries.push({ path: childRel, kind: "file", digest: hashed.contentSha256 });
@@ -619,6 +647,7 @@ function fingerprintManifestInputClosure(
       const hashed = hashRegularFileUnderRoot(worktreePath, relPath, maxForThisFile, {
         allowEmpty: true,
         scratch: budget.scratch,
+        deadlineMs: budget.deadlineMs,
       });
       budget.remainingBytes -= hashed.size;
       results.push({ path: relPath, kind: "file", digest: hashed.contentSha256 });
@@ -632,20 +661,36 @@ function fingerprintManifestInputClosure(
   return results;
 }
 
-function probeRuntimeVersions(probes: readonly string[]): Record<string, string> {
+function probeRuntimeVersions(
+  probes: readonly string[],
+  budget: SnapshotWorkBudget,
+): Record<string, string> {
   const digests: Record<string, string> = {};
   for (const bin of probes) {
+    const timeout = remainingSnapshotBudgetMs(budget, RUNTIME_PROBE_TIMEOUT_MS);
     const args = RUNTIME_PROBE_ARGS[bin] ?? ["--version"];
     try {
       const res = spawnSync(bin, args, {
         cwd: tmpdir(),
         shell: false,
         encoding: "utf8",
-        timeout: RUNTIME_PROBE_TIMEOUT_MS,
+        timeout,
+        killSignal: "SIGKILL",
         maxBuffer: 64 * 1024,
         stdio: ["ignore", "pipe", "pipe"],
       });
-      if (res.error || res.status !== 0) {
+      if (res.error) {
+        const errCode = (res.error as NodeJS.ErrnoException).code;
+        if (errCode === "ETIMEDOUT") {
+          assertSnapshotDeadline(budget);
+        }
+        digests[bin] = "ABSENT";
+        continue;
+      }
+      if (res.signal) {
+        assertSnapshotDeadline(budget);
+      }
+      if (res.status !== 0) {
         digests[bin] = "ABSENT";
         continue;
       }
@@ -654,7 +699,10 @@ function probeRuntimeVersions(probes: readonly string[]): Record<string, string>
         .map((line) => line.trim())
         .find((line) => line.length > 0);
       digests[bin] = combined ? combined.slice(0, 128) : "UNKNOWN";
-    } catch {
+    } catch (error) {
+      if (error instanceof VerificationGateError) {
+        throw error;
+      }
       digests[bin] = "ABSENT";
     }
   }
@@ -675,13 +723,14 @@ function computeWorktreeContentSnapshotInternal(
     );
   }
 
-  const gitlinks = inspectGitIndexAndGitlinks(worktreePath);
+  const gitlinks = inspectGitIndexAndGitlinks(worktreePath, budget);
 
-  const gitHeadSha = readLiveGitHeadSha(worktreePath);
+  const gitHeadSha = readLiveGitHeadShaInternal(worktreePath, budget);
   const porcelainRaw = runGitBuffer(
     worktreePath,
     ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
     GIT_STATUS_MAX_BUFFER,
+    budget,
   );
   const parsed = parsePorcelainZ(porcelainRaw);
 
@@ -714,8 +763,8 @@ function computeWorktreeContentSnapshotInternal(
       });
       continue;
     }
-    const subHead = readLiveGitHeadSha(subAbsPath);
-    const subRef = resolveSubmoduleGitRef(subAbsPath, subHead);
+    const subHead = readLiveGitHeadShaInternal(subAbsPath, budget);
+    const subRef = resolveSubmoduleGitRef(subAbsPath, subHead, budget);
     const subSnap = computeWorktreeContentSnapshotInternal(subAbsPath, subRef, depth + 1, budget);
     submoduleEntries.push({
       path: link.path,
@@ -732,6 +781,7 @@ function computeWorktreeContentSnapshotInternal(
       worktreePath,
       ["diff", "--no-ext-diff", "--no-color", "--binary", "--staged"],
       GIT_DIFF_BINARY_MAX_BUFFER,
+      budget,
     ),
   );
   assertSnapshotDeadline(budget);
@@ -740,18 +790,19 @@ function computeWorktreeContentSnapshotInternal(
       worktreePath,
       ["diff", "--no-ext-diff", "--no-color", "--binary"],
       GIT_DIFF_BINARY_MAX_BUFFER,
+      budget,
     ),
   );
   const manifestDigest = readOptionalConfigDigest(
     worktreePath,
     getManifestRelativePath(),
-    budget.scratch,
+    budget,
   );
-  const packageJsonDigest = readOptionalConfigDigest(worktreePath, "package.json", budget.scratch);
+  const packageJsonDigest = readOptionalConfigDigest(worktreePath, "package.json", budget);
   const nodeModulesLockDigest = readOptionalConfigDigest(
     worktreePath,
     "node_modules/.package-lock.json",
-    budget.scratch,
+    budget,
   );
   const ecosystemLockDigests = readEcosystemLockDigests(worktreePath, budget);
 
@@ -772,7 +823,7 @@ function computeWorktreeContentSnapshotInternal(
       );
     }
     if (manifest?.verifyRuntimeProbes && manifest.verifyRuntimeProbes.length > 0) {
-      runtimeDigests = probeRuntimeVersions(manifest.verifyRuntimeProbes);
+      runtimeDigests = probeRuntimeVersions(manifest.verifyRuntimeProbes, budget);
     }
   }
 
@@ -817,6 +868,13 @@ function wrapSnapshotError(error: unknown): never {
     throw error;
   }
   if (error instanceof UnsafeFileError) {
+    if (error.code === "DEADLINE_EXCEEDED") {
+      throw new VerificationGateError(
+        "VERIFICATION_SNAPSHOT_REJECTED",
+        "Refusing worktree snapshot: snapshot computation exceeded time budget.",
+        { snapshotFailureReason: "SNAPSHOT_DEADLINE_EXCEEDED" },
+      );
+    }
     const safeReason =
       error.code === "FILE_TOO_LARGE"
         ? "Refusing worktree snapshot: file or cumulative dirty content exceeded safety size budget. Commit large artifacts cleanly or run on a clean tree."
@@ -866,11 +924,13 @@ function wrapSnapshotError(error: unknown): never {
 export function computeWorktreeContentSnapshot(
   worktreePath: string,
   gitRef: string,
+  options?: { readonly workBudgetMs?: number },
 ): WorktreeContentSnapshot {
+  const workBudgetMs = options?.workBudgetMs ?? SNAPSHOT_WORK_DEADLINE_MS;
   const budget: SnapshotWorkBudget = {
     remainingBytes: MAX_TOTAL_FINGERPRINT_BYTES,
     scratch: Buffer.allocUnsafe(SNAPSHOT_SCRATCH_BYTES),
-    deadlineMs: performance.now() + SNAPSHOT_WORK_DEADLINE_MS,
+    deadlineMs: performance.now() + workBudgetMs,
   };
   try {
     return computeWorktreeContentSnapshotInternal(worktreePath, gitRef, 0, budget);
@@ -879,18 +939,24 @@ export function computeWorktreeContentSnapshot(
   }
 }
 
-/**
- * Reads the live Git HEAD commit SHA in `worktreePath`, returning `"UNBORN"` ONLY
- * when Git confirms a valid working tree whose symbolic `HEAD` points to an unborn
- * branch. Fails closed on timeouts, spawn failures, corrupted repos, or non-repos.
- */
-export function readLiveGitHeadSha(worktreePath: string): string {
+function readLiveGitHeadShaInternal(
+  worktreePath: string,
+  budget?: SnapshotWorkBudget,
+): string {
   let insideWorkTree: string;
   try {
-    insideWorkTree = runGitBuffer(worktreePath, ["rev-parse", "--is-inside-work-tree"])
+    insideWorkTree = runGitBuffer(
+      worktreePath,
+      ["rev-parse", "--is-inside-work-tree"],
+      GIT_SMALL_MAX_BUFFER,
+      budget,
+    )
       .toString("utf8")
       .trim();
   } catch (error) {
+    if (error instanceof VerificationGateError) {
+      throw error;
+    }
     throw new VerificationGateError(
       "INVALID_VERIFICATION_EVIDENCE",
       "Unable to inspect Git repository state while reading live HEAD",
@@ -907,13 +973,21 @@ export function readLiveGitHeadSha(worktreePath: string): string {
   try {
     // Use HEAD^{commit} so a branch ref pointing to a missing/dangling Git object fails closed
     // instead of returning an unresolvable SHA.
-    const head = runGitBuffer(worktreePath, ["rev-parse", "--verify", "HEAD^{commit}"])
+    const head = runGitBuffer(
+      worktreePath,
+      ["rev-parse", "--verify", "HEAD^{commit}"],
+      GIT_SMALL_MAX_BUFFER,
+      budget,
+    )
       .toString("utf8")
       .replace(/\r?\n$/, "");
     if (head.length > 0) {
       return head;
     }
   } catch (error) {
+    if (error instanceof VerificationGateError) {
+      throw error;
+    }
     const errObj = error as
       | { status?: number | null; code?: string; killed?: boolean }
       | undefined;
@@ -933,17 +1007,33 @@ export function readLiveGitHeadSha(worktreePath: string): string {
     // whose target ref does not yet exist (`show-ref --verify --quiet` exits with status 1).
     let sym = "";
     try {
-      sym = runGitBuffer(worktreePath, ["symbolic-ref", "--quiet", "HEAD"])
+      sym = runGitBuffer(
+        worktreePath,
+        ["symbolic-ref", "--quiet", "HEAD"],
+        GIT_SMALL_MAX_BUFFER,
+        budget,
+      )
         .toString("utf8")
         .trim();
-    } catch {
+    } catch (symErr) {
+      if (symErr instanceof VerificationGateError) {
+        throw symErr;
+      }
       sym = "";
     }
     if (sym.startsWith("refs/heads/")) {
       try {
-        runGitBuffer(worktreePath, ["show-ref", "--verify", "--quiet", sym]);
+        runGitBuffer(
+          worktreePath,
+          ["show-ref", "--verify", "--quiet", sym],
+          GIT_SMALL_MAX_BUFFER,
+          budget,
+        );
         // Ref exists yet `rev-parse --verify HEAD` failed -> corrupt ref; fail closed.
       } catch (showRefErr) {
+        if (showRefErr instanceof VerificationGateError) {
+          throw showRefErr;
+        }
         const showErr = showRefErr as
           | { status?: number | null; code?: string; killed?: boolean }
           | undefined;
@@ -958,6 +1048,15 @@ export function readLiveGitHeadSha(worktreePath: string): string {
     "INVALID_VERIFICATION_EVIDENCE",
     "Unable to resolve live Git HEAD or unborn symbolic ref",
   );
+}
+
+/**
+ * Reads the live Git HEAD commit SHA in `worktreePath`, returning `"UNBORN"` ONLY
+ * when Git confirms a valid working tree whose symbolic `HEAD` points to an unborn
+ * branch. Fails closed on timeouts, spawn failures, corrupted repos, or non-repos.
+ */
+export function readLiveGitHeadSha(worktreePath: string): string {
+  return readLiveGitHeadShaInternal(worktreePath);
 }
 
 /**

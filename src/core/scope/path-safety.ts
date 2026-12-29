@@ -288,8 +288,18 @@ function hashBoundedBytesFromFd(
   fd: number,
   filePath: string,
   maxBytes: number,
-  options: { readonly allowEmpty?: boolean; readonly scratch?: Buffer } = {},
+  options: {
+    readonly allowEmpty?: boolean;
+    readonly scratch?: Buffer;
+    readonly deadlineMs?: number;
+  } = {},
 ): RegularFileHashResult {
+  if (options.deadlineMs !== undefined && performance.now() >= options.deadlineMs) {
+    throw new UnsafeFileError(
+      "DEADLINE_EXCEEDED",
+      `Hashing "${filePath}" exceeded snapshot time budget`,
+    );
+  }
   const statBefore = fstatSync(fd);
   if (!statBefore.isFile()) {
     throw new UnsafeFileError("INVALID_FILE_TYPE", `Expected a regular file at "${filePath}"`);
@@ -312,6 +322,12 @@ function hashBoundedBytesFromFd(
   let totalRead = 0;
 
   while (true) {
+    if (options.deadlineMs !== undefined && performance.now() >= options.deadlineMs) {
+      throw new UnsafeFileError(
+        "DEADLINE_EXCEEDED",
+        `Hashing "${filePath}" exceeded snapshot time budget`,
+      );
+    }
     const remainingAllowed = maxBytes - totalRead + 1;
     const toRead = Math.min(scratch.length, remainingAllowed);
     const bytesRead = readSync(fd, scratch, 0, toRead, null);
@@ -338,7 +354,8 @@ function hashBoundedBytesFromFd(
     statAfter.dev !== statBefore.dev ||
     statAfter.ino !== statBefore.ino ||
     statAfter.size !== totalRead ||
-    statAfter.mtimeMs !== statBefore.mtimeMs
+    statAfter.mtimeMs !== statBefore.mtimeMs ||
+    statAfter.ctimeMs !== statBefore.ctimeMs
   ) {
     throw new UnsafeFileError(
       "FILE_MUTATED_DURING_READ",
@@ -522,10 +539,17 @@ export function hashRegularFileUnderRoot(
   options: {
     readonly allowEmpty?: boolean;
     readonly scratch?: Buffer;
+    readonly deadlineMs?: number;
     /** Optional hook used strictly by white-box TOCTOU tests between pre-check and open. */
     readonly onBeforeOpenForTest?: () => void;
   } = {},
 ): RegularFileHashResult {
+  if (options.deadlineMs !== undefined && performance.now() >= options.deadlineMs) {
+    throw new UnsafeFileError(
+      "DEADLINE_EXCEEDED",
+      `Hashing "${relativeTarget}" exceeded snapshot time budget`,
+    );
+  }
   if (!isAbsolute(authorizedRootPath)) {
     throw new PathEscapeError(`Authorized root must be absolute: "${authorizedRootPath}"`);
   }

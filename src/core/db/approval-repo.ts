@@ -36,9 +36,12 @@ import {
   type ResolveApprovalRequestInput,
   type TaskPriority,
 } from "./types.js";
-import { validateAdrRefUnderWorktree } from "../verify/policy.js";
+import { VerificationGateError, validateAdrRefUnderWorktree } from "../verify/policy.js";
+import { computeManifestClosurePolicyDigest, readExistingManifest } from "../scope/manifest.js";
 import type { MemoryRepository } from "./memory-repo.js";
 import type { TaskRepository } from "./task-repo.js";
+
+const APPROVAL_HEX_SHA256_RE = /^[0-9a-f]{64}$/;
 
 /** Unambiguous alphabet: no I/O/0/1 so short codes survive verbal/terminal transcription. */
 const SHORT_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -400,6 +403,7 @@ const ALLOWED_PAYLOAD_KEYS: Readonly<Record<ApprovalAction, ReadonlySet<string>>
     "acceptanceCommand",
     "maxVerifyAttempts",
     "defaultBaselineGitHeadSha",
+    "policyManifestClosureDigest",
     "allowedProtectedPaths",
     "discoveredFromTaskId",
     "adrRef",
@@ -413,6 +417,7 @@ const ALLOWED_PAYLOAD_KEYS: Readonly<Record<ApprovalAction, ReadonlySet<string>>
     "maxVerifyAttempts",
     "baselineGitHeadSha",
     "defaultBaselineGitHeadSha",
+    "policyManifestClosureDigest",
     "allowedProtectedPaths",
     "idempotencyKey",
   ]),
@@ -552,6 +557,16 @@ export function validateApprovalPayloadForAction(
         "at least one of acceptanceCommand, allowedProtectedPaths, or maxVerifyAttempts is required",
       );
     }
+    if (
+      payload.policyManifestClosureDigest !== undefined &&
+      (typeof payload.policyManifestClosureDigest !== "string" ||
+        !APPROVAL_HEX_SHA256_RE.test(payload.policyManifestClosureDigest))
+    ) {
+      failApprovalPayload(
+        action,
+        '"policyManifestClosureDigest" must be a 64-character lowercase hex SHA-256 digest',
+      );
+    }
     return;
   }
 
@@ -580,6 +595,16 @@ export function validateApprovalPayloadForAction(
     }
     if (expectedRev === undefined && approvalRev === undefined) {
       failApprovalPayload(action, '"approvalRevision" or "expectedRevision" is required');
+    }
+    if (
+      payload.policyManifestClosureDigest !== undefined &&
+      (typeof payload.policyManifestClosureDigest !== "string" ||
+        !APPROVAL_HEX_SHA256_RE.test(payload.policyManifestClosureDigest))
+    ) {
+      failApprovalPayload(
+        action,
+        '"policyManifestClosureDigest" must be a 64-character lowercase hex SHA-256 digest',
+      );
     }
     return;
   }
@@ -1856,13 +1881,29 @@ export function executeApprovalAction(
       const acceptanceCommand = p.optString("acceptanceCommand");
       const maxVerifyAttempts = p.optNumber("maxVerifyAttempts");
       const defaultBaselineGitHeadSha = p.optString("defaultBaselineGitHeadSha");
+      const approvedClosureDigest = p.optString("policyManifestClosureDigest");
       const allowedProtectedPaths = p.optStringArray("allowedProtectedPaths");
       const discoveredFromTaskId = p.optString("discoveredFromTaskId");
       const adrRef = p.optString("adrRef");
       const idempotencyKey = p.optString("idempotencyKey");
-      if (adrRef !== undefined) {
+      let effectiveClosureDigest: string | undefined;
+      if (adrRef !== undefined || acceptanceCommand !== undefined) {
         const boundScope = deps.core.requireScope(projectId, taskScopeId());
-        validateAdrRefUnderWorktree(boundScope.worktreePath, adrRef);
+        if (adrRef !== undefined) {
+          validateAdrRefUnderWorktree(boundScope.worktreePath, adrRef);
+        }
+        if (acceptanceCommand !== undefined) {
+          const liveClosureDigest = computeManifestClosurePolicyDigest(
+            readExistingManifest(boundScope.worktreePath)?.manifest,
+          );
+          if (approvedClosureDigest !== undefined && liveClosureDigest !== approvedClosureDigest) {
+            throw new VerificationGateError(
+              "VERIFY_CLOSURE_POLICY_DRIFT",
+              "Approval rejected: .agentcarry/project.toml verify_input_paths or verify_runtime_probes changed after the approval request was created. Re-submit the request to approve the updated closure policy.",
+            );
+          }
+          effectiveClosureDigest = approvedClosureDigest ?? liveClosureDigest;
+        }
       }
       const result = deps.tasks.createTask({
         projectId,
@@ -1873,6 +1914,9 @@ export function executeApprovalAction(
         ...(acceptanceCommand !== undefined ? { acceptanceCommand } : {}),
         ...(maxVerifyAttempts !== undefined ? { maxVerifyAttempts } : {}),
         ...(defaultBaselineGitHeadSha !== undefined ? { defaultBaselineGitHeadSha } : {}),
+        ...(effectiveClosureDigest !== undefined
+          ? { policyManifestClosureDigest: effectiveClosureDigest }
+          : {}),
         ...(allowedProtectedPaths !== undefined ? { allowedProtectedPaths } : {}),
         ...(discoveredFromTaskId !== undefined ? { discoveredFromTaskId } : {}),
         ...(adrRef !== undefined ? { adrRef } : {}),
@@ -1892,8 +1936,20 @@ export function executeApprovalAction(
       const maxVerifyAttempts = p.optNumberOrNull("maxVerifyAttempts");
       const baselineGitHeadSha = p.optStringOrNull("baselineGitHeadSha");
       const defaultBaselineGitHeadSha = p.optString("defaultBaselineGitHeadSha");
+      const approvedClosureDigest = p.optString("policyManifestClosureDigest");
       const allowedProtectedPaths = p.optStringArray("allowedProtectedPaths");
       const idempotencyKey = p.optString("idempotencyKey");
+      const boundScope = deps.core.requireScope(projectId, taskScopeId());
+      const liveClosureDigest = computeManifestClosurePolicyDigest(
+        readExistingManifest(boundScope.worktreePath)?.manifest,
+      );
+      if (approvedClosureDigest !== undefined && liveClosureDigest !== approvedClosureDigest) {
+        throw new VerificationGateError(
+          "VERIFY_CLOSURE_POLICY_DRIFT",
+          `Approval rejected: .agentcarry/project.toml verify_input_paths or verify_runtime_probes changed after the approval request for task ${taskId} was created. Re-submit the request to approve the updated closure policy.`,
+        );
+      }
+      const effectiveClosureDigest = approvedClosureDigest ?? liveClosureDigest;
       const result = deps.tasks.setTaskAcceptancePolicy({
         projectId,
         scopeId: taskScopeId(),
@@ -1905,6 +1961,7 @@ export function executeApprovalAction(
         ...(maxVerifyAttempts !== undefined ? { maxVerifyAttempts } : {}),
         ...(baselineGitHeadSha !== undefined ? { baselineGitHeadSha } : {}),
         ...(defaultBaselineGitHeadSha !== undefined ? { defaultBaselineGitHeadSha } : {}),
+        policyManifestClosureDigest: effectiveClosureDigest,
         ...(allowedProtectedPaths !== undefined ? { allowedProtectedPaths } : {}),
         ...(idempotencyKey !== undefined ? { idempotencyKey } : {}),
         actor,

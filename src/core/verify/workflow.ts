@@ -18,6 +18,7 @@ import {
 import { sortTasksDeterministically } from "../prime/compiler.js";
 import { resolveBoundScope, type BoundScopeResolution } from "../scope/init.js";
 import {
+  ManifestError,
   computeManifestClosurePolicyDigest,
   readExistingManifest,
 } from "../scope/manifest.js";
@@ -181,14 +182,28 @@ export function showScopedHandoff(options: {
 const HEX_SHA256_RE = /^[0-9a-f]{64}$/;
 
 function readCurrentManifestClosurePolicyDigest(worktreePath: string): string {
-  const existing = readExistingManifest(worktreePath);
-  return computeManifestClosurePolicyDigest(existing?.manifest);
+  try {
+    const existing = readExistingManifest(worktreePath);
+    return computeManifestClosurePolicyDigest(existing?.manifest);
+  } catch (error) {
+    if (error instanceof ManifestError) {
+      throw new VerificationGateError(
+        "VERIFICATION_SNAPSHOT_REJECTED",
+        "Verification blocked: .agentcarry/project.toml is invalid or unreadable.",
+        { snapshotFailureReason: error.code },
+      );
+    }
+    throw error;
+  }
 }
 
 /**
  * Extracts the latest human-approved manifest closure policy digest recorded in
  * immutable `audit_events` for a task (zero-migration anchor protecting `--local-only`
  * ignored manifests against pre-verify stripping of `verify_input_paths` / `verify_runtime_probes`).
+ * Enforces monotonic non-downgrade: once a task has any anchored human policy event, a newer
+ * human policy event missing or corrupting the anchor fails closed rather than silently falling
+ * back to legacy-task exemption.
  */
 export function getAnchoredTaskPolicyClosureDigest(
   store: AgentCarryStore,
@@ -197,6 +212,7 @@ export function getAnchoredTaskPolicyClosureDigest(
   taskId: string,
 ): string | null {
   const events = store.listScopeAuditEvents(projectId, scopeId, taskId);
+  let sawLatestHumanPolicyEvent = false;
   for (let i = events.length - 1; i >= 0; i -= 1) {
     const ev = events[i]!;
     if (
@@ -205,15 +221,47 @@ export function getAnchoredTaskPolicyClosureDigest(
     ) {
       continue;
     }
-    if (!ev.payloadJson) {
-      return null;
+    let parsed: Record<string, unknown> | null = null;
+    if (ev.payloadJson) {
+      try {
+        const raw = JSON.parse(ev.payloadJson) as unknown;
+        if (raw && typeof raw === "object" && !Array.isArray(raw)) {
+          parsed = raw as Record<string, unknown>;
+        }
+      } catch {
+        throw new VerificationGateError(
+          "VERIFY_CLOSURE_POLICY_DRIFT",
+          `Verification blocked: human policy audit metadata for task ${taskId} is malformed. Re-anchor with: ac task set-policy ${taskId} --acceptance "<cmd>" --human-approved-policy`,
+        );
+      }
     }
-    try {
-      const parsed = JSON.parse(ev.payloadJson) as { policyManifestClosureDigest?: unknown } | null;
-      const digest = parsed?.policyManifestClosureDigest;
-      return typeof digest === "string" && HEX_SHA256_RE.test(digest) ? digest : null;
-    } catch {
-      return null;
+    const hasAnchorMarker =
+      parsed !== null &&
+      (Object.prototype.hasOwnProperty.call(parsed, "policyClosureAnchorVersion") ||
+        Object.prototype.hasOwnProperty.call(parsed, "policyManifestClosureDigest"));
+    const digest = parsed?.policyManifestClosureDigest;
+    const validDigest = typeof digest === "string" && HEX_SHA256_RE.test(digest) ? digest : null;
+
+    if (!sawLatestHumanPolicyEvent) {
+      sawLatestHumanPolicyEvent = true;
+      if (validDigest !== null) {
+        return validDigest;
+      }
+      if (hasAnchorMarker) {
+        throw new VerificationGateError(
+          "VERIFY_CLOSURE_POLICY_DRIFT",
+          `Verification blocked: human policy closure anchor for task ${taskId} is missing or malformed. Re-anchor with: ac task set-policy ${taskId} --acceptance "<cmd>" --human-approved-policy`,
+        );
+      }
+      // Latest event has no anchor marker; scan older human policy events to reject downgrade.
+      continue;
+    }
+
+    if (hasAnchorMarker || validDigest !== null) {
+      throw new VerificationGateError(
+        "VERIFY_CLOSURE_POLICY_DRIFT",
+        `Verification blocked: human policy closure anchor for task ${taskId} was dropped by a newer unanchored policy event. Re-anchor with: ac task set-policy ${taskId} --acceptance "<cmd>" --human-approved-policy`,
+      );
     }
   }
   return null;
@@ -249,6 +297,8 @@ export interface AddScopedTaskOptions extends ScopedCommandBaseOptions {
   readonly baselineGitHeadSha?: string;
   /** Runtime-captured default baseline excluded from idempotency fingerprint so v7/v8 retries stay idempotent. */
   readonly defaultBaselineGitHeadSha?: string;
+  /** Pre-approval frozen closure digest verified against live manifest before committing. */
+  readonly policyManifestClosureDigest?: string;
   readonly discoveredFromTaskId?: string;
   readonly adrRef?: string;
 }
@@ -276,10 +326,24 @@ export function addScopedTask(
           ? readLiveGitHeadSha(bound.worktreePath)
           : undefined;
 
-  const policyManifestClosureDigest =
-    options.acceptanceCommand !== undefined && actor.actorType === "human"
-      ? readCurrentManifestClosurePolicyDigest(bound.worktreePath)
-      : undefined;
+  let policyManifestClosureDigest: string | undefined;
+  if (options.acceptanceCommand !== undefined && actor.actorType === "human") {
+    const liveClosureDigest = readCurrentManifestClosurePolicyDigest(bound.worktreePath);
+    if (options.policyManifestClosureDigest !== undefined) {
+      if (
+        !HEX_SHA256_RE.test(options.policyManifestClosureDigest) ||
+        options.policyManifestClosureDigest !== liveClosureDigest
+      ) {
+        throw new VerificationGateError(
+          "VERIFY_CLOSURE_POLICY_DRIFT",
+          "Policy approval rejected: .agentcarry/project.toml verify_input_paths or verify_runtime_probes changed during approval. Re-run to approve the updated closure policy.",
+        );
+      }
+      policyManifestClosureDigest = options.policyManifestClosureDigest;
+    } else {
+      policyManifestClosureDigest = liveClosureDigest;
+    }
+  }
 
   const { db, store } = openWritableStore(bound);
   try {
@@ -873,6 +937,8 @@ export interface SetScopedTaskPolicyOptions extends ScopedCommandBaseOptions {
   readonly baselineGitHeadSha?: string | null;
   /** Pre-approval baseline anchored only when the task previously had no baselineGitHeadSha. */
   readonly defaultBaselineGitHeadSha?: string;
+  /** Pre-approval frozen closure digest verified against live manifest before committing. */
+  readonly policyManifestClosureDigest?: string;
 }
 
 export function setScopedTaskPolicy(
@@ -920,10 +986,24 @@ export function setScopedTaskPolicy(
       existing.status === "ready"
         ? (options.defaultBaselineGitHeadSha ?? readLiveGitHeadSha(bound.worktreePath))
         : undefined;
-    const policyManifestClosureDigest =
-      actor.actorType === "human"
-        ? readCurrentManifestClosurePolicyDigest(bound.worktreePath)
-        : undefined;
+    let policyManifestClosureDigest: string | undefined;
+    if (actor.actorType === "human") {
+      const liveClosureDigest = readCurrentManifestClosurePolicyDigest(bound.worktreePath);
+      if (options.policyManifestClosureDigest !== undefined) {
+        if (
+          !HEX_SHA256_RE.test(options.policyManifestClosureDigest) ||
+          options.policyManifestClosureDigest !== liveClosureDigest
+        ) {
+          throw new VerificationGateError(
+            "VERIFY_CLOSURE_POLICY_DRIFT",
+            `Policy approval rejected: .agentcarry/project.toml verify_input_paths or verify_runtime_probes changed during approval for task ${existing.taskId}. Re-run to approve the updated closure policy.`,
+          );
+        }
+        policyManifestClosureDigest = options.policyManifestClosureDigest;
+      } else {
+        policyManifestClosureDigest = liveClosureDigest;
+      }
+    }
     const result = store.setTaskAcceptancePolicy({
       projectId: bound.projectId,
       scopeId: bound.scopeId,

@@ -125,6 +125,9 @@ export function generateProjectId(): string {
   return `ac_proj_${randomUUID().replace(/-/g, "")}`;
 }
 
+const UNSAFE_VERIFY_INPUT_CONTROL_OR_BIDI_RE =
+  /[\u0000-\u001f\u007f-\u009f\u2028\u2029\u202a-\u202e\u2066-\u2069\u200e\u200f\u061c]/;
+
 export function validateVerifyInputPaths(paths: readonly string[]): string[] {
   if (paths.length > MAX_VERIFY_INPUT_PATHS) {
     throw new ManifestError(
@@ -138,6 +141,12 @@ export function validateVerifyInputPaths(paths: readonly string[]): string[] {
       throw new ManifestError(
         "INVALID_VERIFY_INPUT_PATHS",
         "verify_input_paths entries must be strings",
+      );
+    }
+    if (UNSAFE_VERIFY_INPUT_CONTROL_OR_BIDI_RE.test(raw)) {
+      throw new ManifestError(
+        "INVALID_VERIFY_INPUT_PATHS",
+        "verify_input_paths entries must not contain control or bidirectional override characters",
       );
     }
     const trimmed = raw.trim().replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
