@@ -45,6 +45,8 @@ import {
   computeAcBuildDigest,
   extractProviderUsage,
   runOpenAiCompatibleAgent,
+  runPromptCacheProbe,
+  summarizePromptCacheTurns,
 } from "./openai-compatible-runner.mjs";
 import { isAcPrimeCommand, parseVisiblePrimeOutput } from "./trace-utils.mjs";
 import { analyzeTrace, scorePreparedRun } from "./verifier.mjs";
@@ -2280,7 +2282,7 @@ async function main() {
     }
     checks.push("PASS negative_probes (all 9 failure/tampering/bleed/stale/conflict cases + control handoff fairness verified)");
 
-    // 4. Usage extractor compatibility check (OpenAI + DeepSeek)
+    // 4. Usage extractor compatibility check (OpenAI + DeepSeek + Anthropic + Gemini + provider_omitted)
     const uOpenAi = extractProviderUsage({
       prompt_tokens: 500,
       completion_tokens: 100,
@@ -2292,10 +2294,59 @@ async function main() {
       completion_tokens: 100,
       total_tokens: 600,
       prompt_cache_hit_tokens: 300,
+      prompt_cache_miss_tokens: 200,
+    });
+    const uAnthropic = extractProviderUsage({
+      input_tokens: 800,
+      output_tokens: 120,
+      cache_read_input_tokens: 600,
+      cache_creation_input_tokens: 200,
+    });
+    const uGemini = extractProviderUsage({
+      prompt_tokens: 1000,
+      completion_tokens: 50,
+      cached_content_token_count: 750,
+    });
+    const uOmitted = extractProviderUsage({
+      prompt_tokens: 500,
+      completion_tokens: 100,
+      total_tokens: 600,
     });
     assert.equal(uOpenAi.cachedTokens, 250);
+    assert.equal(uOpenAi.cacheField, "prompt_tokens_details.cached_tokens");
+    assert.equal(uOpenAi.cacheTelemetryStatus, "reported");
     assert.equal(uDeepSeek.cachedTokens, 300);
-    checks.push("PASS provider_usage_parser (OpenAI cached_tokens + DeepSeek prompt_cache_hit_tokens)");
+    assert.equal(uDeepSeek.cacheMissTokens, 200);
+    assert.equal(uDeepSeek.cacheField, "prompt_cache_hit_tokens");
+    assert.equal(uAnthropic.cachedTokens, 600);
+    assert.equal(uAnthropic.cacheCreationTokens, 200);
+    assert.equal(uAnthropic.cacheField, "cache_read_input_tokens");
+    assert.equal(uGemini.cachedTokens, 750);
+    assert.equal(uGemini.cacheField, "cached_content_token_count");
+    assert.equal(uOmitted.cachedTokens, 0);
+    assert.equal(uOmitted.cacheField, null);
+    assert.equal(uOmitted.cacheTelemetryStatus, "provider_omitted");
+
+    const turnSummary = summarizePromptCacheTurns([
+      { turn: 1, ...uOpenAi, cachedTokens: 0 },
+      { turn: 2, ...uDeepSeek },
+      { turn: 3, ...uGemini },
+    ]);
+    assert.equal(turnSummary.cacheTelemetryStatus, "reported");
+    assert.equal(turnSummary.warmTurns, 2);
+    assert.equal(turnSummary.warmPromptTokens, 1500);
+    assert.equal(turnSummary.warmCachedTokens, 1050);
+    assert.equal(turnSummary.warmTurnCacheHitRatePct, 70);
+    const omittedSummary = summarizePromptCacheTurns([
+      { turn: 1, ...uOmitted },
+      { turn: 2, ...uOmitted },
+    ]);
+    assert.equal(omittedSummary.cacheTelemetryStatus, "provider_omitted");
+    assert.equal(omittedSummary.cacheHitRatePct, null);
+    assert.equal(omittedSummary.warmTurnCacheHitRatePct, null);
+    checks.push(
+      "PASS provider_usage_parser (OpenAI + DeepSeek + Anthropic + Gemini + provider_omitted + warm-turn hit rate)",
+    );
 
     // 5. Loopback HTTP OpenAI-compatible runner end-to-end contract test
     await runApiLoopbackContractTest(rootDir);
@@ -2344,6 +2395,12 @@ async function main() {
     runFourCellGateSentinel(rootDir);
     checks.push("PASS four_cell_gate (V0/V0 exit 0, oldPassNewFail>=1 hard-blocks with exit 1)");
 
+    // 12. Direct-API prompt-cache telemetry probe loopback sentinel (real `ac prime` static prefix vs volatile control + omitted mode)
+    await runPromptCacheProbeLoopbackSentinel();
+    checks.push(
+      "PASS prompt_cache_probe_loopback (real ac prime stable prefix warm hit delta >60pp vs volatile header, provider_omitted honest null, zero key leak)",
+    );
+
     process.stdout.write(
       [
         "# AgentCarry P1a Benchmark Self-Test Summary",
@@ -2356,6 +2413,122 @@ async function main() {
     );
   } finally {
     rmSync(rootDir, { recursive: true, force: true });
+  }
+}
+
+async function runPromptCacheProbeLoopbackSentinel() {
+  const seenSystemPrefixes = new Set();
+  let mode = "prefix_cache";
+  const secretKey = "synthetic-loopback-api-key-never-logged";
+
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      assert.equal(req.headers.authorization, `Bearer ${secretKey}`);
+      const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      const sysMsg = String(body.messages?.[0]?.content ?? "");
+      const userMsg = String(body.messages?.[1]?.content ?? "");
+      const sysTokens = Math.max(100, Math.ceil(sysMsg.length / 4));
+      const userTokens = Math.max(20, Math.ceil(userMsg.length / 4));
+      const promptTokens = sysTokens + userTokens;
+      const completionTokens = 8;
+
+      let usage;
+      if (mode === "provider_omitted") {
+        usage = {
+          prompt_tokens: promptTokens,
+          completion_tokens: completionTokens,
+          total_tokens: promptTokens + completionTokens,
+        };
+      } else {
+        const hit = seenSystemPrefixes.has(sysMsg);
+        seenSystemPrefixes.add(sysMsg);
+        const cachedTokens = hit ? Math.floor(sysTokens * 0.95) : 0;
+        // Alternate OpenAI and DeepSeek response shapes across requests to prove mixed parsing.
+        usage =
+          seenSystemPrefixes.size % 2 === 1
+            ? {
+                prompt_tokens: promptTokens,
+                completion_tokens: completionTokens,
+                total_tokens: promptTokens + completionTokens,
+                prompt_tokens_details: { cached_tokens: cachedTokens },
+              }
+            : {
+                prompt_tokens: promptTokens,
+                completion_tokens: completionTokens,
+                total_tokens: promptTokens + completionTokens,
+                prompt_cache_hit_tokens: cachedTokens,
+                prompt_cache_miss_tokens: promptTokens - cachedTokens,
+              };
+      }
+
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          id: "chatcmpl-cache-probe",
+          choices: [
+            {
+              index: 0,
+              finish_reason: "stop",
+              message: { role: "assistant", content: "OK" },
+            },
+          ],
+          usage,
+        }),
+      );
+    });
+  });
+
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  try {
+    const addr = server.address();
+    const baseUrl = `http://127.0.0.1:${addr.port}/v1/chat/completions`;
+
+    // 1. Prefix-cache active mode: ac-stable-prefix gets high warm-turn hit rate; volatile-prefix-control gets 0%.
+    const report = await runPromptCacheProbe({
+      provider: "custom",
+      model: "loopback-cache-sim",
+      baseUrl,
+      apiKey: secretKey,
+      turns: 4,
+      minPrefixChars: 1600,
+    });
+    assert.equal(report.acPrefixStability.stableAcrossAllTurns, true);
+    assert.equal(report.acPrefixStability.uniquePrefixHashes, 1);
+    assert.equal(report.arms.acStablePrefix.infraError, null);
+    assert.equal(report.arms.volatilePrefixControl.infraError, null);
+    assert.equal(report.arms.acStablePrefix.summary.cacheTelemetryStatus, "reported");
+    assert.equal(report.arms.acStablePrefix.turnUsage[0].cachedTokens, 0);
+    assert.ok(
+      (report.arms.acStablePrefix.summary.warmTurnCacheHitRatePct ?? 0) > 60,
+      `Expected ac-stable-prefix warm hit rate > 60%, got ${report.arms.acStablePrefix.summary.warmTurnCacheHitRatePct}`,
+    );
+    assert.equal(report.arms.volatilePrefixControl.summary.warmTurnCacheHitRatePct, 0);
+    assert.ok(
+      (report.comparison.deltaWarmCacheHitRatePct ?? 0) > 60,
+      `Expected positive warm delta > 60pp, got ${report.comparison.deltaWarmCacheHitRatePct}`,
+    );
+    assert.equal(report.markdown.includes("AgentCarry Direct-API Prompt-Cache Telemetry Probe"), true);
+    assert.equal(JSON.stringify(report).includes(secretKey), false);
+    assert.equal(report.markdown.includes(secretKey), false);
+
+    // 2. Provider-omitted mode: must report honest `provider_omitted` and `null` hit rates (never fake 0%).
+    mode = "provider_omitted";
+    const omittedReport = await runPromptCacheProbe({
+      provider: "custom",
+      model: "loopback-no-cache-fields",
+      baseUrl,
+      apiKey: secretKey,
+      turns: 2,
+      minPrefixChars: 800,
+    });
+    assert.equal(omittedReport.arms.acStablePrefix.summary.cacheTelemetryStatus, "provider_omitted");
+    assert.equal(omittedReport.arms.acStablePrefix.summary.cacheHitRatePct, null);
+    assert.equal(omittedReport.arms.acStablePrefix.summary.warmTurnCacheHitRatePct, null);
+    assert.equal(omittedReport.comparison.deltaWarmCacheHitRatePct, null);
+  } finally {
+    await new Promise((resolveClose) => server.close(resolveClose));
   }
 }
 

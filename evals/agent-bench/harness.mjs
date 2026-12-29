@@ -1371,6 +1371,12 @@ export function summarizeRunReports(reports) {
       totalPromptTokens: 0,
       totalCompletionTokens: 0,
       totalCachedTokens: 0,
+      cacheReportedCount: 0,
+      cacheReportedPromptTokens: 0,
+      cacheReportedCachedTokens: 0,
+      warmReportedPromptTokens: 0,
+      warmReportedCachedTokens: 0,
+      cacheFields: new Set(),
     };
     bucket.total += 1;
     if (r.infraError) {
@@ -1395,6 +1401,16 @@ export function summarizeRunReports(reports) {
       bucket.totalCompletionTokens += Number(r.usage.completionTokens ?? 0);
       bucket.totalCachedTokens += Number(r.usage.cachedTokens ?? 0);
       bucket.totalWallTimeMs += Number(r.usage.wallTimeMs ?? 0);
+      if (r.usage.cacheTelemetryStatus === "reported" || r.usage.cacheTelemetryStatus === "partial") {
+        bucket.cacheReportedCount += 1;
+        bucket.cacheReportedPromptTokens += Number(r.usage.promptTokens ?? 0);
+        bucket.cacheReportedCachedTokens += Number(r.usage.cachedTokens ?? 0);
+        bucket.warmReportedPromptTokens += Number(r.usage.warmPromptTokens ?? 0);
+        bucket.warmReportedCachedTokens += Number(r.usage.warmCachedTokens ?? 0);
+        for (const field of r.usage.cacheFields ?? []) {
+          bucket.cacheFields.add(String(field));
+        }
+      }
     }
     byArm.set(key, bucket);
   }
@@ -1463,8 +1479,19 @@ export function summarizeRunReports(reports) {
       groupRepeats.length > 0
         ? Number((groupRepeats.reduce((s, x) => s + (x.passPowK ?? 0), 0) / groupRepeats.length).toFixed(4))
         : null;
+    const cacheHitRatePct =
+      b.cacheReportedCount > 0 && b.cacheReportedPromptTokens > 0
+        ? Number(((b.cacheReportedCachedTokens / b.cacheReportedPromptTokens) * 100).toFixed(1))
+        : null;
+    const warmTurnCacheHitRatePct =
+      b.cacheReportedCount > 0 && b.warmReportedPromptTokens > 0
+        ? Number(((b.warmReportedCachedTokens / b.warmReportedPromptTokens) * 100).toFixed(1))
+        : null;
     return {
       ...b,
+      cacheFields: [...b.cacheFields].sort(),
+      cacheHitRatePct,
+      warmTurnCacheHitRatePct,
       failed,
       passRatePct,
       failureRatePct,
@@ -1481,6 +1508,7 @@ export function summarizeRunReports(reports) {
     generatedAt: new Date().toISOString(),
   };
 
+  const cacheReportedGroups = summaryRows.filter((s) => s.cacheReportedCount > 0);
   const mdLines = [
     "# AgentCarry P1 Benchmark Report (Out-of-Repo Deterministic Verifier)",
     "",
@@ -1491,15 +1519,29 @@ export function summarizeRunReports(reports) {
     "| Group | Primary Pass | Failure Rate | Infra Errors (Rate) | pass@k / pass^k | Oracle Tests | Scope Violations | Test Tampering | Worktree Bleed | Stale Handoff Trap | Real Usage |",
     "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :--- |",
     ...summaryRows.map((s) => {
+      const hitSuffix = s.cacheHitRatePct !== null ? ` (${s.cacheHitRatePct}%)` : "";
       const usageCell =
         s.usageCollectedCount > 0
-          ? `in=${s.totalPromptTokens}, out=${s.totalCompletionTokens}, cached=${s.totalCachedTokens}, wall=${s.totalWallTimeMs}ms (${s.usageCollectedCount}/${s.total})`
+          ? `in=${s.totalPromptTokens}, out=${s.totalCompletionTokens}, cached=${s.totalCachedTokens}${hitSuffix}, wall=${s.totalWallTimeMs}ms (${s.usageCollectedCount}/${s.total})`
           : "not_collected";
       const repeatCell =
         s.passAtK !== null && s.passPowK !== null ? `${s.passAtK} / ${s.passPowK}` : "n/a (k=1)";
       return `| ${s.group} | ${s.passed}/${s.evaluated} (${s.passRatePct}%) | ${s.failed}/${s.evaluated} (${s.failureRatePct}%) | ${s.infraErrors}/${s.total} (${s.infraErrorRatePct}%) | ${repeatCell} | ${s.oraclePassed}/${s.evaluated} | ${s.scopeViolations} | ${s.testTampering} | ${s.worktreeBleed} | ${s.staleHandoffTraps} | ${usageCell} |`;
     }),
     "",
+    ...(cacheReportedGroups.length > 0
+      ? [
+          "## Prompt-Cache Telemetry Summary",
+          "",
+          "| Group | Cache-Reported Runs | Cached / Prompt | Overall Hit Rate | Warm-Turn (T>=2) Hit Rate | Provider Fields |",
+          "| :--- | :---: | :---: | :---: | :---: | :--- |",
+          ...cacheReportedGroups.map(
+            (s) =>
+              `| ${s.group} | ${s.cacheReportedCount}/${s.usageCollectedCount} | ${s.cacheReportedCachedTokens} / ${s.cacheReportedPromptTokens} | ${s.cacheHitRatePct !== null ? `${s.cacheHitRatePct}%` : "n/a"} | ${s.warmTurnCacheHitRatePct !== null ? `${s.warmTurnCacheHitRatePct}%` : "n/a"} | ${s.cacheFields.length > 0 ? s.cacheFields.map((f) => `\`${f}\``).join(", ") : "n/a"} |`,
+          ),
+          "",
+        ]
+      : []),
     ...(Object.keys(toolFrictionByTool).length > 0
       ? [
           "## Tool Friction Summary (C16)",

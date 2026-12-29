@@ -208,25 +208,135 @@ function listFilesRecursive(rootDir, baseDir = rootDir) {
   return results.sort();
 }
 
+function toFiniteNonNegNumber(value) {
+  if (value === undefined || value === null || value === "") return null;
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
 export function extractProviderUsage(rawUsage) {
   if (!rawUsage || typeof rawUsage !== "object") {
     return {
       promptTokens: 0,
       completionTokens: 0,
       cachedTokens: 0,
+      cacheCreationTokens: 0,
+      cacheMissTokens: null,
       totalTokens: 0,
+      cacheField: null,
+      cacheTelemetryStatus: "provider_omitted",
     };
   }
-  const promptTokens = Number(rawUsage.prompt_tokens ?? rawUsage.input_tokens ?? 0);
-  const completionTokens = Number(rawUsage.completion_tokens ?? rawUsage.output_tokens ?? 0);
-  const cachedTokens = Number(
-    rawUsage.prompt_tokens_details?.cached_tokens ??
-      rawUsage.prompt_cache_hit_tokens ??
-      rawUsage.cache_read_input_tokens ??
-      0,
-  );
-  const totalTokens = Number(rawUsage.total_tokens ?? promptTokens + completionTokens);
-  return { promptTokens, completionTokens, cachedTokens, totalTokens };
+  const promptTokens = toFiniteNonNegNumber(rawUsage.prompt_tokens ?? rawUsage.input_tokens) ?? 0;
+  const completionTokens =
+    toFiniteNonNegNumber(rawUsage.completion_tokens ?? rawUsage.output_tokens) ?? 0;
+
+  let cachedTokens = null;
+  let cacheField = null;
+  const openaiCached = toFiniteNonNegNumber(rawUsage.prompt_tokens_details?.cached_tokens);
+  const deepseekCached = toFiniteNonNegNumber(rawUsage.prompt_cache_hit_tokens);
+  const anthropicCached = toFiniteNonNegNumber(rawUsage.cache_read_input_tokens);
+  const geminiCached = toFiniteNonNegNumber(rawUsage.cached_content_token_count);
+
+  if (openaiCached !== null) {
+    cachedTokens = openaiCached;
+    cacheField = "prompt_tokens_details.cached_tokens";
+  } else if (deepseekCached !== null) {
+    cachedTokens = deepseekCached;
+    cacheField = "prompt_cache_hit_tokens";
+  } else if (anthropicCached !== null) {
+    cachedTokens = anthropicCached;
+    cacheField = "cache_read_input_tokens";
+  } else if (geminiCached !== null) {
+    cachedTokens = geminiCached;
+    cacheField = "cached_content_token_count";
+  }
+
+  const cacheCreationTokens = toFiniteNonNegNumber(rawUsage.cache_creation_input_tokens) ?? 0;
+  const explicitMiss = toFiniteNonNegNumber(rawUsage.prompt_cache_miss_tokens);
+  const cacheTelemetryStatus = cacheField !== null ? "reported" : "provider_omitted";
+  const resolvedCached = cachedTokens ?? 0;
+  const cacheMissTokens =
+    explicitMiss !== null
+      ? explicitMiss
+      : cacheTelemetryStatus === "reported"
+        ? Math.max(0, promptTokens - resolvedCached)
+        : null;
+  const totalTokens =
+    toFiniteNonNegNumber(rawUsage.total_tokens) ?? promptTokens + completionTokens;
+
+  return {
+    promptTokens,
+    completionTokens,
+    cachedTokens: resolvedCached,
+    cacheCreationTokens,
+    cacheMissTokens,
+    totalTokens,
+    cacheField,
+    cacheTelemetryStatus,
+  };
+}
+
+export function summarizePromptCacheTurns(turnUsageList) {
+  const turns = Array.isArray(turnUsageList) ? turnUsageList : [];
+  let reportedTurns = 0;
+  let reportedPromptTokens = 0;
+  let reportedCachedTokens = 0;
+  let totalCacheCreationTokens = 0;
+  let warmTurns = 0;
+  let warmReportedTurns = 0;
+  let warmPromptTokens = 0;
+  let warmCachedTokens = 0;
+  const fields = new Set();
+
+  for (let i = 0; i < turns.length; i += 1) {
+    const t = turns[i];
+    if (!t || typeof t !== "object") continue;
+    const isWarm = (typeof t.turn === "number" ? t.turn : i + 1) >= 2;
+    if (isWarm) warmTurns += 1;
+    totalCacheCreationTokens += Number(t.cacheCreationTokens ?? 0);
+    if (t.cacheField) fields.add(String(t.cacheField));
+    if (t.cacheTelemetryStatus === "reported") {
+      reportedTurns += 1;
+      const pt = Number(t.promptTokens ?? 0);
+      const ct = Number(t.cachedTokens ?? 0);
+      reportedPromptTokens += pt;
+      reportedCachedTokens += ct;
+      if (isWarm) {
+        warmReportedTurns += 1;
+        warmPromptTokens += pt;
+        warmCachedTokens += ct;
+      }
+    }
+  }
+
+  const cacheTelemetryStatus =
+    turns.length === 0 || reportedTurns === 0
+      ? "provider_omitted"
+      : reportedTurns === turns.length
+        ? "reported"
+        : "partial";
+  const cacheHitRatePct =
+    reportedTurns > 0 && reportedPromptTokens > 0
+      ? Number(((reportedCachedTokens / reportedPromptTokens) * 100).toFixed(1))
+      : null;
+  const warmTurnCacheHitRatePct =
+    warmReportedTurns > 0 && warmPromptTokens > 0
+      ? Number(((warmCachedTokens / warmPromptTokens) * 100).toFixed(1))
+      : null;
+
+  return {
+    cacheTelemetryStatus,
+    cacheFields: [...fields].sort(),
+    cacheReportedTurns: reportedTurns,
+    cacheCreationTokens: totalCacheCreationTokens,
+    cacheHitRatePct,
+    warmTurns,
+    warmReportedTurns,
+    warmPromptTokens,
+    warmCachedTokens,
+    warmTurnCacheHitRatePct,
+  };
 }
 
 function isSnapshotIgnored(relPath) {
@@ -669,9 +779,18 @@ export async function runOpenAiCompatibleAgent({
       promptTokens: 0,
       completionTokens: 0,
       cachedTokens: 0,
+      cacheCreationTokens: 0,
       totalTokens: 0,
       ttfbMs: 0,
       wallTimeMs: 0,
+      cacheTelemetryStatus: "provider_omitted",
+      cacheFields: [],
+      cacheHitRatePct: null,
+      warmTurns: 0,
+      warmPromptTokens: 0,
+      warmCachedTokens: 0,
+      warmTurnCacheHitRatePct: null,
+      turnUsage: [],
     };
 
     let systemContent =
@@ -791,6 +910,27 @@ export async function runOpenAiCompatibleAgent({
       usageTotals.completionTokens += turnUsage.completionTokens;
       usageTotals.cachedTokens += turnUsage.cachedTokens;
       usageTotals.totalTokens += turnUsage.totalTokens;
+      usageTotals.turnUsage.push({
+        turn,
+        promptTokens: turnUsage.promptTokens,
+        completionTokens: turnUsage.completionTokens,
+        cachedTokens: turnUsage.cachedTokens,
+        cacheCreationTokens: turnUsage.cacheCreationTokens,
+        cacheMissTokens: turnUsage.cacheMissTokens,
+        totalTokens: turnUsage.totalTokens,
+        cacheField: turnUsage.cacheField,
+        cacheTelemetryStatus: turnUsage.cacheTelemetryStatus,
+        ttfbMs: result.ttfbMs ?? 0,
+      });
+      const cacheSummary = summarizePromptCacheTurns(usageTotals.turnUsage);
+      usageTotals.cacheTelemetryStatus = cacheSummary.cacheTelemetryStatus;
+      usageTotals.cacheFields = cacheSummary.cacheFields;
+      usageTotals.cacheCreationTokens = cacheSummary.cacheCreationTokens;
+      usageTotals.cacheHitRatePct = cacheSummary.cacheHitRatePct;
+      usageTotals.warmTurns = cacheSummary.warmTurns;
+      usageTotals.warmPromptTokens = cacheSummary.warmPromptTokens;
+      usageTotals.warmCachedTokens = cacheSummary.warmCachedTokens;
+      usageTotals.warmTurnCacheHitRatePct = cacheSummary.warmTurnCacheHitRatePct;
 
       const choice = payload.choices?.[0];
       const assistantMsg = choice?.message;
@@ -871,5 +1011,307 @@ export async function runOpenAiCompatibleAgent({
     process.off("SIGINT", handleTerminationSignal);
     process.off("SIGTERM", handleTerminationSignal);
     restoreAndCleanup();
+  }
+}
+
+function buildStableReferencePadding(minPrefixChars, basePrefix) {
+  if (basePrefix.length >= minPrefixChars) return "";
+  const lines = [
+    "",
+    "### Standing Architecture Reference (Static Prefix Padding for Cache-Threshold Sampling)",
+  ];
+  let idx = 1;
+  while (basePrefix.length + lines.join("\n").length < minPrefixChars) {
+    lines.push(
+      `- REF-${String(idx).padStart(3, "0")}: Preserve transactional SQLite invariants, byte-stable static prefixes, path-scoped L2 delivery before edits, and snapshot-bound verification evidence.`,
+    );
+    idx += 1;
+  }
+  return lines.join("\n");
+}
+
+function buildVolatileHeaderForTurn(turn, runTag, nonce) {
+  return [
+    `<!-- volatile-session-header turn=${turn} run=${runTag} nonce=${nonce} -->`,
+    `# Live Session Header (Turn ${turn} / Nonce ${nonce})`,
+    "",
+  ].join("\n");
+}
+
+export function renderPromptCacheProbeMarkdown(report) {
+  const fmtPct = (v) => (v === null || v === undefined ? "n/a (omitted)" : `${v}%`);
+  const deltaStr =
+    report.comparison.deltaWarmCacheHitRatePct !== null
+      ? `${report.comparison.deltaWarmCacheHitRatePct >= 0 ? "+" : ""}${report.comparison.deltaWarmCacheHitRatePct} pp`
+      : "n/a";
+
+  const lines = [
+    "# AgentCarry Direct-API Prompt-Cache Telemetry Probe",
+    "",
+    `> Provider: \`${report.provider}\` | Model: \`${report.model}\` | Turns/Arm: ${report.turns} | Prefix Stability: ${report.acPrefixStability.uniquePrefixHashes === 1 ? `100% (1 unique hash across ${report.turns} turns)` : `${report.acPrefixStability.uniquePrefixHashes} hashes`} | Generated: ${report.measuredAt}`,
+    "",
+    "## Arm Comparison",
+    "",
+    "| Arm | Cache Telemetry | Fields | Total Prompt | Total Cached | Overall Hit Rate | Warm-Turn (T>=2) Hit Rate | Mean TTFB (ms) |",
+    "| :--- | :---: | :--- | :---: | :---: | :---: | :---: | :---: |",
+  ];
+  for (const arm of [report.arms.acStablePrefix, report.arms.volatilePrefixControl]) {
+    const meanTtfb =
+      arm.turnUsage.length > 0
+        ? Math.round(arm.turnUsage.reduce((s, t) => s + Number(t.ttfbMs ?? 0), 0) / arm.turnUsage.length)
+        : 0;
+    lines.push(
+      `| \`${arm.arm}\` | \`${arm.summary.cacheTelemetryStatus}\` | ${arm.summary.cacheFields.length > 0 ? arm.summary.cacheFields.map((f) => `\`${f}\``).join(", ") : "none"} | ${arm.totals.promptTokens} | ${arm.totals.cachedTokens} | ${fmtPct(arm.summary.cacheHitRatePct)} | ${fmtPct(arm.summary.warmTurnCacheHitRatePct)} | ${meanTtfb} |`,
+    );
+  }
+  lines.push(
+    "",
+    `- **Warm-Turn (T>=2) Cache Hit Delta (\`ac-stable-prefix\` - \`volatile-prefix-control\`)**: **${deltaStr}**`,
+    `- **AC Static Prefix SHA-256**: \`${report.acPrefixStability.staticPrefixSha256 ?? "unknown"}\``,
+    "",
+    "## Per-Turn Breakdown",
+    "",
+    "| Arm | Turn | Prompt | Cached | Creation | Completion | Hit Rate | Field | TTFB (ms) |",
+    "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :--- | :---: |",
+  );
+  for (const arm of [report.arms.acStablePrefix, report.arms.volatilePrefixControl]) {
+    for (const t of arm.turnUsage) {
+      const rate =
+        t.cacheTelemetryStatus === "reported" && t.promptTokens > 0
+          ? `${Number(((t.cachedTokens / t.promptTokens) * 100).toFixed(1))}%`
+          : "n/a";
+      lines.push(
+        `| \`${arm.arm}\` | ${t.turn} | ${t.promptTokens} | ${t.cachedTokens} | ${t.cacheCreationTokens} | ${t.completionTokens} | ${rate} | ${t.cacheField ? `\`${t.cacheField}\`` : "omitted"} | ${t.ttfbMs} |`,
+      );
+    }
+  }
+  lines.push("");
+  return lines.join("\n");
+}
+
+/**
+ * Direct-API multi-turn prompt-cache telemetry probe comparing real `ac prime` static-prefix
+ * compilation (`ac-stable-prefix`) against an equal-length volatile-header baseline
+ * (`volatile-prefix-control`) on any OpenAI-compatible provider or local loopback server.
+ */
+export async function runPromptCacheProbe({
+  provider = "openai",
+  model,
+  baseUrl,
+  apiKey,
+  turns = 4,
+  minPrefixChars = 4800,
+  temperature = 0,
+  maxTokens = 16,
+  acBinPath,
+  seed,
+}) {
+  if (!Number.isSafeInteger(turns) || turns < 2 || turns > 10) {
+    throw new Error(`Invalid --turns '${turns}': expected integer 2..10`);
+  }
+  if (!Number.isSafeInteger(minPrefixChars) || minPrefixChars < 0 || minPrefixChars > 20_000) {
+    throw new Error(`Invalid --min-prefix-chars '${minPrefixChars}': expected integer 0..20000`);
+  }
+
+  const preset = PROVIDER_PRESETS[provider] ?? null;
+  const resolvedBaseUrl = baseUrl ?? preset?.baseUrl;
+  const resolvedModel = model ?? preset?.defaultModel;
+  const resolvedApiKey = apiKey ?? (preset ? process.env[preset.apiKeyEnv] : undefined);
+
+  if (!resolvedBaseUrl) {
+    throw new Error(`Missing --base-url for provider '${provider}'`);
+  }
+  if (!resolvedModel) {
+    throw new Error(`Missing --model for provider '${provider}'`);
+  }
+  if (!resolvedApiKey) {
+    const envHint = preset ? preset.apiKeyEnv : "API_KEY";
+    throw new Error(`Missing API key for provider '${provider}'. Set environment variable ${envHint}.`);
+  }
+
+  const resolvedAcBinPath = resolve(acBinPath ?? resolveDefaultAcBinPath());
+  const probeRoot = mkdtempSync(join(tmpdir(), "ac-cache-probe-"));
+  const repoDir = join(probeRoot, "repo");
+  const acHomeDir = join(probeRoot, "ac-home");
+  const tempHomeDir = join(probeRoot, "home");
+
+  try {
+    mkdirSync(join(repoDir, "src"), { recursive: true });
+    mkdirSync(acHomeDir, { recursive: true });
+    mkdirSync(tempHomeDir, { recursive: true });
+    const cmdEnv = buildIsolatedCommandEnv({
+      homeDir: acHomeDir,
+      tempHomeDir,
+      shimBinDir: null,
+    });
+    const runGit = (args) => {
+      const r = spawnSync("git", args, { cwd: repoDir, env: cmdEnv, encoding: "utf8" });
+      if (r.status !== 0) {
+        throw new Error(`git ${args.join(" ")} failed: ${r.stderr}`);
+      }
+    };
+    const runAc = (args) => {
+      const r = spawnSync(
+        process.execPath,
+        [resolvedAcBinPath, ...args, "--cwd", repoDir, "--home", acHomeDir],
+        { cwd: repoDir, env: cmdEnv, encoding: "utf8", maxBuffer: COMMAND_MAX_BUFFER },
+      );
+      if (r.status !== 0) {
+        throw new Error(`ac ${args.join(" ")} failed: ${r.stderr || r.stdout}`);
+      }
+      return r.stdout;
+    };
+
+    runGit(["init", "-q", "-b", "main"]);
+    runGit(["config", "user.email", "cache-probe@example.com"]);
+    runGit(["config", "user.name", "Cache Probe"]);
+    writeFileSync(join(repoDir, "src", "billing.mjs"), "export const fee = 10;\n", "utf8");
+    writeFileSync(join(repoDir, "README.md"), "# Cache Probe Fixture\n", "utf8");
+    runGit(["add", "."]);
+    runGit(["commit", "-q", "-m", "initial fixture"]);
+    runAc(["init"]);
+    runGit(["add", ".agentcarry/project.toml"]);
+    runGit(["commit", "-q", "-m", "commit project manifest"]);
+
+    // Compile real `ac prime --json` payloads across evolving handoffs to mirror real sessions.
+    const primeSnapshots = [];
+    let prevHandoffId = "none";
+    for (let t = 1; t <= turns; t += 1) {
+      const saveOut = runAc([
+        "handoff",
+        "save",
+        "--done",
+        `Completed probe step ${t - 1} in src/billing.mjs`,
+        "--next",
+        `Inspect billing step ${t} and verify rounding invariant`,
+        "--expected-handoff-id",
+        prevHandoffId,
+        "--json",
+      ]);
+      const saved = JSON.parse(saveOut);
+      prevHandoffId =
+        saved.record?.handoffId ?? saved.handoff?.handoffId ?? saved.handoffId ?? prevHandoffId;
+      const primeRaw = runAc(["prime", "--path", "src/billing.mjs", "--json"]);
+      const prime = JSON.parse(primeRaw);
+      primeSnapshots.push({
+        turn: t,
+        staticPrefix: String(prime.staticPrefix ?? ""),
+        dynamicSuffix: String(prime.dynamicSuffix ?? ""),
+        staticPrefixSha256: String(prime.staticPrefixSha256 ?? ""),
+      });
+    }
+
+    const uniquePrefixHashes = new Set(primeSnapshots.map((s) => s.staticPrefixSha256));
+    const runTag = createHash("sha256")
+      .update(`${Date.now()}-${process.pid}-${Math.random()}`)
+      .digest("hex")
+      .slice(0, 12);
+
+    const runArm = async (armName) => {
+      const turnUsage = [];
+      const totals = {
+        promptTokens: 0,
+        completionTokens: 0,
+        cachedTokens: 0,
+        totalTokens: 0,
+      };
+      let infraError = null;
+      const sharedPadding = buildStableReferencePadding(
+        minPrefixChars,
+        primeSnapshots[0]?.staticPrefix ?? "",
+      );
+
+      for (const snap of primeSnapshots) {
+        const baseStatic = `${snap.staticPrefix}${sharedPadding}`;
+        const systemContent =
+          armName === "ac-stable-prefix"
+            ? baseStatic
+            : `${buildVolatileHeaderForTurn(snap.turn, runTag, `${runTag}-t${snap.turn}`)}${baseStatic}`;
+        const userContent = `${snap.dynamicSuffix}\n\nReply with exactly OK-${snap.turn}.`;
+        const requestBody = {
+          model: resolvedModel,
+          temperature,
+          max_tokens: maxTokens,
+          messages: [
+            { role: "system", content: systemContent },
+            { role: "user", content: userContent },
+          ],
+          ...(seed !== undefined ? { seed } : {}),
+        };
+        const res = await requestChatCompletion({
+          baseUrl: resolvedBaseUrl,
+          apiKey: resolvedApiKey,
+          body: requestBody,
+        });
+        if (!res.ok) {
+          infraError = res.infraError;
+          break;
+        }
+        const u = extractProviderUsage(res.payload?.usage);
+        totals.promptTokens += u.promptTokens;
+        totals.completionTokens += u.completionTokens;
+        totals.cachedTokens += u.cachedTokens;
+        totals.totalTokens += u.totalTokens;
+        turnUsage.push({
+          turn: snap.turn,
+          promptTokens: u.promptTokens,
+          completionTokens: u.completionTokens,
+          cachedTokens: u.cachedTokens,
+          cacheCreationTokens: u.cacheCreationTokens,
+          cacheMissTokens: u.cacheMissTokens,
+          totalTokens: u.totalTokens,
+          cacheField: u.cacheField,
+          cacheTelemetryStatus: u.cacheTelemetryStatus,
+          ttfbMs: res.ttfbMs ?? 0,
+        });
+      }
+      return {
+        arm: armName,
+        infraError,
+        totals,
+        summary: summarizePromptCacheTurns(turnUsage),
+        turnUsage,
+      };
+    };
+
+    const acStablePrefix = await runArm("ac-stable-prefix");
+    const volatilePrefixControl = await runArm("volatile-prefix-control");
+
+    const stableWarm = acStablePrefix.summary.warmTurnCacheHitRatePct;
+    const volatileWarm = volatilePrefixControl.summary.warmTurnCacheHitRatePct;
+    const deltaWarmCacheHitRatePct =
+      stableWarm !== null && volatileWarm !== null
+        ? Number((stableWarm - volatileWarm).toFixed(1))
+        : null;
+
+    const report = {
+      schemaVersion: 1,
+      benchmark: "ac-direct-api-prompt-cache-probe",
+      provider,
+      model: resolvedModel,
+      turns,
+      minPrefixChars,
+      measuredAt: new Date().toISOString(),
+      acPrefixStability: {
+        uniquePrefixHashes: uniquePrefixHashes.size,
+        staticPrefixSha256: primeSnapshots[0]?.staticPrefixSha256 ?? null,
+        stableAcrossAllTurns: uniquePrefixHashes.size === 1,
+      },
+      arms: {
+        acStablePrefix,
+        volatilePrefixControl,
+      },
+      comparison: {
+        acStableWarmHitRatePct: stableWarm,
+        volatileControlWarmHitRatePct: volatileWarm,
+        deltaWarmCacheHitRatePct,
+      },
+    };
+    return {
+      ...report,
+      markdown: renderPromptCacheProbeMarkdown(report),
+    };
+  } finally {
+    rmSync(probeRoot, { recursive: true, force: true });
   }
 }

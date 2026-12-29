@@ -22,7 +22,7 @@ import {
   prepareStressSuite,
 } from "./harness.mjs";
 import { computeFourCellReport, renderFourCellMarkdown } from "./four-cell.mjs";
-import { runOpenAiCompatibleAgent } from "./openai-compatible-runner.mjs";
+import { runOpenAiCompatibleAgent, runPromptCacheProbe } from "./openai-compatible-runner.mjs";
 import { scorePreparedRun } from "./verifier.mjs";
 
 const BOOLEAN_FLAGS = new Set([
@@ -90,6 +90,7 @@ function printHelp() {
       "  node evals/agent-bench/cli.mjs score --run-dir <dir> [--json]",
       "  node evals/agent-bench/cli.mjs report --suite-dir <dir> [--rescore] [--json] [--write-md <path>]",
       "  node evals/agent-bench/cli.mjs run-api --run-dir <dir> --provider <openai|glm|deepseek|custom> [--model <m>] [--base-url <url>] [--max-turns <n>] [--ac-bin <path>] [--seed <n>] [--host-mode none|hook|bridge]",
+      "  node evals/agent-bench/cli.mjs cache-probe --provider <openai|glm|deepseek|custom> [--model <m>] [--base-url <url>] [--turns <2..10>] [--min-prefix-chars <0..20000>] [--ac-bin <path>] [--seed <n>] [--out <file.json>] [--write-md <file.md>] [--json]",
       "  node evals/agent-bench/cli.mjs four-cell --arm-a <dirA> --arm-b <dirB> [--strict] [--allow-same-binary] [--require-matrix <name>] [--json] [--write-md <path>]",
       "",
     ].join("\n"),
@@ -241,6 +242,39 @@ async function main() {
     process.stdout.write(
       `${JSON.stringify({ runId: score.runId, stopReason: trace.stopReason, infraError: score.infraError, outcome: score.outcome, compliance: score.compliance, usage: score.usage, l2DeliveredBeforeFirstEdit: score.l2DeliveredBeforeFirstEdit }, null, 2)}\n`,
     );
+    return;
+  }
+
+  if (command === "cache-probe") {
+    if (!flags.provider) {
+      throw new Error("cache-probe requires --provider <openai|glm|deepseek|custom>");
+    }
+    const probe = await runPromptCacheProbe({
+      provider: String(flags.provider),
+      ...(flags.model ? { model: String(flags.model) } : {}),
+      ...(flags["base-url"] ? { baseUrl: String(flags["base-url"]) } : {}),
+      ...(flags.turns !== undefined ? { turns: Number(flags.turns) } : {}),
+      ...(flags["min-prefix-chars"] !== undefined
+        ? { minPrefixChars: Number(flags["min-prefix-chars"]) }
+        : {}),
+      ...(flags["ac-bin"] ? { acBinPath: String(flags["ac-bin"]) } : {}),
+      ...(flags.seed !== undefined
+        ? { seed: Number.isFinite(Number(flags.seed)) ? Number(flags.seed) : String(flags.seed) }
+        : {}),
+    });
+    if (flags.out) {
+      const { markdown: _md, ...jsonPayload } = probe;
+      writeFileSync(String(flags.out), `${JSON.stringify(jsonPayload, null, 2)}\n`, "utf8");
+    }
+    if (flags["write-md"]) {
+      writeFileSync(String(flags["write-md"]), `${probe.markdown}\n`, "utf8");
+    }
+    if (flags.json) {
+      const { markdown: _md, ...jsonPayload } = probe;
+      process.stdout.write(`${JSON.stringify(jsonPayload, null, 2)}\n`);
+    } else {
+      process.stdout.write(`${probe.markdown}\n`);
+    }
     return;
   }
 

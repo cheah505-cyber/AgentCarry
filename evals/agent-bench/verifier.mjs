@@ -691,10 +691,29 @@ function loadOptionalUsage(runDir, traceData) {
     const wallTimeMs =
       parsed.wallTimeMs ?? traceData?.wallTimeMs ?? parsed.latencyMs ?? null;
     const ttfbMs = parsed.ttfbMs ?? null;
+    const promptTokens = typeof parsed.promptTokens === "number" ? parsed.promptTokens : 0;
+    const cachedTokens = typeof parsed.cachedTokens === "number" ? parsed.cachedTokens : 0;
+    const cacheTelemetryStatus =
+      parsed.cacheTelemetryStatus ??
+      (Array.isArray(parsed.cacheFields) && parsed.cacheFields.length > 0
+        ? "reported"
+        : cachedTokens > 0
+          ? "reported"
+          : "provider_omitted");
+    const cacheHitRatePct =
+      parsed.cacheHitRatePct !== undefined
+        ? parsed.cacheHitRatePct
+        : cacheTelemetryStatus === "reported" && promptTokens > 0
+          ? Number(((cachedTokens / promptTokens) * 100).toFixed(1))
+          : null;
     return {
       usageStatus: "collected",
       source,
       ...parsed,
+      cacheTelemetryStatus,
+      cacheHitRatePct,
+      warmTurnCacheHitRatePct: parsed.warmTurnCacheHitRatePct ?? null,
+      cacheFields: Array.isArray(parsed.cacheFields) ? parsed.cacheFields : [],
       wallTimeMs,
       ttfbMs,
       latencyMs: wallTimeMs,
@@ -715,6 +734,10 @@ function loadOptionalUsage(runDir, traceData) {
     completionTokens: null,
     cachedTokens: null,
     totalTokens: null,
+    cacheTelemetryStatus: "not_collected",
+    cacheHitRatePct: null,
+    warmTurnCacheHitRatePct: null,
+    cacheFields: [],
     latencyMs: null,
     wallTimeMs: null,
     ttfbMs: null,

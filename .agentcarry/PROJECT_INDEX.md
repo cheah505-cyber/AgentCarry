@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=9c704a4d118ffb5f98e47e6439e7685f25bfd2082411fd6bf80fc65a8b11ef2c -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=f83c851bb05064b2e70e05f07076419bcd4484a3b51486f5f950f06784557fd2 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -22,8 +22,8 @@
 - [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_daff2442-4352-4496-8315-d378ff33e914` (from: `cli:local`)
-- next_first_action: Await user authorization to commit & push docs/ac-adoption-risk-register.md + .agentcarry/PROJECT_INDEX.md, and decide next step (next roadmap item vs incremental PROC-01 audit on ba83b1b..6e52d02 for bundled v1.6.6 release).
+- handoff_id: `hoff_095f4227-c5e8-4d26-9e57-82936cde65a0` (from: `cli:local`)
+- next_first_action: Await user authorization to commit & push evals/agent-bench prompt-cache sampling changes, then decide whether to run incremental PROC-01 audit (ba83b1b..6e52d02) and bundle v1.6.6 release or continue next roadmap item.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
