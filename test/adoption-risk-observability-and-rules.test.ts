@@ -7,7 +7,9 @@ import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { core, runCli } from "../dist/index.js";
+import { runBackupCliAsync } from "../dist/cli/index.js";
 import type { CliIo } from "../dist/cli/shared.js";
+import { renderLocalUiHtml } from "../dist/ui/html.js";
 
 const REPO_ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -1084,6 +1086,90 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
         true,
         ompPreview.stdout,
       );
+
+      // 5. Read-only `ac backup list` (newest-first, --limit pagination, corrupt manifest handling, symlink dir fail-closed)
+      const runBackupCapture = async (
+        argv: readonly string[],
+      ): Promise<{ code: number; stdout: string; stderr: string }> => {
+        let stdout = "";
+        let stderr = "";
+        const io: CliIo = {
+          stdout: (chunk) => {
+            stdout += chunk;
+          },
+          stderr: (chunk) => {
+            stderr += chunk;
+          },
+          isInteractiveTty: false,
+        };
+        const code = await runBackupCliAsync(argv, io);
+        return { code, stdout, stderr };
+      };
+
+      const emptyBackupList = await runBackupCapture(["list", "--cwd", cleanRepoDir, "--home", cleanHomeDir, "--json"]);
+      assert.equal(emptyBackupList.code, 0, emptyBackupList.stderr);
+      const parsedEmptyList = JSON.parse(emptyBackupList.stdout) as { totalCount: number; entries: unknown[]; backupDir: string };
+      assert.equal(parsedEmptyList.totalCount, 0);
+      assert.equal(parsedEmptyList.entries.length, 0);
+
+      const badLimit = await runBackupCapture(["list", "--limit", "0", "--cwd", cleanRepoDir, "--home", cleanHomeDir]);
+      assert.equal(badLimit.code, 2);
+
+      const b1 = await core.createProjectBackup({ cwd: cleanRepoDir, homeDir: cleanHomeDir });
+      const b2 = await core.createProjectBackup({ cwd: cleanRepoDir, homeDir: cleanHomeDir });
+      const cleanBackupDir = dirname(b1.backupPath);
+      // Corrupt manifest on an extra paired .db must be surfaced as manifestValid=false without crashing listing.
+      writeFileSync(join(cleanBackupDir, "corrupt-snap.db"), "not-sqlite", "utf8");
+      writeFileSync(join(cleanBackupDir, "corrupt-snap.db.manifest.json"), "{broken json", "utf8");
+      // Unpaired .db and symlinked .db must be ignored.
+      writeFileSync(join(cleanBackupDir, "orphan.db"), "orphan", "utf8");
+      symlinkSync(b1.backupPath, join(cleanBackupDir, "sym-snap.db"));
+      writeFileSync(join(cleanBackupDir, "sym-snap.db.manifest.json"), "{}", "utf8");
+
+      const fullBackupList = core.listProjectBackups({ cwd: cleanRepoDir, homeDir: cleanHomeDir });
+      assert.equal(fullBackupList.totalCount, 3);
+      assert.equal(fullBackupList.entries.filter((e) => e.manifestValid).length, 2);
+      assert.equal(
+        fullBackupList.entries.some((e) => e.fileName === "corrupt-snap.db" && e.manifestValid === false),
+        true,
+      );
+      assert.equal(
+        fullBackupList.entries.some((e) => e.fileName === "orphan.db" || e.fileName === "sym-snap.db"),
+        false,
+      );
+
+      const pagedList = core.listProjectBackups({ cwd: cleanRepoDir, homeDir: cleanHomeDir, limit: 1 });
+      assert.equal(pagedList.totalCount, 3);
+      assert.equal(pagedList.entries.length, 1);
+      assert.ok(b2.backupPath);
+
+      const listText = await runBackupCapture(["list", "--cwd", cleanRepoDir, "--home", cleanHomeDir]);
+      assert.equal(listText.code, 0, listText.stderr);
+      assert.equal(listText.stdout.includes("AgentCarry Local Backups (3 total, showing 3):"), true, listText.stdout);
+      assert.equal(listText.stdout.includes("INVALID_OR_MISMATCHED_MANIFEST"), true, listText.stdout);
+
+      // Symlinked project backup directory must fail closed.
+      const symHome = join(tmp, "sym-backup-home");
+      const outsideBackups = join(tmp, "outside-backups");
+      mkdirSync(outsideBackups, { recursive: true });
+      const symRepo = join(tmp, "sym-backup-repo");
+      mkdirSync(symRepo, { recursive: true });
+      initTempGitRepo(symRepo);
+      const symInit = core.initProject({ cwd: symRepo, homeDir: symHome });
+      mkdirSync(join(symHome, "backups"), { recursive: true });
+      symlinkSync(outsideBackups, join(symHome, "backups", symInit.projectId));
+      assert.throws(
+        () => core.listProjectBackups({ cwd: symRepo, homeDir: symHome }),
+        (err: unknown) => err instanceof core.BackupError && err.code === "BACKUP_UNSAFE_PATH",
+      );
+
+      // 6. Web UI HTML renders doctor runtime + stateHealth strictly via safe text nodes (no innerHTML sinks)
+      const uiHtml = renderLocalUiHtml("tok", false);
+      assert.equal(uiHtml.includes("Runtime: Node "), true);
+      assert.equal(uiHtml.includes("State DB: "), true);
+      assert.equal(uiHtml.includes("innerHTML"), false);
+      assert.equal(uiHtml.includes("outerHTML"), false);
+      assert.equal(uiHtml.includes("insertAdjacentHTML"), false);
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

@@ -12,6 +12,7 @@ import {
   lstatSync,
   mkdirSync,
   mkdtempSync,
+  opendirSync,
   openSync,
   readSync,
   rmSync,
@@ -125,6 +126,33 @@ export interface VerifyProjectBackupResult {
   readonly actualSchemaVersion: number;
   readonly projectMatched: boolean | null;
   readonly boundState: BackupVerifyBoundState;
+}
+
+export interface ListProjectBackupsOptions {
+  readonly cwd?: string;
+  readonly homeDir?: string;
+  readonly limit?: number;
+}
+
+export interface BackupSnapshotEntry {
+  readonly fileName: string;
+  readonly backupPath: string;
+  readonly manifestPath: string;
+  readonly dbBytes: number;
+  readonly mtimeIso: string;
+  readonly manifestValid: boolean;
+  readonly createdAt: string | null;
+  readonly schemaVersion: number | null;
+  readonly scopeCount: number | null;
+}
+
+export interface ListProjectBackupsResult {
+  readonly projectId: string;
+  readonly slug: string;
+  readonly backupDir: string;
+  readonly totalCount: number;
+  readonly entries: readonly BackupSnapshotEntry[];
+  readonly truncated: boolean;
 }
 
 export function assertSafePathInput(raw: string, label: string): void {
@@ -1343,5 +1371,140 @@ export function verifyProjectBackup(
     actualSchemaVersion: inspected.schemaVersion,
     projectMatched,
     boundState,
+  };
+}
+
+const DEFAULT_BACKUP_LIST_LIMIT = 20;
+const MAX_BACKUP_LIST_LIMIT = 200;
+const MAX_BACKUP_LIST_SCAN_ENTRIES = 512;
+
+export function listProjectBackups(options: ListProjectBackupsOptions = {}): ListProjectBackupsResult {
+  const limit = options.limit ?? DEFAULT_BACKUP_LIST_LIMIT;
+  if (!Number.isSafeInteger(limit) || limit < 1 || limit > MAX_BACKUP_LIST_LIMIT) {
+    throw new BackupError(
+      "BACKUP_UNSAFE_PATH",
+      `Invalid backup list limit "${String(options.limit)}": expected an integer in 1..${MAX_BACKUP_LIST_LIMIT}.`,
+    );
+  }
+  const cwd = resolve(options.cwd ?? process.cwd());
+  const bound = resolveBoundScope({
+    cwd,
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+  });
+  const acHome = resolveAgentCarryHome(options.homeDir);
+  const backupsRoot = join(acHome, "backups");
+  const backupDir = join(backupsRoot, bound.projectId);
+
+  // Strictly read-only: reject symlinked ancestors or backup directories; return empty when absent.
+  for (const dirPath of [backupsRoot, backupDir]) {
+    let lst: ReturnType<typeof lstatSync>;
+    try {
+      lst = lstatSync(dirPath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
+        return {
+          projectId: bound.projectId,
+          slug: bound.slug,
+          backupDir,
+          totalCount: 0,
+          entries: [],
+          truncated: false,
+        };
+      }
+      throw new BackupError(
+        "BACKUP_UNSAFE_PATH",
+        `Cannot safely inspect backup directory "${dirPath}": ${(error as Error).message}`,
+      );
+    }
+    if (lst.isSymbolicLink() || !lst.isDirectory()) {
+      throw new BackupError(
+        "BACKUP_UNSAFE_PATH",
+        `Refusing to read symlinked or non-directory backup path "${dirPath}".`,
+      );
+    }
+  }
+
+  const collected: Array<{ readonly mtimeMs: number; readonly entry: BackupSnapshotEntry }> = [];
+  let truncated = false;
+  let dirHandle: ReturnType<typeof opendirSync> | null = null;
+  try {
+    dirHandle = opendirSync(backupDir);
+    let scanned = 0;
+    let dirent = dirHandle.readSync();
+    while (dirent !== null) {
+      scanned += 1;
+      if (scanned > MAX_BACKUP_LIST_SCAN_ENTRIES) {
+        truncated = true;
+        break;
+      }
+      if (dirent.name.endsWith(".db") && !CONTROL_CHAR_RE.test(dirent.name)) {
+        const dbPath = join(backupDir, dirent.name);
+        const manifestPath = `${dbPath}.manifest.json`;
+        try {
+          const dbLst = lstatSync(dbPath);
+          const mfLst = lstatSync(manifestPath);
+          if (
+            dbLst.isFile() &&
+            !dbLst.isSymbolicLink() &&
+            mfLst.isFile() &&
+            !mfLst.isSymbolicLink()
+          ) {
+            let manifestValid = false;
+            let createdAt: string | null = null;
+            let schemaVersion: number | null = null;
+            let scopeCount: number | null = null;
+            try {
+              const rawManifest = readSmallRegularFileNoFollow(manifestPath, MAX_BACKUP_MANIFEST_BYTES);
+              const parsed = parseManifestStrict(rawManifest, manifestPath);
+              if (parsed.projectId === bound.projectId && parsed.dbFileName === dirent.name) {
+                manifestValid = true;
+                createdAt = parsed.createdAt;
+                schemaVersion = parsed.schemaVersion;
+                scopeCount = parsed.scopeCount;
+              }
+            } catch {
+              manifestValid = false;
+            }
+            collected.push({
+              mtimeMs: dbLst.mtimeMs,
+              entry: {
+                fileName: dirent.name,
+                backupPath: dbPath,
+                manifestPath,
+                dbBytes: dbLst.size,
+                mtimeIso: new Date(dbLst.mtimeMs).toISOString(),
+                manifestValid,
+                createdAt,
+                schemaVersion,
+                scopeCount,
+              },
+            });
+          }
+        } catch {
+          // Skip unpaired, symlinked, or unreadable entries without failing the whole listing.
+        }
+      }
+      dirent = dirHandle.readSync();
+    }
+  } finally {
+    try {
+      dirHandle?.closeSync();
+    } catch {
+      // Ignore close error.
+    }
+  }
+
+  collected.sort((a, b) => {
+    if (b.mtimeMs !== a.mtimeMs) return b.mtimeMs - a.mtimeMs;
+    return b.entry.fileName.localeCompare(a.entry.fileName);
+  });
+
+  return {
+    projectId: bound.projectId,
+    slug: bound.slug,
+    backupDir,
+    totalCount: collected.length,
+    entries: collected.slice(0, limit).map((item) => item.entry),
+    truncated,
   };
 }

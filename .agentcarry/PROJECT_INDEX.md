@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=939710806b14080c92f06cbe0404664100184f7e83be69cc6fd8d34b8abd078d -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=a00ea0bf9e0ac6dcb22b45991106b3e202a4958248bdf6afe260f1fc96c930c1 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -22,8 +22,8 @@
 - [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_07a28b81-4a75-413a-9c18-69a7ac2724d0` (from: `cli:local`)
-- next_first_action: Confirm 3-OS CI on the pushed v1.6.7 commit and implement the next v1.6.7 roadmap slice (ac backup list + ac ui read-only runtime/state/backup health card).
+- handoff_id: `hoff_c2ba2a29-d5b4-4331-a605-b15c4b772d50` (from: `cli:local`)
+- next_first_action: Confirm 3-OS CI on v1.6.7 HEAD, collect perf-cross-os 100k+15 macOS APFS baseline, and await dual-blind PROC-01 PASS for b1d0522..HEAD before packaging v1.6.7.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`

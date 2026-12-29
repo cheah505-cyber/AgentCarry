@@ -295,6 +295,41 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
             text: (doc.ok ? "OK" : "ISSUES") + " | err=" + doc.errorCount + " warn=" + doc.warnCount + " info=" + doc.infoCount
           })
         );
+        if (doc.runtime) {
+          const rt = doc.runtime;
+          box.append(
+            el("div", {
+              style: "margin-top:4px;opacity:0.9;",
+              text:
+                "Runtime: Node " +
+                String(rt.nodeVersion || "?") +
+                " (" +
+                (rt.nodeSupported ? "OK" : "UNSUPPORTED") +
+                "), Git " +
+                String(rt.gitVersion || "unavailable") +
+                " (" +
+                (rt.gitSupported ? "OK" : "UNSUPPORTED") +
+                "), " +
+                String(rt.platform || "?") +
+                "/" +
+                String(rt.arch || "?")
+            })
+          );
+        }
+        if (doc.stateHealth && doc.stateHealth.stateDbPath) {
+          const sh = doc.stateHealth;
+          const dbSize = sh.stateDbBytes !== null && sh.stateDbBytes !== undefined ? sh.stateDbBytes + " B" : "unavailable";
+          const bkMeta =
+            sh.backupCount > 0
+              ? sh.backupCount + " (latest: " + String(sh.latestBackupAt || "unknown") + (sh.backupScanTruncated ? ", truncated" : "") + ")"
+              : "0 (run ac backup)";
+          box.append(
+            el("div", {
+              style: "margin-top:2px;opacity:0.9;",
+              text: "State DB: " + dbSize + " | Backups: " + bkMeta
+            })
+          );
+        }
         const rs = doc.ruleSources;
         if (rs && Array.isArray(rs.sources)) {
           box.append(
