@@ -1,0 +1,292 @@
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, it } from "node:test";
+
+import {
+  applySetup,
+  inspectHostPointerBridgeMerge,
+  inspectHostPointerBridgeUninstall,
+  inspectSetup,
+  uninstallSetup,
+} from "../dist/adapters/index.js";
+import { runDoctor } from "../dist/core/index.js";
+
+function runGit(cwd: string, args: readonly string[]): string {
+  return execFileSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  }).trim();
+}
+
+function initTempGitRepo(root: string): void {
+  runGit(root, ["init", "-b", "main"]);
+  runGit(root, ["config", "user.name", "Test User"]);
+  runGit(root, ["config", "user.email", "test@example.com"]);
+  writeFileSync(join(root, "app.ts"), "export const ok = true;\n", "utf8");
+  runGit(root, ["add", "app.ts"]);
+  runGit(root, ["commit", "-m", "initial"]);
+}
+
+describe("Direction B2: idempotent managed pointer bridges for existing secondary host instruction files (CLAUDE.md, GEMINI.md, .github/copilot-instructions.md, .windsurfrules, .clinerules)", () => {
+  it("appends compact reversible pointer bridges to pre-existing host files, clears doctor DOC-02 warnings, preserves CRLF/bytes on uninstall, and never creates absent files", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "ac-b2-host-bridges-"));
+    const homeDir = join(tmp, "home");
+    const acHome = join(tmp, "ac-home");
+    const repo = join(tmp, "repo");
+    mkdirSync(homeDir, { recursive: true });
+    mkdirSync(acHome, { recursive: true });
+    mkdirSync(repo, { recursive: true });
+
+    try {
+      initTempGitRepo(repo);
+
+      // Seed all 5 secondary host instruction files (incl. CRLF in .windsurfrules) without AGENTS.md bridges.
+      const originals: Record<string, string> = {
+        "CLAUDE.md": "# Claude Repo Notes\nPrefer strict types.\n",
+        "GEMINI.md": "# Gemini Repo Notes\nKeep commits small.\n",
+        ".github/copilot-instructions.md": "# Copilot Rules\nUse named exports.\n",
+        ".windsurfrules": "# Windsurf Rules\r\nKeep handlers pure.\r\n",
+        ".clinerules": "# Cline Rules\nNever disable lint.\n",
+      };
+      mkdirSync(join(repo, ".github"), { recursive: true });
+      for (const [rel, content] of Object.entries(originals)) {
+        writeFileSync(join(repo, rel), content, "utf8");
+      }
+
+      // First apply under `--profile minimal` MUST NOT touch any of the 5 repo host files.
+      const minApply = applySetup({
+        cwd: repo,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        profile: "minimal",
+        hosts: ["codex-cli"],
+        pathEnv: "",
+      });
+      assert.equal(minApply.failedCount, 0);
+      for (const [rel, content] of Object.entries(originals)) {
+        assert.equal(readFileSync(join(repo, rel), "utf8"), content, `minimal must not touch ${rel}`);
+      }
+
+      // Apply under `repo` profile (no explicit `--host` filter -> detects & bridges all 5 existing host files).
+      // Seed a fake codex binary so default auto-detection selects at least one host.
+      const fakeBin = join(tmp, "bin");
+      mkdirSync(fakeBin, { recursive: true });
+      const fakeCodex = join(fakeBin, process.platform === "win32" ? "codex.cmd" : "codex");
+      writeFileSync(fakeCodex, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+      const firstApply = applySetup({
+        cwd: repo,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        profile: "repo",
+        pathEnv: fakeBin,
+      });
+      assert.equal(firstApply.failedCount, 0, JSON.stringify(firstApply.outcomes));
+
+      for (const rel of Object.keys(originals)) {
+        const updated = readFileSync(join(repo, rel), "utf8");
+        assert.ok(updated.includes("<!-- agentcarry:bridge:start -->"), `${rel} should have bridge start marker`);
+        assert.ok(updated.includes("<!-- agentcarry:bridge:end -->"), `${rel} should have bridge end marker`);
+        assert.ok(updated.includes("AGENTS.md"), `${rel} should point to AGENTS.md`);
+        assert.ok(updated.includes("ac prime --changed"), `${rel} should reference ac prime --changed`);
+      }
+      assert.ok(
+        readFileSync(join(repo, "CLAUDE.md"), "utf8").includes("@AGENTS.md"),
+        "CLAUDE.md pointer should use @AGENTS.md import syntax",
+      );
+      assert.ok(
+        readFileSync(join(repo, ".windsurfrules"), "utf8").includes("\r\n<!-- agentcarry:bridge:start -->\r\n"),
+        ".windsurfrules should preserve dominant CRLF line endings",
+      );
+
+      // Doctor MUST inventory all 6 always-loaded sources (AGENTS + 5 host files) with ZERO unbridged DOC-02 warnings.
+      const docAfter = runDoctor({
+        cwd: repo,
+        homeDir: acHome,
+        skipDefaultGlobalConfigs: true,
+      });
+      assert.equal(docAfter.errorCount, 0);
+      assert.equal(docAfter.ruleSources.alwaysLoadedCount, 6);
+      assert.equal(
+        docAfter.findings.some((f) => f.ruleId === "DOC-02" && f.severity === "warn"),
+        false,
+        `Unexpected DOC-02 warning after setup: ${JSON.stringify(docAfter.findings)}`,
+      );
+      assert.equal(
+        docAfter.findings.some((f) => f.ruleId === "DOC-02" && f.title.includes("Duplicate rule lines")),
+        false,
+        "Compact pointer blocks must not trigger duplicate-line diagnostics",
+      );
+
+      // Second apply MUST be 100% idempotent.
+      const secondApply = applySetup({
+        cwd: repo,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        profile: "repo",
+        pathEnv: fakeBin,
+      });
+      assert.equal(secondApply.failedCount, 0);
+      assert.equal(secondApply.appliedCount, 0);
+
+      // Full repo uninstall MUST restore all 5 secondary host files byte-for-byte without deleting them.
+      const un = uninstallSetup({
+        cwd: repo,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        pathEnv: fakeBin,
+      });
+      assert.equal(un.failedCount, 0, JSON.stringify(un.outcomes));
+      for (const [rel, originalContent] of Object.entries(originals)) {
+        assert.equal(existsSync(join(repo, rel)), true, `uninstall must never delete pre-existing ${rel}`);
+        assert.equal(
+          readFileSync(join(repo, rel), "utf8"),
+          originalContent,
+          `uninstall must restore ${rel} byte-for-byte`,
+        );
+      }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("enforces --host scoping, never creates absent host files, skips .clinerules directory, blocks symlink escapes, and respects user customizations/fences/trailing-newline", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "ac-b2-host-sec-"));
+    const homeDir = join(tmp, "home");
+    const acHome = join(tmp, "ac-home");
+    const repo = join(tmp, "repo");
+    const outsideDir = join(tmp, "outside");
+    mkdirSync(homeDir, { recursive: true });
+    mkdirSync(acHome, { recursive: true });
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+
+    try {
+      initTempGitRepo(repo);
+
+      // 1. Only CLAUDE.md and GEMINI.md exist; copilot/windsurf do not; .clinerules is a directory (modern Cline mode).
+      const claudeOrig = "# Claude\nRule A.\n";
+      const geminiOrig = "# Gemini\nRule B.\n";
+      writeFileSync(join(repo, "CLAUDE.md"), claudeOrig, "utf8");
+      writeFileSync(join(repo, "GEMINI.md"), geminiOrig, "utf8");
+      mkdirSync(join(repo, ".clinerules"), { recursive: true });
+      writeFileSync(join(repo, ".clinerules", "01-style.md"), "# Style\n", "utf8");
+
+      // Explicit `--host claude-code` MUST bridge ONLY CLAUDE.md and NOT touch GEMINI.md or create absent files.
+      const scopedApply = applySetup({
+        cwd: repo,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        profile: "repo",
+        hosts: ["claude-code"],
+        pathEnv: "",
+      });
+      assert.equal(scopedApply.failedCount, 0);
+      assert.ok(readFileSync(join(repo, "CLAUDE.md"), "utf8").includes("<!-- agentcarry:bridge:start -->"));
+      assert.equal(readFileSync(join(repo, "GEMINI.md"), "utf8"), geminiOrig);
+      assert.equal(existsSync(join(repo, ".github", "copilot-instructions.md")), false);
+      assert.equal(existsSync(join(repo, ".windsurfrules")), false);
+
+      // Scoped uninstall `--host gemini-cli` MUST leave CLAUDE.md bridged.
+      uninstallSetup({
+        cwd: repo,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        hosts: ["gemini-cli"],
+        pathEnv: "",
+      });
+      assert.ok(readFileSync(join(repo, "CLAUDE.md"), "utf8").includes("<!-- agentcarry:bridge:start -->"));
+
+      // Directory `.clinerules/` must NOT cause blocked/failed status in inspect or uninstall.
+      const inspDir = inspectSetup({
+        cwd: repo,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        profile: "repo",
+        pathEnv: "",
+      });
+      assert.equal(
+        inspDir.actions.some((a) => a.id === "repo-clinerules-bridge"),
+        false,
+      );
+
+      // 2. Symlinked `.github` parent dir escape and leaf symlink `.windsurfrules` MUST be blocked (fail-closed).
+      writeFileSync(join(outsideDir, "copilot-instructions.md"), "# Outside Copilot\n", "utf8");
+      writeFileSync(join(outsideDir, "windsurf-secret"), "# Outside Windsurf\n", "utf8");
+      symlinkSync(outsideDir, join(repo, ".github"));
+      symlinkSync(join(outsideDir, "windsurf-secret"), join(repo, ".windsurfrules"));
+
+      const fakeBin = join(tmp, "bin");
+      mkdirSync(fakeBin, { recursive: true });
+      writeFileSync(join(fakeBin, process.platform === "win32" ? "codex.cmd" : "codex"), "#!/bin/sh\nexit 0\n", {
+        mode: 0o755,
+      });
+
+      const secPlan = inspectSetup({
+        cwd: repo,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        profile: "repo",
+        pathEnv: fakeBin,
+      });
+      assert.equal(
+        secPlan.actions.find((a) => a.id === "repo-copilot-md-bridge")?.status,
+        "blocked",
+      );
+      assert.equal(
+        secPlan.actions.find((a) => a.id === "repo-windsurfrules-bridge")?.status,
+        "blocked",
+      );
+      // Outside files must remain completely untouched.
+      assert.equal(readFileSync(join(outsideDir, "copilot-instructions.md"), "utf8"), "# Outside Copilot\n");
+      assert.equal(readFileSync(join(outsideDir, "windsurf-secret"), "utf8"), "# Outside Windsurf\n");
+
+      // 3. Unit-level merge/uninstall edge cases: unclosed fence, missing trailing newline, customized block, fenced mention.
+      assert.equal(
+        inspectHostPointerBridgeMerge("# Rules\n```md\nunclosed\n", "CLAUDE.md").status,
+        "manual_merge_required",
+      );
+      assert.equal(
+        inspectHostPointerBridgeMerge("# No trailing newline", "GEMINI.md").status,
+        "manual_merge_required",
+      );
+      assert.equal(
+        inspectHostPointerBridgeMerge("# Already bridged\nSee AGENTS.md for rules.\n", "GEMINI.md").status,
+        "already_configured",
+      );
+      // Mention only inside a fenced code block does NOT count as bridged prose.
+      assert.equal(
+        inspectHostPointerBridgeMerge("# Example\n```md\nSee AGENTS.md\n```\n", "GEMINI.md").status,
+        "ready_to_merge",
+      );
+      // Customized managed block must refuse both overwrite and auto-removal.
+      const customized =
+        "# Rules\n\n<!-- agentcarry:bridge:start -->\nCustom user note\n<!-- agentcarry:bridge:end -->\n";
+      assert.equal(inspectHostPointerBridgeMerge(customized, "CLAUDE.md").status, "manual_merge_required");
+      assert.equal(inspectHostPointerBridgeUninstall(customized, "CLAUDE.md").status, "manual_required");
+
+      // 4. Doctor flags unbridged .windsurfrules / .clinerules (regular files) as DOC-02 warn and skips symlink/directory safely.
+      const docRepo = join(tmp, "doc-repo");
+      mkdirSync(docRepo, { recursive: true });
+      initTempGitRepo(docRepo);
+      writeFileSync(join(docRepo, "AGENTS.md"), "# Standing Rules\n", "utf8");
+      writeFileSync(join(docRepo, ".windsurfrules"), "# Windsurf Standalone\n", "utf8");
+      writeFileSync(join(docRepo, ".clinerules"), "# Cline Standalone\n", "utf8");
+      const docWarn = runDoctor({ cwd: docRepo, homeDir: acHome, skipDefaultGlobalConfigs: true });
+      assert.equal(
+        docWarn.findings.some((f) => f.ruleId === "DOC-02" && f.severity === "warn" && f.title.includes(".windsurfrules")),
+        true,
+      );
+      assert.equal(
+        docWarn.findings.some((f) => f.ruleId === "DOC-02" && f.severity === "warn" && f.title.includes(".clinerules")),
+        true,
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+});

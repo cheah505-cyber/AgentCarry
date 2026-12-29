@@ -56,6 +56,8 @@ import {
   inspectAgentsMdUninstall,
   inspectClaudeHookJsonMerge,
   inspectClaudeHookJsonUninstall,
+  inspectHostPointerBridgeMerge,
+  inspectHostPointerBridgeUninstall,
   inspectMcpServersJsonMerge,
   inspectMcpServersJsonUninstall,
   readRegularFileSnapshotUnderRoot,
@@ -130,6 +132,7 @@ export type SetupActionKind =
   | "merge_gemini_mcp"
   | "write_agents_bridge"
   | "merge_agents_bridge"
+  | "merge_host_pointer_bridge"
   | "register_native_global_mcp"
   | "manual_host_config";
 
@@ -441,6 +444,7 @@ function uninstallNoteForAction(
       return "Preserved by 'ac setup --uninstall' (keeps project identity and local SQLite state; remove .agentcarry/project.toml manually only to detach).";
     case "write_agents_bridge":
     case "merge_agents_bridge":
+    case "merge_host_pointer_bridge":
     case "write_claude_hook":
     case "merge_claude_hook":
     case "write_cursor_mcp":
@@ -683,6 +687,34 @@ function detectHosts(args: {
   });
 }
 
+function isNonSymlinkRepoDirectory(repoRoot: string, relativeTarget: string): boolean {
+  try {
+    const st = lstatSync(join(repoRoot, relativeTarget));
+    return !st.isSymbolicLink() && st.isDirectory();
+  } catch {
+    return false;
+  }
+}
+
+interface HostPointerBridgeTarget {
+  readonly id: string;
+  readonly rel: string;
+  readonly hostId?: SetupHostId;
+  readonly allowDirectorySkip?: boolean;
+}
+
+const HOST_POINTER_BRIDGE_TARGETS: readonly HostPointerBridgeTarget[] = [
+  { id: "repo-claude-md-bridge", rel: "CLAUDE.md", hostId: "claude-code" },
+  { id: "repo-gemini-md-bridge", rel: "GEMINI.md", hostId: "gemini-cli" },
+  {
+    id: "repo-copilot-md-bridge",
+    rel: ".github/copilot-instructions.md",
+    hostId: "github-copilot",
+  },
+  { id: "repo-windsurfrules-bridge", rel: ".windsurfrules" },
+  { id: "repo-clinerules-bridge", rel: ".clinerules", allowDirectorySkip: true },
+];
+
 function probeRepoFilePresence(
   repoRoot: string,
   relativeTarget: string,
@@ -829,6 +861,7 @@ interface InspectedRepositoryWithGit {
 const MINIMAL_FORBIDDEN_REPO_ACTION_KINDS = new Set<SetupActionKind>([
   "write_agents_bridge",
   "merge_agents_bridge",
+  "merge_host_pointer_bridge",
   "write_claude_hook",
   "merge_claude_hook",
   "write_cursor_mcp",
@@ -1474,6 +1507,79 @@ export function inspectSetup(rawOptions: SetupOptions = {}): SetupInspectResult 
         actions.push({
           id: "repo-agents-bridge",
           kind: "write_agents_bridge",
+          scope: "repo",
+          targetPath,
+          status: "manual_merge_required",
+          summary: merge.reason,
+          manualCommand: "ac adapter agents-bridge",
+        });
+      }
+    }
+
+    // For pre-existing secondary host instruction files (CLAUDE.md, GEMINI.md,
+    // .github/copilot-instructions.md, .windsurfrules, .clinerules), append a compact
+    // managed pointer to AGENTS.md + `ac prime --changed` without ever creating absent files.
+    const explicitHostFilter =
+      options.hosts !== undefined ? new Set<SetupHostId>(options.hosts) : null;
+    for (const target of HOST_POINTER_BRIDGE_TARGETS) {
+      if (
+        explicitHostFilter !== null &&
+        (target.hostId === undefined || !explicitHostFilter.has(target.hostId))
+      ) {
+        continue;
+      }
+      if (target.allowDirectorySkip && isNonSymlinkRepoDirectory(repoRoot, target.rel)) {
+        continue;
+      }
+      const targetPath = join(repoRoot, target.rel);
+      const targetPresence = probeRepoFilePresence(repoRoot, target.rel);
+      if (targetPresence === "missing") {
+        continue;
+      }
+      if (targetPresence === "unsafe_symlink") {
+        actions.push({
+          id: target.id,
+          kind: "merge_host_pointer_bridge",
+          ...(target.hostId !== undefined ? { hostId: target.hostId } : {}),
+          scope: "repo",
+          targetPath,
+          status: "blocked",
+          summary: `${target.rel} is a symlink, exceeds the read limit, or is unreadable; refusing to write.`,
+        });
+        continue;
+      }
+      const snap = readRegularFileSnapshotUnderRoot(repoRoot, target.rel);
+      const merge = inspectHostPointerBridgeMerge(snap.content, target.rel);
+      if (merge.status === "already_configured") {
+        actions.push({
+          id: target.id,
+          kind: "merge_host_pointer_bridge",
+          ...(target.hostId !== undefined ? { hostId: target.hostId } : {}),
+          scope: "repo",
+          targetPath,
+          status: "already_configured",
+          summary: `${target.rel} already bridges AGENTS.md or ac prime.`,
+        });
+      } else if (merge.status === "ready_to_merge") {
+        actions.push({
+          id: target.id,
+          kind: "merge_host_pointer_bridge",
+          ...(target.hostId !== undefined ? { hostId: target.hostId } : {}),
+          scope: "repo",
+          targetPath,
+          status: "ready_to_apply",
+          summary: merge.summary,
+          manualCommand: "ac adapter agents-bridge",
+          contentToWrite: merge.mergedContent,
+          authorizedRoot: repoRoot,
+          relativeTarget: target.rel,
+          expectedSnapshot: snap,
+        });
+      } else {
+        actions.push({
+          id: target.id,
+          kind: "merge_host_pointer_bridge",
+          ...(target.hostId !== undefined ? { hostId: target.hostId } : {}),
           scope: "repo",
           targetPath,
           status: "manual_merge_required",
@@ -2682,9 +2788,17 @@ export function uninstallSetup(rawOptions: SetupOptions = {}): SetupUninstallRes
       readonly id: string;
       readonly hostId?: SetupHostId;
       readonly rel: string;
+      readonly allowDirectorySkip?: boolean;
       readonly inspectFn: (content: string) => ReturnType<typeof inspectAgentsMdUninstall>;
     }[] = [
       { id: "repo-agents-bridge", rel: "AGENTS.md", inspectFn: inspectAgentsMdUninstall },
+      ...HOST_POINTER_BRIDGE_TARGETS.map((target) => ({
+        id: target.id,
+        ...(target.hostId !== undefined ? { hostId: target.hostId } : {}),
+        rel: target.rel,
+        ...(target.allowDirectorySkip ? { allowDirectorySkip: true } : {}),
+        inspectFn: (content: string) => inspectHostPointerBridgeUninstall(content, target.rel),
+      })),
       {
         id: "host-claude-hook",
         hostId: "claude-code",
@@ -2744,6 +2858,16 @@ export function uninstallSetup(rawOptions: SetupOptions = {}): SetupUninstallRes
 
     for (const target of repoTargets) {
       const fullPath = join(repoRoot, target.rel);
+      if (target.allowDirectorySkip && isNonSymlinkRepoDirectory(repoRoot, target.rel)) {
+        skippedCount += 1;
+        outcomes.push({
+          id: target.id,
+          targetPath: fullPath,
+          outcome: "skipped_not_present",
+          detail: `${target.rel} is a rules directory (not a single file).`,
+        });
+        continue;
+      }
       const presence = probeRepoFilePresence(repoRoot, target.rel);
       if (presence === "missing") {
         skippedCount += 1;

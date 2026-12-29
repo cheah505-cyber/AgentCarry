@@ -132,6 +132,32 @@ export function renderManagedAgentsBridgeBlock(eol: "\r\n" | "\n" = "\n"): strin
   return formatBlockWithEol(`${AGENTS_BRIDGE_START_MARKER}\n${inner}\n${AGENTS_BRIDGE_END_MARKER}\n`, eol);
 }
 
+function renderHostPointerBridgeInner(relPath: string): string {
+  if (relPath === "CLAUDE.md") {
+    return [
+      "## AgentCarry Bridge",
+      "",
+      "@AGENTS.md",
+      "Run `ac prime --changed` before editing; follow `AGENTS.md` for AgentCarry task/verify/handoff rules.",
+      "",
+    ].join("\n");
+  }
+  return [
+    "## AgentCarry Bridge",
+    "",
+    "See `AGENTS.md` for standing project rules and run `ac prime --changed` before editing.",
+    "",
+  ].join("\n");
+}
+
+export function renderManagedHostPointerBridgeBlock(
+  relPath: string,
+  eol: "\r\n" | "\n" = "\n",
+): string {
+  const inner = renderHostPointerBridgeInner(relPath).replace(/\r\n/g, "\n").trimEnd();
+  return formatBlockWithEol(`${AGENTS_BRIDGE_START_MARKER}\n${inner}\n${AGENTS_BRIDGE_END_MARKER}\n`, eol);
+}
+
 interface MarkerLineMatch {
   readonly kind: "start" | "end";
   readonly lineStartOffset: number;
@@ -420,6 +446,172 @@ export function inspectAgentsMdUninstall(existingContent: string): UninstallInsp
     // Never delete a file that had non-empty user bytes (even whitespace) outside the managed block (R2-H4).
     removeFile: false,
     summary: "Remove managed AgentCarry bridge block from AGENTS.md.",
+  };
+}
+
+function isExactCurrentHostPointerInner(innerRaw: string, relPath: string): boolean {
+  const normActual = innerRaw.replace(/\r\n/g, "\n").trim();
+  const normExpected = renderHostPointerBridgeInner(relPath).replace(/\r\n/g, "\n").trim();
+  return normActual === normExpected;
+}
+
+/**
+ * Inspects an existing secondary host instruction file (e.g. CLAUDE.md, GEMINI.md,
+ * .github/copilot-instructions.md, .windsurfrules, .clinerules) and determines whether
+ * a compact managed pointer to AGENTS.md + `ac prime --changed` can be appended safely.
+ *
+ * - Never creates files; never duplicates full AGENTS.md prose; never overwrites user edits.
+ * - Enforces unclosed-fence checks, single well-formed marker pair, and trailing-newline
+ *   reversibility identical to `inspectAgentsMdMerge`.
+ */
+export function inspectHostPointerBridgeMerge(
+  existingContent: string,
+  relPath: string,
+): MergeInspectionResult {
+  const eol = detectDominantEol(existingContent);
+  const scan = scanMarkdownFencesAndMarkers(existingContent);
+
+  if (scan.hasUnclosedFence) {
+    return {
+      status: "manual_merge_required",
+      reason: `${relPath} contains an unclosed fenced code block; refusing automatic append to preserve document structure.`,
+    };
+  }
+
+  const markers = scan.markers;
+  if (markers.length > 0) {
+    const starts = markers.filter((m) => m.kind === "start");
+    const ends = markers.filter((m) => m.kind === "end");
+    if (
+      starts.length !== 1 ||
+      ends.length !== 1 ||
+      starts[0]!.lineStartOffset >= ends[0]!.lineStartOffset
+    ) {
+      return {
+        status: "manual_merge_required",
+        reason: `${relPath} has malformed or duplicate AgentCarry bridge markers; resolve manually.`,
+      };
+    }
+
+    const startM = starts[0]!;
+    const endM = ends[0]!;
+    const currentInner = existingContent.slice(startM.nextLineOffset, endM.lineStartOffset);
+    if (isExactCurrentHostPointerInner(currentInner, relPath)) {
+      return { status: "already_configured" };
+    }
+    return {
+      status: "manual_merge_required",
+      reason: `Managed AgentCarry bridge block in ${relPath} was customized; refusing to overwrite user edits automatically.`,
+    };
+  }
+
+  // Unmanaged file: if non-fenced prose already bridges AGENTS.md or ac prime, leave untouched.
+  if (/(?<![A-Za-z0-9_-])AGENTS\.md(?![A-Za-z0-9_-])|\bac\s+prime\b/i.test(scan.nonFencedProse)) {
+    return { status: "already_configured" };
+  }
+
+  if (existingContent.length > 0 && !existingContent.endsWith("\n")) {
+    return {
+      status: "manual_merge_required",
+      reason: `Existing ${relPath} does not end with a trailing newline; append a newline or merge the AgentCarry bridge manually to preserve byte-exact reversibility.`,
+    };
+  }
+
+  const managed = renderManagedHostPointerBridgeBlock(relPath, eol);
+  const mergedContent =
+    existingContent.length === 0 ? managed : `${existingContent}${eol}${managed}`;
+  return {
+    status: "ready_to_merge",
+    mergedContent,
+    summary: `Append compact managed AgentCarry bridge pointer to existing ${relPath} (preserves user text).`,
+  };
+}
+
+/**
+ * Surgically removes the exact managed AgentCarry pointer block from an existing secondary
+ * host instruction file while preserving every user byte verbatim. Never deletes the host file.
+ */
+export function inspectHostPointerBridgeUninstall(
+  existingContent: string,
+  relPath: string,
+): UninstallInspectionResult {
+  const scan = scanMarkdownFencesAndMarkers(existingContent);
+  if (scan.hasUnclosedFence) {
+    return {
+      status: "manual_required",
+      reason: `${relPath} contains an unclosed fenced code block; remove bridge manually.`,
+    };
+  }
+
+  const markers = scan.markers;
+  if (markers.length === 0) {
+    if (/\bAgentCarry\b|\bac\s+prime\b/i.test(scan.nonFencedProse)) {
+      return {
+        status: "manual_required",
+        reason: `${relPath} contains an unmanaged AgentCarry reference without markers; edit manually.`,
+      };
+    }
+    return { status: "not_present" };
+  }
+
+  const starts = markers.filter((m) => m.kind === "start");
+  const ends = markers.filter((m) => m.kind === "end");
+  if (
+    starts.length !== 1 ||
+    ends.length !== 1 ||
+    starts[0]!.lineStartOffset >= ends[0]!.lineStartOffset
+  ) {
+    return {
+      status: "manual_required",
+      reason: `${relPath} has malformed or duplicate AgentCarry markers; remove manually.`,
+    };
+  }
+
+  const startM = starts[0]!;
+  const endM = ends[0]!;
+  const currentInner = existingContent.slice(startM.nextLineOffset, endM.lineStartOffset);
+  if (!isExactCurrentHostPointerInner(currentInner, relPath)) {
+    return {
+      status: "manual_required",
+      reason: `Managed AgentCarry bridge block in ${relPath} contains user customizations; refusing automatic removal.`,
+    };
+  }
+
+  const rawBefore = existingContent.slice(0, startM.lineStartOffset);
+  const rawAfter = existingContent.slice(endM.nextLineOffset);
+
+  const stripOneTrailingSeparator = (text: string): string => {
+    if (text.endsWith("\r\n")) {
+      const candidate = text.slice(0, -2);
+      if (candidate.endsWith("\r\n") || candidate.endsWith("\n")) {
+        return candidate;
+      }
+    } else if (text.endsWith("\n")) {
+      const candidate = text.slice(0, -1);
+      if (candidate.endsWith("\r\n") || candidate.endsWith("\n")) {
+        return candidate;
+      }
+    }
+    return text;
+  };
+
+  let nextContent: string;
+  if (rawBefore.length === 0 && rawAfter.length === 0) {
+    nextContent = "";
+  } else if (rawBefore.length > 0 && rawAfter.length === 0) {
+    nextContent = stripOneTrailingSeparator(rawBefore);
+  } else if (rawBefore.length === 0 && rawAfter.length > 0) {
+    nextContent = rawAfter;
+  } else {
+    nextContent = `${stripOneTrailingSeparator(rawBefore)}${rawAfter}`;
+  }
+
+  return {
+    status: "ready_to_uninstall",
+    nextContent,
+    // Secondary host files pre-existed before `ac setup`; restore bytes without deleting the user's file.
+    removeFile: false,
+    summary: `Remove managed AgentCarry bridge pointer from ${relPath}.`,
   };
 }
 

@@ -757,11 +757,15 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
     const claudeMdRead = readRepoFileSafeDetailed(repoRoot, "CLAUDE.md");
     const geminiMdRead = readRepoFileSafeDetailed(repoRoot, "GEMINI.md");
     const copilotMdRead = readRepoFileSafeDetailed(repoRoot, ".github/copilot-instructions.md");
+    const windsurfRead = readRepoFileSafeDetailed(repoRoot, ".windsurfrules");
+    const clineRead = readRepoFileSafeDetailed(repoRoot, ".clinerules");
     if (
       agentsMdRead.tooLarge ||
       claudeMdRead.tooLarge ||
       geminiMdRead.tooLarge ||
-      copilotMdRead.tooLarge
+      copilotMdRead.tooLarge ||
+      windsurfRead.tooLarge ||
+      clineRead.tooLarge
     ) {
       ruleScanBudget.truncated = true;
     }
@@ -769,6 +773,8 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
     const claudeMd = claudeMdRead.content;
     const geminiMd = geminiMdRead.content;
     const copilotMd = copilotMdRead.content;
+    const windsurfRules = windsurfRead.content;
+    const clineRules = clineRead.content;
 
     const repoAlwaysLoadedCandidates: ReadonlyArray<{
       readonly relPath: string;
@@ -783,6 +789,8 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
         host: "github-copilot",
         content: copilotMd,
       },
+      { relPath: ".windsurfrules", host: "windsurf", content: windsurfRules },
+      { relPath: ".clinerules", host: "cline", content: clineRules },
     ];
     for (const item of repoAlwaysLoadedCandidates) {
       if (item.content === null) {
@@ -832,6 +840,8 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
       for (const extra of [
         { relPath: "GEMINI.md", content: geminiMd },
         { relPath: ".github/copilot-instructions.md", content: copilotMd },
+        { relPath: ".windsurfrules", content: windsurfRules },
+        { relPath: ".clinerules", content: clineRules },
       ]) {
         if (extra.content && !/AGENTS\.md|ac\s+prime/i.test(extra.content)) {
           findings.push({
@@ -840,7 +850,7 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
             title: `Additional host instruction file (${extra.relPath}) does not bridge AGENTS.md`,
             detail: `${extra.relPath} coexists with AGENTS.md without referencing AGENTS.md or ac prime, risking cross-host rule drift.`,
             path: join(repoRoot, extra.relPath),
-            remediation: `Reference AGENTS.md or "ac prime --changed" in ${extra.relPath} so all hosts share one authoritative rule source.`,
+            remediation: `Reference AGENTS.md or "ac prime --changed" in ${extra.relPath} (or run "ac setup --apply") so all hosts share one authoritative rule source.`,
           });
         }
       }
@@ -1252,6 +1262,17 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
       host: "github-copilot",
       entries: copilotItems.map((s) => s.entry),
     });
+  }
+  for (const extraHost of ["windsurf", "cline"] as const) {
+    const items = alwaysLoadedItems.filter((s) => s.entry.host === extraHost);
+    if (items.length > 0) {
+      const entries = items.map((s) => s.entry);
+      const repoItem = items.find((s) => s.entry.scope === "repo");
+      if (repoAgentsItem && repoItem && explicitlyImportsAgentsMd(repoItem.content)) {
+        entries.push(repoAgentsItem.entry);
+      }
+      hostSessions.push({ host: extraHost, entries });
+    }
   }
 
   for (const session of hostSessions) {
