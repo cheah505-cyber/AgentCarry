@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=064fec102e2970fb69f25af33f750ea7f528c6230120afecd78dcd8e1a9a2f27 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=a7007302dc9e5470d9cdf2eac994cd17c58d8defdf1fefc58e50ef2131bba71e -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -22,8 +22,8 @@
 - [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_88aaa3fb-32ad-4152-b843-afbec169da51` (from: `cli:local`)
-- next_first_action: Confirm 3-OS CI 4/4 green on the new HEAD, await Round-3 dual-blind PASS for ba83b1b..HEAD, then archive combined v1.6.6 PROC-01 signoff card and package v1.6.6 (zero src/ edits; do NOT post announcements yet).
+- handoff_id: `hoff_e134dc7d-ffea-47f2-870e-bec125ca1443` (from: `cli:local`)
+- next_first_action: Complete v1.6.6 npm OIDC publish via release.yml, create GitHub Release v1.6.6, upgrade local global ac CLI to 1.6.6, and sync v1.6-launch-kit.md + ac-adoption-risk-register.md (do NOT post external announcements).
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`

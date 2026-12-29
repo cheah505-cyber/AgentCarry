@@ -2,6 +2,18 @@
 
 All notable changes to `@agentcarry/cli` are documented in this file.
 
+## [1.6.6] - 2026-12-30
+
+- **Setup Merge & Uninstall Boundary Hardening (`src/adapters/setup-merge.ts`, `src/adapters/host-native-mcp.ts`, `src/adapters/setup.ts`)**:
+  - Enforced the `128 KiB` (`MAX_SETUP_MERGE_BYTES`) post-merge UTF-8 byte cap across all 4 automatic merge exits so borderline files never cross the read limit and lock out future `inspect`/`uninstall`, and failed closed (`manual_merge_required`) on malformed `agentcarry:bridge:start|end` marker lines outside fenced code blocks (closing `v1.6.5` audit Nit-1 & Nit-2).
+  - Added `serializeJsonWithinSetupLimit` across `.claude/settings.local.json`, `mcpServers`, and OpenCode uninstall paths: keeps 2-space pretty-print for normal configs, automatically falls back to compact JSON (preserving BOM/EOL and user data) when pretty-printing would exceed `128 KiB`, fails closed when even compact JSON exceeds `128 KiB`, and aligned all 5 repo fail-closed refusal messages to report `(symlink, exceeds the read limit, or is unreadable)`.
+- **Multi-Host Runtime Diagnostics & Actionable Setup Summaries (`ac doctor --verbose`, `ac setup`)**:
+  - Added read-only, shell-free runtime probing (`probeDoctorRuntime` / `parseGitVersionString` with `sanitizeTerminalInline` ANSI/Bidi stripping / `isGitVersionSupported`) verifying Node `>=24` and Git `>=2.31` (emitting `DOC-01` `warn` on missing or `<2.31` Git without false warnings on modern Git).
+  - Added `ac doctor --verbose` / `-v` to display `Runtime` and per-file sanitized `Rule Source Inventory` (keeping default `ac doctor` compact), upgraded `ac setup` preview with explicit status counts (`ready`, `configured`, `manual`, `blocked`), `Attention:` / `Next step: resolve ...` / pure `manual_only` notes, and itemized `ac setup --apply` failure/blocked/manual guidance.
+- **Direct-API Prompt-Cache Telemetry & Large-Repo Cross-OS Benchmark Tiers (`evals/`)**:
+  - Added zero-dependency provider cache telemetry parsing (`extractProviderUsage` supporting OpenAI, DeepSeek, Anthropic `input_tokens + cache_read + cache_creation` semantics, Gemini snake_case & REST camelCase, and honest `provider_omitted`) and the controlled `evals/agent-bench/cli.mjs cache-probe` CLI (comparing real `ac prime` static prefix against an equal-length volatile header, `--provider custom` via `API_KEY` / `CUSTOM_API_KEY`, full pre-truncation secret redaction preserving `[REDACTED]`, Markdown `## Infra Errors` disclosure, and non-zero exit code on infra failure).
+  - Extended `evals/perf-benchmark.mjs` (streaming `git fast-import` + `--dirty`) and `.github/workflows/perf-cross-os.yml` (`50/10k/50k/100k` scales with validated `env:` inputs), backfilled 10k+15 (3-OS) and 100k+15 (Linux & Windows NTFS) baselines into `docs/ac-adoption-risk-register.md`, relaxed Windows-only timing budgets in two M4/M5 tests without weakening assertions, and completed dual-blind `PROC-01` signoff (`997358f..44ac1f4`).
+
 ## [1.6.5] - 2026-12-29
 
 - **Reversible Pointer Bridges for Existing Secondary Host Rule Files (`ac setup` / `ac setup --uninstall` / `ac doctor`)**:
