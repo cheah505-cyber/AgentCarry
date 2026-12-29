@@ -275,6 +275,9 @@ async function main() {
     } else {
       process.stdout.write(`${probe.markdown}\n`);
     }
+    if (probe.arms.acStablePrefix.infraError || probe.arms.volatilePrefixControl.infraError) {
+      process.exitCode = 1;
+    }
     return;
   }
 

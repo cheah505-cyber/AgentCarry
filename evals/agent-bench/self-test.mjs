@@ -2446,12 +2446,14 @@ async function runPromptCacheProbeLoopbackSentinel() {
   const seenSystemPrefixes = new Set();
   let mode = "prefix_cache";
   const secretKey = "synthetic-loopback-api-key-never-logged";
+  let expectedSecretKey = secretKey;
+  let errorEchoPrefixLen = 0;
 
   const server = createServer((req, res) => {
     const chunks = [];
     req.on("data", (chunk) => chunks.push(chunk));
     req.on("end", () => {
-      assert.equal(req.headers.authorization, `Bearer ${secretKey}`);
+      assert.equal(req.headers.authorization, `Bearer ${expectedSecretKey}`);
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       const sysMsg = String(body.messages?.[0]?.content ?? "");
       const userMsg = String(body.messages?.[1]?.content ?? "");
@@ -2462,7 +2464,8 @@ async function runPromptCacheProbeLoopbackSentinel() {
 
       if (mode === "http_400_echo_secret") {
         res.writeHead(400, { "Content-Type": "text/plain" });
-        res.end(`upstream rejected Bearer ${secretKey} for model`);
+        const pad = "Z".repeat(errorEchoPrefixLen);
+        res.end(`${pad}${expectedSecretKey} trailing-context`);
         return;
       }
 
@@ -2606,8 +2609,10 @@ async function runPromptCacheProbeLoopbackSentinel() {
     assert.equal(cliReport.arms.acStablePrefix.infraError, null);
     assert.ok((cliReport.arms.acStablePrefix.summary.warmTurnCacheHitRatePct ?? 0) > 60);
 
-    // 4. HTTP 400 error body echoing the API key must be redacted before entering infraError or report output.
+    // 4. HTTP 400 error body echoing API key across 800-char boundary & ultra-long 4008-char key must
+    // preserve complete `[REDACTED]` marker, disclose infraError in Markdown, exit 1 in CLI, and leak zero fragments.
     mode = "http_400_echo_secret";
+    errorEchoPrefixLen = 795;
     const errReport = await runPromptCacheProbe({
       provider: "custom",
       model: "loopback-echo-secret",
@@ -2618,8 +2623,74 @@ async function runPromptCacheProbeLoopbackSentinel() {
     });
     assert.equal(errReport.arms.acStablePrefix.infraError?.code, "HTTP_400");
     assert.equal(errReport.arms.acStablePrefix.infraError?.message.includes("[REDACTED]"), true);
+    assert.equal(errReport.markdown.includes("## Infra Errors"), true);
+    assert.equal(errReport.markdown.includes("HTTP_400"), true);
+    assert.equal(errReport.markdown.includes("[REDACTED]"), true);
+    assert.equal(errReport.markdown.includes("`error (HTTP_400)`"), true);
     assert.equal(JSON.stringify(errReport).includes(secretKey), false);
     assert.equal(errReport.markdown.includes(secretKey), false);
+    assert.equal(JSON.stringify(errReport).includes(secretKey.slice(0, 12)), false);
+
+    // 4b. Ultra-long 4008-char key placed at offset 790 must be redacted BEFORE truncation (zero prefix leak).
+    const longSecretKey = `sk-long-${"Q7x9".repeat(1000)}`;
+    expectedSecretKey = longSecretKey;
+    errorEchoPrefixLen = 790;
+    const longErrReport = await runPromptCacheProbe({
+      provider: "custom",
+      model: "loopback-echo-long-secret",
+      baseUrl,
+      apiKey: longSecretKey,
+      turns: 2,
+      minPrefixChars: 800,
+    });
+    assert.equal(longErrReport.arms.acStablePrefix.infraError?.code, "HTTP_400");
+    assert.equal(longErrReport.arms.acStablePrefix.infraError?.message.includes("[REDACTED]"), true);
+    assert.equal(longErrReport.markdown.includes("[REDACTED]"), true);
+    assert.equal(JSON.stringify(longErrReport).includes("sk-long-"), false);
+    assert.equal(longErrReport.markdown.includes("sk-long-"), false);
+
+    // 4c. CLI default Markdown mode must exit 1 on infraError and visibly report HTTP_400 + [REDACTED].
+    expectedSecretKey = secretKey;
+    errorEchoPrefixLen = 805;
+    const cliErrRun = await new Promise((resolveCli, rejectCli) => {
+      const child = spawn(
+        process.execPath,
+        [
+          cliPath,
+          "cache-probe",
+          "--provider",
+          "custom",
+          "--base-url",
+          baseUrl,
+          "--model",
+          "loopback-cli-http-400",
+          "--turns",
+          "2",
+          "--min-prefix-chars",
+          "800",
+        ],
+        {
+          env: { ...process.env, API_KEY: secretKey },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => {
+        stdout += d.toString("utf8");
+      });
+      child.stderr.on("data", (d) => {
+        stderr += d.toString("utf8");
+      });
+      child.on("error", rejectCli);
+      child.on("close", (code) => resolveCli({ code, stdout, stderr }));
+    });
+    assert.equal(cliErrRun.code, 1, `Expected CLI cache-probe exit 1 on HTTP 400, got ${cliErrRun.code}`);
+    assert.equal(cliErrRun.stdout.includes("HTTP_400"), true);
+    assert.equal(cliErrRun.stdout.includes("[REDACTED]"), true);
+    assert.equal(cliErrRun.stdout.includes("`provider_omitted`"), false);
+    assert.equal(cliErrRun.stdout.includes(secretKey), false);
+    assert.equal(cliErrRun.stderr.includes(secretKey), false);
   } finally {
     await new Promise((resolveClose) => server.close(resolveClose));
   }

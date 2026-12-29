@@ -618,6 +618,27 @@ function redactSecretText(text, secret) {
   return raw.split(secret).join("[REDACTED]");
 }
 
+function truncateRedactedErrorSnippet(fullText, secret, maxLen = 800) {
+  const raw = String(fullText ?? "");
+  const redacted = redactSecretText(raw, secret);
+  const marker = "[REDACTED]";
+  const hadSecret = redacted !== raw;
+  if (redacted.length <= maxLen) return redacted;
+  let end = maxLen;
+  // Never slice an emitted `[REDACTED]` marker in half across the maxLen boundary.
+  const searchStart = Math.max(0, maxLen - marker.length + 1);
+  const splitIdx = redacted.indexOf(marker, searchStart);
+  if (splitIdx !== -1 && splitIdx < maxLen) {
+    end = splitIdx + marker.length;
+  }
+  let snippet = redacted.slice(0, end);
+  // If a secret occurred past the truncation boundary, keep the redaction signal explicit.
+  if (hadSecret && !snippet.includes(marker)) {
+    snippet = `${snippet} ...${marker}`;
+  }
+  return snippet;
+}
+
 async function requestChatCompletion({ baseUrl, apiKey, body }) {
   let lastInfraError = null;
   for (let attempt = 0; attempt <= MAX_HTTP_RETRIES; attempt += 1) {
@@ -637,8 +658,7 @@ async function requestChatCompletion({ baseUrl, apiKey, body }) {
         const payload = await response.json();
         return { ok: true, payload, ttfbMs };
       }
-      const rawErrText = (await response.text()).slice(0, 4096);
-      const errBody = redactSecretText(rawErrText, apiKey).slice(0, 800);
+      const errBody = truncateRedactedErrorSnippet(await response.text(), apiKey, 800);
       const message = `Provider HTTP ${response.status}: ${errBody}`;
       if (RETRYABLE_HTTP_STATUS.has(response.status) && attempt < MAX_HTTP_RETRIES) {
         lastInfraError = { code: `HTTP_${response.status}`, message };
@@ -648,7 +668,11 @@ async function requestChatCompletion({ baseUrl, apiKey, body }) {
     } catch (error) {
       const isTimeout = error?.name === "TimeoutError" || error?.name === "AbortError";
       const code = isTimeout ? "HTTP_TIMEOUT" : "NETWORK_ERROR";
-      const message = redactSecretText(error instanceof Error ? error.message : String(error), apiKey);
+      const message = truncateRedactedErrorSnippet(
+        error instanceof Error ? error.message : String(error),
+        apiKey,
+        800,
+      );
       if (attempt < MAX_HTTP_RETRIES) {
         lastInfraError = { code, message };
       } else {
@@ -697,7 +721,7 @@ export async function runOpenAiCompatibleAgent({
     throw new Error(`Missing --model for provider '${provider}'`);
   }
   if (!resolvedApiKey) {
-    const envHint = preset ? preset.apiKeyEnv : "API_KEY";
+    const envHint = preset ? preset.apiKeyEnv : "API_KEY (or CUSTOM_API_KEY)";
     throw new Error(`Missing API key for provider '${provider}'. Set environment variable ${envHint}.`);
   }
   if (!["none", "hook", "bridge"].includes(hostMode)) {
@@ -1092,14 +1116,29 @@ export function renderPromptCacheProbeMarkdown(report) {
       arm.turnUsage.length > 0
         ? Math.round(arm.turnUsage.reduce((s, t) => s + Number(t.ttfbMs ?? 0), 0) / arm.turnUsage.length)
         : 0;
+    const statusCell = arm.infraError
+      ? `\`error (${arm.infraError.code})\``
+      : `\`${arm.summary.cacheTelemetryStatus}\``;
     lines.push(
-      `| \`${arm.arm}\` | \`${arm.summary.cacheTelemetryStatus}\` | ${arm.summary.cacheFields.length > 0 ? arm.summary.cacheFields.map((f) => `\`${f}\``).join(", ") : "none"} | ${arm.totals.promptTokens} | ${arm.totals.cachedTokens} | ${fmtPct(arm.summary.cacheHitRatePct)} | ${fmtPct(arm.summary.warmTurnCacheHitRatePct)} | ${meanTtfb} |`,
+      `| \`${arm.arm}\` | ${statusCell} | ${arm.summary.cacheFields.length > 0 ? arm.summary.cacheFields.map((f) => `\`${f}\``).join(", ") : "none"} | ${arm.totals.promptTokens} | ${arm.totals.cachedTokens} | ${fmtPct(arm.summary.cacheHitRatePct)} | ${fmtPct(arm.summary.warmTurnCacheHitRatePct)} | ${meanTtfb} |`,
     );
   }
   lines.push(
     "",
     `- **Warm-Turn (T>=2) Cache Hit Delta (\`ac-stable-prefix\` - \`volatile-prefix-control\`)**: **${deltaStr}**`,
     `- **AC Static Prefix SHA-256**: \`${report.acPrefixStability.staticPrefixSha256 ?? "unknown"}\``,
+  );
+  const erroredArms = [report.arms.acStablePrefix, report.arms.volatilePrefixControl].filter(
+    (arm) => arm.infraError !== null && arm.infraError !== undefined,
+  );
+  if (erroredArms.length > 0) {
+    lines.push("", "## Infra Errors", "");
+    for (const arm of erroredArms) {
+      const safeMsg = String(arm.infraError.message ?? "").replace(/\r?\n/g, " ");
+      lines.push(`- \`${arm.arm}\`: \`${arm.infraError.code}\` — ${safeMsg}`);
+    }
+  }
+  lines.push(
     "",
     "## Per-Turn Breakdown",
     "",
@@ -1158,7 +1197,7 @@ export async function runPromptCacheProbe({
     throw new Error(`Missing --model for provider '${provider}'`);
   }
   if (!resolvedApiKey) {
-    const envHint = preset ? preset.apiKeyEnv : "API_KEY";
+    const envHint = preset ? preset.apiKeyEnv : "API_KEY (or CUSTOM_API_KEY)";
     throw new Error(`Missing API key for provider '${provider}'. Set environment variable ${envHint}.`);
   }
 

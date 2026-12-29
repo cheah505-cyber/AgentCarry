@@ -49,7 +49,7 @@ node evals/agent-bench/cli.mjs report --suite-dir /tmp/ac-pilot-deepseek --resco
 ```
 
 ### 3. Optional OpenAI-Compatible API Runner & Direct Prompt-Cache Telemetry Probe (Zero New Dependencies)
-Supports OpenAI (`OPENAI_API_KEY`), GLM (`GLM_API_KEY`), DeepSeek (`DEEPSEEK_API_KEY`), or any custom OpenAI-compatible endpoint (`--base-url`). Captures per-turn provider `usage` (`prompt_tokens_details.cached_tokens`, `prompt_cache_hit_tokens`, `cache_read_input_tokens`, `cached_content_token_count`, and honest `provider_omitted` status when absent) with overall and warm-turn (`T>=2`) cache hit rates:
+Supports OpenAI (`OPENAI_API_KEY`), GLM (`GLM_API_KEY`), DeepSeek (`DEEPSEEK_API_KEY`), or any custom OpenAI-compatible endpoint (`--provider custom --base-url <url>`, reading `API_KEY` or `CUSTOM_API_KEY`). Captures per-turn provider `usage` (`prompt_tokens_details.cached_tokens`, `prompt_cache_hit_tokens`, `cache_read_input_tokens`, `cached_content_token_count` / `cachedContentTokenCount`, and honest `provider_omitted` status when absent) with overall and warm-turn (`T>=2`) cache hit rates:
 ```bash
 node evals/agent-bench/cli.mjs prepare --scenario S1-STALE-HANDOFF --arm ac-cli --out-dir /tmp/ac-api-smoke --model-tag deepseek
 DEEPSEEK_API_KEY=... node evals/agent-bench/cli.mjs run-api --run-dir /tmp/ac-api-smoke/<run-id> --provider deepseek

@@ -1619,7 +1619,8 @@ export function inspectSetup(rawOptions: SetupOptions = {}): SetupInspectResult 
           scope: "repo",
           targetPath,
           status: "blocked",
-          summary: "Refusing to write symlinked .claude/settings.local.json.",
+          summary:
+            "Refusing to write .claude/settings.local.json (symlink, exceeds the read limit, or is unreadable).",
         });
       } else {
         const snap = readRegularFileSnapshotUnderRoot(repoRoot, rel);
@@ -1690,7 +1691,8 @@ export function inspectSetup(rawOptions: SetupOptions = {}): SetupInspectResult 
           scope: "repo",
           targetPath: mcpPath,
           status: "blocked",
-          summary: "Refusing to write symlinked .cursor/mcp.json.",
+          summary:
+            "Refusing to write .cursor/mcp.json (symlink, exceeds the read limit, or is unreadable).",
         });
       } else {
         const snap = readRegularFileSnapshotUnderRoot(repoRoot, mcpRel);
@@ -1763,7 +1765,8 @@ export function inspectSetup(rawOptions: SetupOptions = {}): SetupInspectResult 
           scope: "repo",
           targetPath: rulesPath,
           status: "blocked",
-          summary: "Refusing to write symlinked .cursor/rules/agentcarry.mdc.",
+          summary:
+            "Refusing to write .cursor/rules/agentcarry.mdc (symlink, exceeds the read limit, or is unreadable).",
         });
       } else {
         const snap = readRegularFileSnapshotUnderRoot(repoRoot, rulesRel);
@@ -1831,7 +1834,8 @@ export function inspectSetup(rawOptions: SetupOptions = {}): SetupInspectResult 
           scope: "repo",
           targetPath,
           status: "blocked",
-          summary: "Refusing to write symlinked .gemini/settings.json.",
+          summary:
+            "Refusing to write .gemini/settings.json (symlink, exceeds the read limit, or is unreadable).",
         });
       } else {
         const snap = readRegularFileSnapshotUnderRoot(repoRoot, rel);
@@ -2885,7 +2889,7 @@ export function uninstallSetup(rawOptions: SetupOptions = {}): SetupUninstallRes
           id: target.id,
           targetPath: fullPath,
           outcome: "failed",
-          detail: `Refusing to touch symlinked or unreadable ${target.rel}.`,
+          detail: `Refusing to touch ${target.rel} (symlink, exceeds the read limit, or is unreadable).`,
         });
         continue;
       }
