@@ -7,8 +7,7 @@
 
 ## 活跃队列（Active / Ready）
 
-- [ ] **`ADOPTION-RISK-P1-P3`** | status: `ready` | priority: `P2` | discovered_from: `ADOPTION-RISK-01`
-  - **目标**：推进 P1–P3 采用风险剩余项（多人协作与外部审批身份、实验原型成熟度；100k–150k+ 规模压测与 Monorepo `M5+L1/L4+SP1` 护栏已随 `v1.6.3` 交付）；详见 [docs/ac-adoption-risk-register.md](docs/ac-adoption-risk-register.md)。
+（当前无开放工程任务；P1–P3 采用风险中的只读规则源治理、验证/审批可观测与 3-OS 延迟基线已随 `v1.6.4` 结案交付，剩余远期方向——多人协作/外部审批身份、100k+ 慢速 FS 真机压测与实验原型成熟度——持续记录于 [docs/ac-adoption-risk-register.md](docs/ac-adoption-risk-register.md)。）
 
 ---
 
@@ -25,6 +24,7 @@
 
 | 版本 | 日期 | 关键交付 | 完整账本与证据 |
 | :--- | :--- | :--- | :--- |
+| **`v1.6.4`** | 2026-12-29 | `ac doctor` 多宿主规则源清单与安全硬化 `DOC-02`（按宿主会话常驻预算、未桥接入口、跨源逐字重复行、反 ReDoS 线性剥离、有界 `opendirSync` + `2 MiB` 预算截断披露、默认 L0 逐段 symlink 拒绝、父目录 `lstat` 常规文件校验、Bidi/C1 与终端输出净化）、`ac stats` / `ac ui` 零迁移只读验证耗时分布（`avg`/`p50`/`p95`/`max`）与审批介入统计（兼容 pre-v9）、`verifier.ts` `tryRunGitUtf8` 严格仅放行 detached `exit 1`、`SKILL.md` `ac stats` 修正与 `v1.6.1`–`v1.6.3` 旧摘要原地升级、手动 3-OS 性能基准工作流与 Linux/macOS/Windows 延迟基线回填，以及 `PROC-01` 双盲终审签收（`58dfa83..66023be`） | [CHANGELOG.md](CHANGELOG.md) · [PROC-01 签收](docs/reviews/2026-12-29-v164-proc01-code-audit-card.md) |
 | **`v1.6.3`** | 2026-12-29 | 150k+ 规模快照与流式 64 KiB 哈希加固（单次 `ls-files -v --stage -z`、`Buffer` `parsePorcelainZ`、纳秒 `mtimeNs`/`ctimeNs`、20s 共享预算确定性超时归类）、Monorepo `M5+L1/L4+SP1` 护栏（跨生态锁文件保护、128 保护路径与 160 行审批容量对齐、512 路径 `prime --changed` L2 召回与 5s 净化回退、零迁移人类策略闭包锚定与防 TOCTOU/降级、`verify_input_paths` 拒通配符/控制符/目录 symlink）、`ac restore` 表结构/外键/连续迁移校验、`doctor --workspace` 探测失败诚实报错（`dirtyCount: null` / 非 strict 退出码 1）及 `PROC-01` 双盲终审签收（`9e41803..606cdd7`） | [CHANGELOG.md](CHANGELOG.md) · [PROC-01 签收](docs/reviews/2026-12-29-v163-proc01-code-audit-card.md) |
 | **`v1.6.2`** | 2026-12-29 | MCP standby/active 静态 7 工具 Schema 与中立 `instructions` 字节级一致（防共享缓存清空与 Glama `No tools`，调用仍严格 fail-closed `SCOPE_UNINITIALIZED`）、CI 纯文档/投影 `paths-ignore` + `workflow_dispatch` + PR `concurrency`、npm OIDC Trusted Publishing 零密钥自动发布与 `glama.json` 认领配置 | [CHANGELOG.md](CHANGELOG.md) |
 | **`v1.6.1`** | 2026-12-28 | TTY 门禁跨项目桌面审批（`ac approvals watch --all --dialog` + 双重重绑防 TOCTOU + 瞬时指数退避防饥饿）、`ac prime` 动态尾 `pending_approvals` 提示、`ac doctor` 低噪声 `info` 检查（旧官版 `SKILL.md` 与 `HANDOFF.md > 80` 行）、`TASKS.md` 无损归档与 `HANDOFF.md` 永久导航桩收口、`PROC-01` 双盲终审签收（`d722fb6..05a62d6`） | [CHANGELOG.md](CHANGELOG.md) · [PROC-01 签收](docs/reviews/2026-12-28-v161-desktop-approvals-proc01-signoff.md) |

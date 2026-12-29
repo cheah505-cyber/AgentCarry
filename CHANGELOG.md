@@ -2,6 +2,17 @@
 
 All notable changes to `@agentcarry/cli` are documented in this file.
 
+## [1.6.4] - 2026-12-29
+
+- **Multi-Host Rule-Source Governance & Hardened `ac doctor` Diagnostics (`DOC-02`, Zero Schema Migration)**:
+  - Added read-only `ruleSources` inventory to `ac doctor` (`--json` & CLI summary) spanning `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.cursor/rules/*.mdc`, `.claude/rules/*.md`, and L0 global host configs (`~/.agents`, `~/.claude`, `~/.codex`, `~/.gemini`), with per-host always-loaded token budget checks (`>4000` tokens per host session, avoiding false `--strict` warnings across mutually exclusive hosts while honoring explicit `@AGENTS.md` imports), unbridged multi-host entrypoint warnings, and low-noise `info` detection of verbatim duplicated substantive rule lines (`>=3` lines `>=40` chars, ignoring managed bridge blocks and `.cursor/rules/agentcarry.mdc`).
+  - Hardened rule-source scanning against malicious/untrusted repos: O(n) linear managed-bridge block stripping (anti-ReDoS), bounded `opendirSync` traversal (`<=512` entries / `<=64` files per rules dir) and shared `2 MiB` cross-source byte budget with explicit `truncated` + `DOC-02` info disclosure, segment-by-segment `lstat` parent/leaf symlink rejection on default L0 paths, `lstat` regular-file parent-dir upward-bleed checks (skipping `$HOME` under `--skip-global-configs`), C0/C1/Bidi filename filtering, and `sanitizeTerminalInline` output sanitization across `ac doctor` text lines.
+- **Read-Only Verification Duration & Human Approval Observability (`ac stats` & `ac ui`, Zero Schema Migration)**:
+  - Added `verification.durationStats` (`sampleCount`, `avgMs`, `p50Ms`, `p95Ms`, `maxMs` with 24h upper bound, Welford running mean, and resilient legacy JSON fallback) and `approvals` (`available`, `total`, `approved`, `rejected`, `expired`, `pending`, gracefully degrading to `available: false` on pre-v9 databases missing `approval_requests` or required columns) in strictly read-only `BEGIN DEFERRED` / `ROLLBACK` transactions and XSS-safe `ac ui` text-node rendering.
+- **Verifier Exit-Code Tightening, Skill Hygiene & 3-OS Latency Baseline (`V164-HYGIENE-01`, `PROC-01` Signed Off)**:
+  - Tightened `tryRunGitUtf8` in `src/core/verify/verifier.ts` so only clean detached-HEAD `exit 1` (`!killed && !signal && status === 1`) falls back to `detached:<sha>`, while `exit 128` / corrupt `HEAD` / spawn errors / `ENOBUFS` / signals / timeouts fail closed (`VERIFICATION_SNAPSHOT_REJECTED`).
+  - Fixed `ac status` → `ac stats` in `skills/agentcarry/SKILL.md`, registered the frozen `v1.6.1`–`v1.6.3` official Skill SHA-256 (`7455a89b...36bb`) for clean in-place upgrades via `ac setup --apply --with-skill`, cleaned unused constants/imports in `src/cli/pending-approval.ts`, added a manual `workflow_dispatch` 3-OS latency benchmark workflow (`.github/workflows/perf-cross-os.yml`), backfilled real Linux/macOS/Windows latency baselines into `docs/ac-adoption-risk-register.md`, aligned bilingual `CAPABILITIES` docs, and completed dual-blind `PROC-01` code audit signoff (`58dfa83..66023be`).
+
 ## [1.6.3] - 2026-12-29
 
 - **150k+ Scale Capacity & Worktree Snapshot Integrity (`PERF-SCALE-01`)**:
