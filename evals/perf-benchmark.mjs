@@ -3,8 +3,8 @@
  * C18: Zero-LLM local cold/warm latency benchmark (p50/p95) with overhead breakdown
  * (Git baseline vs verify subprocess vs AgentCarry engine) and `--compare <base.json>`.
  */
-import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync, spawn } from "node:child_process";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { performance } from "node:perf_hooks";
@@ -13,9 +13,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const THIS_DIR = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(THIS_DIR, "..");
 const CLI_DIST = join(REPO_ROOT, "dist", "cli", "index.js");
+const MAX_CMD_BUFFER = 32 * 1024 * 1024;
+const FILES_PER_PACKAGE = 100;
 
 function parseArgs(argv) {
-  const opts = { iterations: 15, json: false, outPath: null, comparePath: null };
+  const opts = { iterations: 15, files: 50, dirty: 0, json: false, outPath: null, comparePath: null };
   for (let i = 0; i < argv.length; i += 1) {
     const a = argv[i];
     if (a === "--json") {
@@ -26,20 +28,102 @@ function parseArgs(argv) {
         throw new Error(`Invalid --iterations "${n}" (expected integer 1..200)`);
       }
       opts.iterations = n;
+    } else if (a === "--files" && i + 1 < argv.length) {
+      const n = Number(argv[++i]);
+      if (!Number.isSafeInteger(n) || n < 50 || n > 150_000) {
+        throw new Error(`Invalid --files "${n}" (expected integer 50..150000)`);
+      }
+      opts.files = n;
+    } else if (a === "--dirty" && i + 1 < argv.length) {
+      const n = Number(argv[++i]);
+      if (!Number.isSafeInteger(n) || n < 0 || n > 2000) {
+        throw new Error(`Invalid --dirty "${n}" (expected integer 0..2000)`);
+      }
+      opts.dirty = n;
     } else if (a === "--out" && i + 1 < argv.length) {
       opts.outPath = resolve(argv[++i]);
     } else if (a === "--compare" && i + 1 < argv.length) {
       opts.comparePath = resolve(argv[++i]);
     } else if (a === "-h" || a === "--help") {
       process.stdout.write(
-        "Usage: node evals/perf-benchmark.mjs [--iterations <1..200>] [--json] [--out <file>] [--compare <base.json>]\n",
+        "Usage: node evals/perf-benchmark.mjs [--iterations <1..200>] [--files <50..150000>] [--dirty <0..2000>] [--json] [--out <file>] [--compare <base.json>]\n",
       );
       process.exit(0);
     } else {
       throw new Error(`Unknown argument: ${a}`);
     }
   }
+  if (opts.dirty > opts.files) {
+    throw new Error(`Invalid --dirty (${opts.dirty}) > --files (${opts.files})`);
+  }
   return opts;
+}
+
+function fixtureRelPath(index, totalFiles) {
+  if (totalFiles <= 50) {
+    return `src/mod-${String(index).padStart(2, "0")}.mjs`;
+  }
+  if (index === 0) {
+    return "src/mod-00.mjs";
+  }
+  const pkgIdx = Math.floor((index - 1) / FILES_PER_PACKAGE);
+  const fileIdx = (index - 1) % FILES_PER_PACKAGE;
+  return `packages/pkg-${String(pkgIdx).padStart(4, "0")}/src/mod-${String(fileIdx).padStart(2, "0")}.mjs`;
+}
+
+async function seedFixtureViaFastImport(repoDir, totalFiles, env) {
+  await new Promise((resolveDone, rejectDone) => {
+    const child = spawn("git", ["fast-import", "--quiet"], {
+      cwd: repoDir,
+      env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    let stderr = "";
+    child.stderr.on("data", (chunk) => {
+      stderr += chunk.toString("utf8");
+    });
+    child.on("error", rejectDone);
+    child.on("close", (code) => {
+      if (code === 0) {
+        resolveDone();
+      } else {
+        rejectDone(new Error(`git fast-import exited with code ${code}: ${stderr.trim()}`));
+      }
+    });
+
+    const header = [
+      "commit refs/heads/main",
+      "committer Perf Bench <perf@example.com> 1700000000 +0000",
+      "data 18",
+      "fixture repo files",
+      "",
+    ].join("\n");
+
+    let nextIndex = 0;
+    const CHUNK_FILES = 250;
+    const writeChunk = () => {
+      let ok = true;
+      while (ok && nextIndex < totalFiles) {
+        const parts = nextIndex === 0 ? [header] : [];
+        const end = Math.min(totalFiles, nextIndex + CHUNK_FILES);
+        for (let i = nextIndex; i < end; i += 1) {
+          const rel = fixtureRelPath(i, totalFiles);
+          const body = `export const v${i} = ${i};\n`;
+          parts.push(`M 100644 inline ${rel}\ndata ${Buffer.byteLength(body, "utf8")}\n${body}`);
+        }
+        nextIndex = end;
+        ok = child.stdin.write(parts.join(""));
+      }
+      if (nextIndex >= totalFiles) {
+        child.stdin.end("done\n");
+      } else {
+        child.stdin.once("drain", writeChunk);
+      }
+    };
+    writeChunk();
+  });
+
+  execFileSync("git", ["checkout", "-q", "-f", "main"], { cwd: repoDir, env, maxBuffer: MAX_CMD_BUFFER });
 }
 
 function percentile(sorted, p) {
@@ -63,7 +147,7 @@ function summarizeSamples(samples) {
 
 function measureCmd(cmd, args, cwd, env) {
   const t0 = performance.now();
-  execFileSync(cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+  execFileSync(cmd, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"], maxBuffer: MAX_CMD_BUFFER });
   return performance.now() - t0;
 }
 
@@ -89,17 +173,29 @@ async function main() {
   const env = { ...process.env, AGENTCARRY_HOME: homeDir, AC_DOGFOOD: "0" };
 
   try {
-    mkdirSync(join(repoDir, "src"), { recursive: true });
-    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoDir, env });
+    const fixtureStart = performance.now();
+    mkdirSync(repoDir, { recursive: true });
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repoDir, env, maxBuffer: MAX_CMD_BUFFER });
     execFileSync("git", ["config", "user.email", "perf@example.com"], { cwd: repoDir, env });
     execFileSync("git", ["config", "user.name", "Perf Bench"], { cwd: repoDir, env });
-    for (let i = 0; i < 50; i += 1) {
-      writeFileSync(join(repoDir, "src", `mod-${String(i).padStart(2, "0")}.mjs`), `export const v${i} = ${i};\n`);
+    execFileSync("git", ["config", "core.autocrlf", "false"], { cwd: repoDir, env });
+    execFileSync("git", ["config", "core.longpaths", "true"], { cwd: repoDir, env });
+    if (opts.files <= 50) {
+      mkdirSync(join(repoDir, "src"), { recursive: true });
+      for (let i = 0; i < opts.files; i += 1) {
+        writeFileSync(join(repoDir, fixtureRelPath(i, opts.files)), `export const v${i} = ${i};\n`);
+      }
+      execFileSync("git", ["add", "."], { cwd: repoDir, env, maxBuffer: MAX_CMD_BUFFER });
+      execFileSync("git", ["commit", "-q", "-m", `fixture ${opts.files} files`], { cwd: repoDir, env });
+    } else {
+      await seedFixtureViaFastImport(repoDir, opts.files, env);
     }
-    execFileSync("git", ["add", "."], { cwd: repoDir, env });
-    execFileSync("git", ["commit", "-q", "-m", "fixture 50 files"], { cwd: repoDir, env });
+    const fixtureBuildMs = Number((performance.now() - fixtureStart).toFixed(2));
 
-    execFileSync(process.execPath, [CLI_DIST, "init", "--cwd", repoDir, "--home", homeDir], { env });
+    execFileSync(process.execPath, [CLI_DIST, "init", "--cwd", repoDir, "--home", homeDir], {
+      env,
+      maxBuffer: MAX_CMD_BUFFER,
+    });
     execFileSync("git", ["add", ".agentcarry/project.toml"], { cwd: repoDir, env });
     execFileSync("git", ["commit", "-q", "-m", "commit manifest"], { cwd: repoDir, env });
 
@@ -158,10 +254,17 @@ async function main() {
       db.close();
     }
 
+    if (opts.dirty > 0) {
+      for (let i = 0; i < opts.dirty; i += 1) {
+        appendFileSync(join(repoDir, fixtureRelPath(i, opts.files)), "// dirty\n", "utf8");
+      }
+    }
+
     const primeColdMs = measureCmd(process.execPath, [CLI_DIST, "prime", "--changed", "--cwd", repoDir, "--home", homeDir], repoDir, env);
 
     const gitSamples = [];
     const primeWarmSamples = [];
+    const primeChangedWarmSamples = [];
     const doctorSamples = [];
     const verifySubprocSamples = [];
     const verifyEndToEndSamples = [];
@@ -170,6 +273,9 @@ async function main() {
       gitSamples.push(measureCmd("git", ["-c", "core.fsmonitor=false", "status", "--porcelain=v1"], repoDir, env));
       primeWarmSamples.push(
         measureCmd(process.execPath, [CLI_DIST, "prime", "--path", "src/mod-00.mjs", "--cwd", repoDir, "--home", homeDir], repoDir, env),
+      );
+      primeChangedWarmSamples.push(
+        measureCmd(process.execPath, [CLI_DIST, "prime", "--changed", "--cwd", repoDir, "--home", homeDir], repoDir, env),
       );
       doctorSamples.push(
         measureCmd(process.execPath, [CLI_DIST, "doctor", "--json", "--cwd", repoDir, "--home", homeDir], repoDir, env),
@@ -182,6 +288,7 @@ async function main() {
 
     const gitSummary = summarizeSamples(gitSamples);
     const primeWarmSummary = summarizeSamples(primeWarmSamples);
+    const primeChangedWarmSummary = summarizeSamples(primeChangedWarmSamples);
     const doctorSummary = summarizeSamples(doctorSamples);
     const verifySubprocSummary = summarizeSamples(verifySubprocSamples);
     const verifyE2eSummary = summarizeSamples(verifyEndToEndSamples);
@@ -190,6 +297,7 @@ async function main() {
       git_status_baseline: gitSummary,
       prime_cold: summarizeSamples([primeColdMs]),
       prime_warm: primeWarmSummary,
+      prime_changed_warm: primeChangedWarmSummary,
       prime_ac_overhead_est: {
         p50Ms: Number(Math.max(0, primeWarmSummary.p50Ms - gitSummary.p50Ms).toFixed(2)),
         p95Ms: Number(Math.max(0, primeWarmSummary.p95Ms - gitSummary.p95Ms).toFixed(2)),
@@ -217,7 +325,9 @@ async function main() {
         platform: process.platform,
         arch: process.arch,
         iterations: opts.iterations,
-        fixtureFiles: 50,
+        fixtureFiles: opts.files,
+        dirtyFiles: opts.dirty,
+        fixtureBuildMs,
         measuredAt: new Date().toISOString(),
       },
       metrics,
@@ -234,7 +344,7 @@ async function main() {
       const rows = [
         "# AgentCarry Local Latency Benchmark (C18, Zero-LLM)",
         "",
-        `Node ${output.environment.nodeVersion} (${output.environment.platform}/${output.environment.arch}) | iterations=${opts.iterations} | fixture=50 files`,
+        `Node ${output.environment.nodeVersion} (${output.environment.platform}/${output.environment.arch}) | iterations=${opts.iterations} | fixture=${opts.files} files (dirty=${opts.dirty}, build=${fixtureBuildMs}ms)`,
         "",
         "| Operation | p50 (ms) | p95 (ms) |",
         "| :--- | :---: | :---: |",

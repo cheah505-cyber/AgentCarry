@@ -4,9 +4,24 @@ on:
   workflow_dispatch:
     inputs:
       iterations:
-        description: "Number of benchmark iterations per OS (1..50)"
+        description: "Number of benchmark iterations per OS (1..50; use 5..10 for 50k/100k tiers)"
         required: false
         default: "15"
+        type: string
+      scale:
+        description: "Synthetic repository file count tier"
+        required: false
+        default: "50"
+        type: choice
+        options:
+          - "50"
+          - "10000"
+          - "50000"
+          - "100000"
+      dirty_files:
+        description: "Number of modified tracked files during benchmark (0..2000)"
+        required: false
+        default: "0"
         type: string
 
 concurrency:
@@ -18,6 +33,7 @@ permissions:
 
 jobs:
   benchmark:
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
@@ -38,6 +54,8 @@ jobs:
         shell: bash
         env:
           BENCH_ITERATIONS: ${{ inputs.iterations }}
+          BENCH_SCALE: ${{ inputs.scale }}
+          BENCH_DIRTY: ${{ inputs.dirty_files }}
           RUNNER_MATRIX_OS: ${{ matrix.os }}
         run: |
           set -euo pipefail
@@ -45,12 +63,23 @@ jobs:
             echo "Invalid iterations input: must be an integer in 1..50" >&2
             exit 2
           fi
-          OUT_FILE="perf-${RUNNER_MATRIX_OS}.json"
-          node evals/perf-benchmark.mjs --iterations "$BENCH_ITERATIONS" --out "$OUT_FILE" | tee -a "$GITHUB_STEP_SUMMARY"
-          echo "=== JSON SUMMARY (${RUNNER_MATRIX_OS}) ==="
+          case "$BENCH_SCALE" in
+            50|10000|50000|100000) ;;
+            *)
+              echo "Invalid scale input: must be one of 50, 10000, 50000, 100000" >&2
+              exit 2
+              ;;
+          esac
+          if ! [[ "$BENCH_DIRTY" =~ ^(0|[1-9][0-9]{0,3})$ ]] || [ "$BENCH_DIRTY" -lt 0 ] || [ "$BENCH_DIRTY" -gt 2000 ] || [ "$BENCH_DIRTY" -gt "$BENCH_SCALE" ]; then
+            echo "Invalid dirty_files input: must be an integer in 0..min(2000, scale)" >&2
+            exit 2
+          fi
+          OUT_FILE="perf-${RUNNER_MATRIX_OS}-${BENCH_SCALE}f-${BENCH_DIRTY}d.json"
+          node evals/perf-benchmark.mjs --iterations "$BENCH_ITERATIONS" --files "$BENCH_SCALE" --dirty "$BENCH_DIRTY" --out "$OUT_FILE" | tee -a "$GITHUB_STEP_SUMMARY"
+          echo "=== JSON SUMMARY (${RUNNER_MATRIX_OS}, scale=${BENCH_SCALE}, dirty=${BENCH_DIRTY}) ==="
           cat "$OUT_FILE"
       - uses: actions/upload-artifact@v4
         with:
-          name: perf-benchmark-${{ matrix.os }}
-          path: perf-${{ matrix.os }}.json
+          name: perf-benchmark-${{ matrix.os }}-${{ inputs.scale }}f-${{ inputs.dirty_files }}d
+          path: perf-${{ matrix.os }}-*.json
           retention-days: 14

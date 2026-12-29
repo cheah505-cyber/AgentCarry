@@ -564,6 +564,48 @@ describe("EVAL-HARDEN-01: C15, C16, C17, C18, C04, C19, C21, and C27", () => {
       );
       const parsed2 = JSON.parse(run2) as { comparison?: Record<string, { deltaP50Ms: number }> };
       assert.equal(typeof parsed2.comparison?.prime_warm?.deltaP50Ms, "number");
+      assert.equal(typeof parsed2.comparison?.prime_changed_warm?.deltaP50Ms, "number");
+
+      // Large-repo monorepo fast-import tier + dirty tracked files support
+      const runLarge = execFileSync(
+        process.execPath,
+        [
+          join(REPO_ROOT, "evals", "perf-benchmark.mjs"),
+          "--iterations",
+          "2",
+          "--files",
+          "250",
+          "--dirty",
+          "5",
+          "--json",
+        ],
+        { cwd: REPO_ROOT, encoding: "utf8" },
+      );
+      const parsedLarge = JSON.parse(runLarge) as {
+        environment: { fixtureFiles: number; dirtyFiles: number; fixtureBuildMs: number };
+        metrics: Record<string, { p50Ms: number; p95Ms: number }>;
+      };
+      assert.equal(parsedLarge.environment.fixtureFiles, 250);
+      assert.equal(parsedLarge.environment.dirtyFiles, 5);
+      assert.equal(typeof parsedLarge.environment.fixtureBuildMs, "number");
+      assert.equal(typeof parsedLarge.metrics.prime_changed_warm?.p50Ms, "number");
+      assert.equal(typeof parsedLarge.metrics.verify_end_to_end?.p50Ms, "number");
+
+      // Invalid --files / --dirty bounds must fail closed
+      assert.throws(() =>
+        execFileSync(
+          process.execPath,
+          [join(REPO_ROOT, "evals", "perf-benchmark.mjs"), "--files", "10"],
+          { cwd: REPO_ROOT, stdio: "pipe" },
+        ),
+      );
+      assert.throws(() =>
+        execFileSync(
+          process.execPath,
+          [join(REPO_ROOT, "evals", "perf-benchmark.mjs"), "--files", "50", "--dirty", "51"],
+          { cwd: REPO_ROOT, stdio: "pipe" },
+        ),
+      );
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
