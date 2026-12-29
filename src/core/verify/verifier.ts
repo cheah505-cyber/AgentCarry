@@ -139,12 +139,29 @@ function assertSnapshotDeadline(budget: SnapshotWorkBudget): void {
   }
 }
 
-function remainingSnapshotBudgetMs(budget: SnapshotWorkBudget, capMs: number): number {
-  const remaining = Math.floor(budget.deadlineMs - performance.now());
+interface SubprocessTimeoutAllocation {
+  readonly timeoutMs: number;
+  readonly cappedBySharedBudget: boolean;
+}
+
+function allocateSnapshotSubprocessTimeout(
+  budget: SnapshotWorkBudget,
+  capMs: number,
+): SubprocessTimeoutAllocation {
+  const remaining = budget.deadlineMs - performance.now();
   if (remaining <= 0) {
     assertSnapshotDeadline(budget);
   }
-  return Math.max(1, Math.min(capMs, remaining));
+  if (remaining <= capMs) {
+    return {
+      timeoutMs: Math.max(1, Math.ceil(remaining)),
+      cappedBySharedBudget: true,
+    };
+  }
+  return {
+    timeoutMs: capMs,
+    cappedBySharedBudget: false,
+  };
 }
 
 function runGitBuffer(
@@ -153,17 +170,31 @@ function runGitBuffer(
   maxBuffer = GIT_SMALL_MAX_BUFFER,
   budget?: SnapshotWorkBudget,
 ): Buffer {
-  const timeout = budget
-    ? remainingSnapshotBudgetMs(budget, GIT_SNAPSHOT_TIMEOUT_MS)
-    : GIT_SNAPSHOT_TIMEOUT_MS;
-  return execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "gc.auto=0", ...args], {
-    cwd: worktreePath,
-    env: buildSanitizedGitEnv(),
-    timeout,
-    killSignal: "SIGKILL",
-    maxBuffer,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
+  const alloc: SubprocessTimeoutAllocation = budget
+    ? allocateSnapshotSubprocessTimeout(budget, GIT_SNAPSHOT_TIMEOUT_MS)
+    : { timeoutMs: GIT_SNAPSHOT_TIMEOUT_MS, cappedBySharedBudget: false };
+  try {
+    return execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "gc.auto=0", ...args], {
+      cwd: worktreePath,
+      env: buildSanitizedGitEnv(),
+      timeout: alloc.timeoutMs,
+      killSignal: "SIGKILL",
+      maxBuffer,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (error) {
+    const errObj = error as { code?: unknown; killed?: unknown } | undefined;
+    const code = typeof errObj?.code === "string" ? errObj.code : "";
+    const isTimeout = code === "ETIMEDOUT" || errObj?.killed === true;
+    if (isTimeout && (alloc.cappedBySharedBudget || (budget && performance.now() >= budget.deadlineMs))) {
+      throw new VerificationGateError(
+        "VERIFICATION_SNAPSHOT_REJECTED",
+        "Refusing worktree snapshot: snapshot computation exceeded time budget.",
+        { snapshotFailureReason: "SNAPSHOT_DEADLINE_EXCEEDED" },
+      );
+    }
+    throw error;
+  }
 }
 
 function tryRunGitUtf8(
@@ -661,7 +692,7 @@ function probeRuntimeVersions(
 ): Record<string, string> {
   const digests: Record<string, string> = {};
   for (const bin of probes) {
-    const timeout = remainingSnapshotBudgetMs(budget, RUNTIME_PROBE_TIMEOUT_MS);
+    const alloc = allocateSnapshotSubprocessTimeout(budget, RUNTIME_PROBE_TIMEOUT_MS);
     const args = RUNTIME_PROBE_ARGS[bin] ?? ["--version"];
     let res: ReturnType<typeof spawnSync>;
     try {
@@ -669,7 +700,7 @@ function probeRuntimeVersions(
         cwd: tmpdir(),
         shell: false,
         encoding: "utf8",
-        timeout,
+        timeout: alloc.timeoutMs,
         killSignal: "SIGKILL",
         maxBuffer: 64 * 1024,
         stdio: ["ignore", "pipe", "pipe"],
@@ -691,14 +722,21 @@ function probeRuntimeVersions(
         digests[bin] = "ABSENT";
         continue;
       }
-      assertSnapshotDeadline(budget);
       if (errCode === "ETIMEDOUT") {
+        if (alloc.cappedBySharedBudget || performance.now() >= budget.deadlineMs) {
+          throw new VerificationGateError(
+            "VERIFICATION_SNAPSHOT_REJECTED",
+            "Refusing worktree snapshot: snapshot computation exceeded time budget.",
+            { snapshotFailureReason: "SNAPSHOT_DEADLINE_EXCEEDED" },
+          );
+        }
         throw new VerificationGateError(
           "VERIFICATION_SNAPSHOT_REJECTED",
           `Refusing worktree snapshot: runtime probe "${bin}" timed out.`,
           { snapshotFailureReason: "RUNTIME_PROBE_TIMEOUT" },
         );
       }
+      assertSnapshotDeadline(budget);
       throw new VerificationGateError(
         "VERIFICATION_SNAPSHOT_REJECTED",
         `Refusing worktree snapshot: runtime probe "${bin}" failed to execute.`,
@@ -914,6 +952,7 @@ function wrapSnapshotError(error: unknown): never {
   }
   const errObj = error as { code?: unknown; killed?: unknown; signal?: unknown } | undefined;
   const code = typeof errObj?.code === "string" ? errObj.code : "";
+  const signal = typeof errObj?.signal === "string" ? errObj.signal : "";
   if (code === "ENOBUFS" || code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
     throw new VerificationGateError(
       "VERIFICATION_SNAPSHOT_REJECTED",
@@ -926,6 +965,13 @@ function wrapSnapshotError(error: unknown): never {
       "VERIFICATION_SNAPSHOT_REJECTED",
       "Refusing worktree snapshot: Git snapshot command timed out.",
       { snapshotFailureReason: "GIT_SNAPSHOT_TIMEOUT" },
+    );
+  }
+  if (signal.length > 0) {
+    throw new VerificationGateError(
+      "VERIFICATION_SNAPSHOT_REJECTED",
+      "Refusing worktree snapshot: Git snapshot command was terminated by signal.",
+      { snapshotFailureReason: "GIT_SNAPSHOT_SIGNALLED" },
     );
   }
   throw new VerificationGateError(
@@ -973,19 +1019,23 @@ function rethrowIfSnapshotBudgetOrProcessLimit(
   if (error instanceof VerificationGateError) {
     throw error;
   }
-  if (!budget) {
-    return;
+  if (budget) {
+    assertSnapshotDeadline(budget);
   }
-  assertSnapshotDeadline(budget);
-  const errObj = error as { code?: unknown; killed?: unknown } | undefined;
+  const errObj = error as { code?: unknown; killed?: unknown; signal?: unknown } | undefined;
   const code = typeof errObj?.code === "string" ? errObj.code : "";
-  if (
+  const signal = typeof errObj?.signal === "string" ? errObj.signal : "";
+  const isProcessLimit =
     code === "ETIMEDOUT" ||
     errObj?.killed === true ||
+    signal.length > 0 ||
     code === "ENOBUFS" ||
-    code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
-  ) {
-    throw error;
+    code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER";
+  if (isProcessLimit) {
+    if (budget) {
+      throw error;
+    }
+    wrapSnapshotError(error);
   }
 }
 
@@ -1037,10 +1087,10 @@ function readLiveGitHeadShaInternal(
     const errObj = error as
       | { status?: number | null; code?: string; killed?: boolean }
       | undefined;
-    if (errObj?.killed || errObj?.code === "ETIMEDOUT" || errObj?.code === "ENOENT") {
+    if (errObj?.code === "ENOENT") {
       throw new VerificationGateError(
         "INVALID_VERIFICATION_EVIDENCE",
-        "Git HEAD lookup timed out or failed to execute",
+        "Git HEAD lookup failed to execute",
       );
     }
     if (errObj?.status !== 128) {

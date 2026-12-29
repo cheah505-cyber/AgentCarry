@@ -9,6 +9,7 @@ import {
   EntityNotFoundError,
   RevisionConflictError,
   StoreError,
+  VERIFICATION_GATE_ERROR_CODES,
   VerificationGateError,
   approvalRecordContainsSecret,
   computeScopedStatsInReadTx,
@@ -1075,7 +1076,8 @@ export async function startLocalUiServer(
             } else if (
               error instanceof RevisionConflictError ||
               error instanceof StoreError ||
-              error instanceof VerificationGateError
+              error instanceof VerificationGateError ||
+              (typeof code === "string" && VERIFICATION_GATE_ERROR_CODES.has(code as never))
             ) {
               // Covers APPROVAL_EXPIRED, replay after resolve, closure drift, and concurrent approval races.
               sendJson(res, 409, { error: msg, code: typeof code === "string" ? code : "REVISION_CONFLICT" });

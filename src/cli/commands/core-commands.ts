@@ -12,6 +12,7 @@ import {
   parseBudgetFlag,
   rejectEmptyStringFlags,
   sanitizeCliErrorMessage,
+  sanitizeTerminalInline,
   type CliIo,
 } from "../shared.js";
 
@@ -320,7 +321,9 @@ export function handlePrimeCommand(args: readonly string[], io: CliIo): number {
       } else {
         io.stdout(result.fullText);
         if (result.changedPathsDegradedReason) {
-          io.stderr(`Warning: path-scoped rules skipped (${result.changedPathsDegradedReason})\n`);
+          io.stderr(
+            `Warning: path-scoped rules skipped (${sanitizeTerminalInline(result.changedPathsDegradedReason)})\n`,
+          );
         } else if (
           (result.truncatedPathCount && result.truncatedPathCount > 0) ||
           (result.skippedPathCount && result.skippedPathCount > 0)

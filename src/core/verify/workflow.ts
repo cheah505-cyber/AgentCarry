@@ -235,17 +235,22 @@ export function getAnchoredTaskPolicyClosureDigest(
     }
     let parsed: Record<string, unknown> | null = null;
     if (ev.payloadJson) {
+      let raw: unknown;
       try {
-        const raw = JSON.parse(ev.payloadJson) as unknown;
-        if (raw && typeof raw === "object" && !Array.isArray(raw)) {
-          parsed = raw as Record<string, unknown>;
-        }
+        raw = JSON.parse(ev.payloadJson) as unknown;
       } catch {
         throw new VerificationGateError(
           "VERIFY_CLOSURE_POLICY_DRIFT",
           `Verification blocked: human policy audit metadata for task ${taskId} is malformed. Re-anchor with: ac task set-policy ${taskId} --acceptance "<cmd>" --human-approved-policy`,
         );
       }
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+        throw new VerificationGateError(
+          "VERIFY_CLOSURE_POLICY_DRIFT",
+          `Verification blocked: human policy audit metadata for task ${taskId} is malformed. Re-anchor with: ac task set-policy ${taskId} --acceptance "<cmd>" --human-approved-policy`,
+        );
+      }
+      parsed = raw as Record<string, unknown>;
     }
     const hasVersionMarker =
       parsed !== null && Object.prototype.hasOwnProperty.call(parsed, "policyClosureAnchorVersion");
@@ -253,7 +258,7 @@ export function getAnchoredTaskPolicyClosureDigest(
       parsed !== null &&
       (hasVersionMarker ||
         Object.prototype.hasOwnProperty.call(parsed, "policyManifestClosureDigest"));
-    const versionValid = !hasVersionMarker || parsed?.policyClosureAnchorVersion === 1;
+    const versionValid = parsed?.policyClosureAnchorVersion === 1;
     const digest = parsed?.policyManifestClosureDigest;
     const validDigest =
       versionValid && typeof digest === "string" && HEX_SHA256_RE.test(digest) ? digest : null;

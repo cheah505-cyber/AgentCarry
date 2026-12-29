@@ -19,6 +19,7 @@ import { core, runCli } from "../dist/index.js";
 import type { CliIo } from "../dist/cli/shared.js";
 import { CORE_MIGRATIONS } from "../dist/core/db/migrations.js";
 import { getAnchoredTaskPolicyClosureDigest } from "../dist/core/verify/workflow.js";
+import { startLocalUiServer } from "../dist/ui/server.js";
 
 function runGit(cwd: string, args: readonly string[]): string {
   return execFileSync("git", args, {
@@ -472,6 +473,38 @@ describe("PROC-01 audit hardening regressions", () => {
       core.validateVerifyInputPaths([".env.local", "config/app.json", "文档/规则.md"]),
       [".env.local", "config/app.json", "文档/规则.md"],
     );
+
+    // Verify CLI Absent output renders cleanly with zero control characters
+    const tmp = mkdtempSync(join(tmpdir(), "ac-proc01-s1-cli-"));
+    const acHome = join(tmp, "ac-home");
+    const repo = join(tmp, "repo");
+    mkdirSync(acHome, { recursive: true });
+    mkdirSync(repo, { recursive: true });
+    try {
+      initTempGitRepo(repo);
+      const initRes = core.initProject({ cwd: repo, homeDir: acHome, localOnly: true });
+      appendFileSync(initRes.manifestPath, 'verify_input_paths = [".env.missing"]\n', "utf8");
+      core.addScopedTask({
+        cwd: repo,
+        homeDir: acHome,
+        taskId: "T-S1-ABSENT",
+        title: "Verify absent output sanitization",
+        acceptanceCommand: "node -e \"process.stdout.write('ok')\"",
+        actor: HUMAN_ACTOR,
+      });
+      core.claimScopedTask({ cwd: repo, homeDir: acHome, taskId: "T-S1-ABSENT" });
+      const verifyIo = makeMemoryIo();
+      const verifyCode = runCli(
+        ["verify", "T-S1-ABSENT", "--cwd", repo, "--home", acHome],
+        verifyIo.io,
+      );
+      assert.equal(verifyCode, 0, verifyIo.err());
+      assert.match(verifyIo.out(), /Absent:\s+1 verify_input_paths.*\.env\.missing/);
+      assert.equal(verifyIo.out().includes("\u001b"), false);
+      assert.equal(verifyIo.out().includes("\u0007"), false);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
   });
 
   it("falls back to independent 5s collector on prime --changed when recovery probe times out (S2)", () => {
@@ -575,20 +608,24 @@ describe("PROC-01 audit hardening regressions", () => {
       initTempGitRepo(repo);
       const initRes = core.initProject({ cwd: repo, homeDir: acHome, localOnly: true });
 
-      // 1. Entry zero-budget and invalid NaN budget both fail closed immediately
+      // 1. Entry zero-budget and invalid non-finite/negative budgets all fail closed with exact sub-codes
       const started = performance.now();
       assert.throws(
         () => core.computeWorktreeContentSnapshot(repo, "refs/heads/main", { workBudgetMs: 0 }),
         (err: unknown) =>
           err instanceof core.VerificationGateError &&
-          err.code === "VERIFICATION_SNAPSHOT_REJECTED",
+          err.code === "VERIFICATION_SNAPSHOT_REJECTED" &&
+          err.details?.snapshotFailureReason === "SNAPSHOT_DEADLINE_EXCEEDED",
       );
-      assert.throws(
-        () => core.computeWorktreeContentSnapshot(repo, "refs/heads/main", { workBudgetMs: Number.NaN }),
-        (err: unknown) =>
-          err instanceof core.VerificationGateError &&
-          err.code === "VERIFICATION_SNAPSHOT_REJECTED",
-      );
+      for (const badBudget of [-1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+        assert.throws(
+          () => core.computeWorktreeContentSnapshot(repo, "refs/heads/main", { workBudgetMs: badBudget }),
+          (err: unknown) =>
+            err instanceof core.VerificationGateError &&
+            err.code === "VERIFICATION_SNAPSHOT_REJECTED" &&
+            err.details?.snapshotFailureReason === "INVALID_SNAPSHOT_BUDGET",
+        );
+      }
       assert.ok(performance.now() - started < 2000);
 
       // 2. Direct hashRegularFileUnderRoot deadlineMs & ctimeNs-only chmod mutation detection
@@ -636,9 +673,50 @@ describe("PROC-01 audit hardening regressions", () => {
           );
           assert.ok(performance.now() - t0 < 1500, "slow runtime probe must stop near shared workBudgetMs");
 
-          // 4. Failing (non-zero) runtime probe throws RUNTIME_PROBE_FAILED (never misrecorded as ABSENT)
+          // 4. Failing (non-zero), signalled, EACCES, ENOENT, and per-probe 3s timeout classification
           writeFileSync(slowRuby, "#!/bin/sh\nexit 1\n", "utf8");
           chmodSync(slowRuby, 0o755);
+          assert.throws(
+            () => core.computeWorktreeContentSnapshot(repo, "refs/heads/main"),
+            (err: unknown) =>
+              err instanceof core.VerificationGateError &&
+              err.code === "VERIFICATION_SNAPSHOT_REJECTED" &&
+              err.details?.snapshotFailureReason === "RUNTIME_PROBE_FAILED",
+          );
+
+          writeFileSync(slowRuby, "#!/bin/sh\nkill -9 $$\n", "utf8");
+          chmodSync(slowRuby, 0o755);
+          assert.throws(
+            () => core.computeWorktreeContentSnapshot(repo, "refs/heads/main"),
+            (err: unknown) =>
+              err instanceof core.VerificationGateError &&
+              err.code === "VERIFICATION_SNAPSHOT_REJECTED" &&
+              err.details?.snapshotFailureReason === "RUNTIME_PROBE_SIGNALLED",
+          );
+
+          // Per-probe 3s timeout under generous shared budget -> RUNTIME_PROBE_TIMEOUT
+          writeFileSync(slowRuby, "#!/bin/sh\nsleep 4\n", "utf8");
+          chmodSync(slowRuby, 0o755);
+          assert.throws(
+            () => core.computeWorktreeContentSnapshot(repo, "refs/heads/main", { workBudgetMs: 15_000 }),
+            (err: unknown) =>
+              err instanceof core.VerificationGateError &&
+              err.code === "VERIFICATION_SNAPSHOT_REJECTED" &&
+              err.details?.snapshotFailureReason === "RUNTIME_PROBE_TIMEOUT",
+          );
+
+          // Pure ENOENT (minimal PATH with only git) -> ABSENT; EACCES (0644 non-executable) -> RUNTIME_PROBE_FAILED
+          const minimalBin = join(tmp, "minimal-git-only-bin");
+          mkdirSync(minimalBin, { recursive: true });
+          const realGitForMin = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+          symlinkSync(realGitForMin, join(minimalBin, "git"));
+          process.env.PATH = minimalBin;
+          const absentSnap = core.computeWorktreeContentSnapshot(repo, "refs/heads/main");
+          assert.equal(absentSnap.runtimeDigests.ruby, "ABSENT");
+
+          const nonExecRuby = join(minimalBin, "ruby");
+          writeFileSync(nonExecRuby, "#!/bin/sh\necho ruby 3.3.0\n", "utf8");
+          chmodSync(nonExecRuby, 0o644);
           assert.throws(
             () => core.computeWorktreeContentSnapshot(repo, "refs/heads/main"),
             (err: unknown) =>
@@ -651,7 +729,7 @@ describe("PROC-01 audit hardening regressions", () => {
           writeFileSync(initRes.manifestPath, baseManifest, "utf8");
         }
 
-        // 5. SF-1: slow git rev-parse --is-inside-work-tree under tight budget classifies as SNAPSHOT_DEADLINE_EXCEEDED
+        // 5. SF-1 & M-1: slow, signalled, and ENOBUFS git HEAD lookups classify accurately in both budgeted & public APIs
         const fakeGitDir = join(tmp, "fake-slow-git");
         mkdirSync(fakeGitDir, { recursive: true });
         const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
@@ -671,6 +749,50 @@ describe("PROC-01 audit hardening regressions", () => {
               err.code === "VERIFICATION_SNAPSHOT_REJECTED" &&
               err.details?.snapshotFailureReason === "SNAPSHOT_DEADLINE_EXCEEDED",
           );
+
+          // Signal-killed git HEAD check (both budgeted snapshot and public readLiveGitHeadSha) -> GIT_SNAPSHOT_SIGNALLED
+          writeFileSync(
+            slowGit,
+            `#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = "--is-inside-work-tree" ]; then kill -9 $$; fi\ndone\nexec "${realGit}" "$@"\n`,
+            "utf8",
+          );
+          chmodSync(slowGit, 0o755);
+          assert.throws(
+            () => core.computeWorktreeContentSnapshot(repo, "refs/heads/main", { workBudgetMs: 5000 }),
+            (err: unknown) =>
+              err instanceof core.VerificationGateError &&
+              err.code === "VERIFICATION_SNAPSHOT_REJECTED" &&
+              err.details?.snapshotFailureReason === "GIT_SNAPSHOT_SIGNALLED",
+          );
+          assert.throws(
+            () => core.readLiveGitHeadSha(repo),
+            (err: unknown) =>
+              err instanceof core.VerificationGateError &&
+              err.code === "VERIFICATION_SNAPSHOT_REJECTED" &&
+              err.details?.snapshotFailureReason === "GIT_SNAPSHOT_SIGNALLED",
+          );
+
+          // ENOBUFS (>64 KiB on rev-parse --verify HEAD^{commit}) -> GIT_BUFFER_EXCEEDED
+          writeFileSync(
+            slowGit,
+            `#!/bin/sh\nfor arg in "$@"; do\n  if [ "$arg" = "HEAD^{commit}" ]; then head -c 70000 /dev/zero | tr '\\0' 'a'; exit 0; fi\ndone\nexec "${realGit}" "$@"\n`,
+            "utf8",
+          );
+          chmodSync(slowGit, 0o755);
+          assert.throws(
+            () => core.computeWorktreeContentSnapshot(repo, "refs/heads/main", { workBudgetMs: 5000 }),
+            (err: unknown) =>
+              err instanceof core.VerificationGateError &&
+              err.code === "VERIFICATION_SNAPSHOT_REJECTED" &&
+              err.details?.snapshotFailureReason === "GIT_BUFFER_EXCEEDED",
+          );
+          assert.throws(
+            () => core.readLiveGitHeadSha(repo),
+            (err: unknown) =>
+              err instanceof core.VerificationGateError &&
+              err.code === "VERIFICATION_SNAPSHOT_REJECTED" &&
+              err.details?.snapshotFailureReason === "GIT_BUFFER_EXCEEDED",
+          );
         } finally {
           process.env.PATH = origPath;
         }
@@ -680,7 +802,7 @@ describe("PROC-01 audit hardening regressions", () => {
     }
   });
 
-  it("rejects symlinks inside verify_input_paths directories (B1) and rejects unanchored legacy approval tickets + corrupt manifest tickets (B2 / Nit 1)", () => {
+  it("rejects symlinks inside verify_input_paths directories (B1), rejects unanchored legacy add & set-policy tickets, verifies Web HTTP 409, and enforces strict policyClosureAnchorVersion === 1 (B2 / M-2 / M-3)", async () => {
     const tmp = mkdtempSync(join(tmpdir(), "ac-proc01-b1-b2-"));
     const acHome = join(tmp, "ac-home");
     const repo = join(tmp, "repo");
@@ -692,6 +814,52 @@ describe("PROC-01 audit hardening regressions", () => {
       writeFileSync(outsideFile, "v1\n", "utf8");
       const initRes = core.initProject({ cwd: repo, homeDir: acHome, localOnly: true });
       const baseManifest = readFileSync(initRes.manifestPath, "utf8");
+
+      // Strict policyClosureAnchorVersion === 1 contract matrix (pure in-memory store view)
+      const validHex = "a".repeat(64);
+      const mkFakeStore = (payloadJson: string | null) =>
+        ({
+          listScopeAuditEvents: () => [
+            {
+              actorType: "human",
+              eventType: "task.created",
+              payloadJson,
+            },
+          ],
+        }) as unknown as core.AgentCarryStore;
+
+      assert.equal(
+        getAnchoredTaskPolicyClosureDigest(mkFakeStore(JSON.stringify({ title: "Legacy" })), "p", "s", "T"),
+        null,
+      );
+      assert.equal(
+        getAnchoredTaskPolicyClosureDigest(
+          mkFakeStore(JSON.stringify({ policyClosureAnchorVersion: 1, policyManifestClosureDigest: validHex })),
+          "p",
+          "s",
+          "T",
+        ),
+        validHex,
+      );
+      for (const invalidPayload of [
+        JSON.stringify({ policyManifestClosureDigest: validHex }), // missing policyClosureAnchorVersion
+        JSON.stringify({ policyClosureAnchorVersion: 2, policyManifestClosureDigest: validHex }),
+        JSON.stringify({ policyClosureAnchorVersion: 0, policyManifestClosureDigest: validHex }),
+        JSON.stringify({ policyClosureAnchorVersion: "1", policyManifestClosureDigest: validHex }),
+        JSON.stringify({ policyClosureAnchorVersion: null, policyManifestClosureDigest: validHex }),
+        JSON.stringify({ policyClosureAnchorVersion: 1 }), // missing digest
+        "null",
+        "123",
+        "[]",
+        "{broken",
+      ]) {
+        assert.throws(
+          () => getAnchoredTaskPolicyClosureDigest(mkFakeStore(invalidPayload), "p", "s", "T"),
+          (err: unknown) =>
+            err instanceof core.VerificationGateError && err.code === "VERIFY_CLOSURE_POLICY_DRIFT",
+          `expected VERIFY_CLOSURE_POLICY_DRIFT for payload: ${invalidPayload}`,
+        );
+      }
 
       // B1: symlink inside declared verify_input_paths directory MUST fail closed
       if (process.platform !== "win32") {
@@ -709,8 +877,15 @@ describe("PROC-01 audit hardening regressions", () => {
         writeFileSync(initRes.manifestPath, baseManifest, "utf8");
       }
 
-      // B2: pending tickets without policyManifestClosureDigest MUST be rejected on approval consumption
+      // B2: pending tickets without policyManifestClosureDigest MUST be rejected for BOTH add and set-policy
       const bound = core.resolveBoundScope({ cwd: repo, homeDir: acHome });
+      let legacyAddTicketId = "";
+      let legacyAddActionHash = "";
+      let legacyPolicyTicketId = "";
+      let legacyPolicyActionHash = "";
+      let validTicketId = "";
+      let validTicketActionHash = "";
+
       const db = core.openNodeSqliteAdapter(bound.dbPath);
       try {
         const store = new core.AgentCarryStore(db);
@@ -718,11 +893,14 @@ describe("PROC-01 audit hardening regressions", () => {
           projectId: bound.projectId,
           scopeId: bound.scopeId,
           action: "task.add.acceptance_command",
-          summary: "Legacy ticket without closure digest",
+          summary: "Legacy add ticket without closure digest",
           details: ["acceptance_command=node -v"],
           payload: { title: "Legacy add", acceptanceCommand: "node -v" },
           actor: { actorId: "cli:test", actorType: "agent", sourceOrigin: "test" },
         }).record;
+        legacyAddTicketId = legacyAddTicket.requestId;
+        legacyAddActionHash = legacyAddTicket.actionHash;
+
         assert.throws(
           () =>
             store.resolveApprovalRequest({
@@ -740,7 +918,50 @@ describe("PROC-01 audit hardening regressions", () => {
         assert.equal(
           store.getApprovalRequest(bound.projectId, legacyAddTicket.requestId)?.state,
           "pending",
-          "rejected legacy ticket must roll back cleanly to pending",
+          "rejected legacy add ticket must roll back cleanly to pending",
+        );
+
+        const targetTask = store.createTask({
+          projectId: bound.projectId,
+          scopeId: bound.scopeId,
+          taskId: "T-LEGACY-SET-POLICY",
+          title: "Target for legacy set-policy ticket",
+          actor: { actorId: "cli:test", actorType: "agent", sourceOrigin: "test" },
+        }).record;
+        const legacyPolicyTicket = store.createApprovalRequest({
+          projectId: bound.projectId,
+          scopeId: bound.scopeId,
+          action: "task.set_policy.acceptance_command",
+          summary: "Legacy set-policy ticket without closure digest",
+          details: ["acceptance_command=node -v"],
+          payload: {
+            taskId: targetTask.taskId,
+            approvalRevision: targetTask.revision,
+            acceptanceCommand: "node -v",
+          },
+          actor: { actorId: "cli:test", actorType: "agent", sourceOrigin: "test" },
+        }).record;
+        legacyPolicyTicketId = legacyPolicyTicket.requestId;
+        legacyPolicyActionHash = legacyPolicyTicket.actionHash;
+
+        assert.throws(
+          () =>
+            store.resolveApprovalRequest({
+              projectId: bound.projectId,
+              idOrShortCode: legacyPolicyTicket.requestId,
+              expectedRevision: legacyPolicyTicket.revision,
+              actionHash: legacyPolicyTicket.actionHash,
+              decision: "approve",
+              actor: HUMAN_ACTOR,
+              resolvedVia: "test",
+            }),
+          (err: unknown) =>
+            err instanceof core.VerificationGateError && err.code === "VERIFY_CLOSURE_POLICY_DRIFT",
+        );
+        assert.equal(
+          store.getApprovalRequest(bound.projectId, legacyPolicyTicket.requestId)?.state,
+          "pending",
+          "rejected legacy set-policy ticket must roll back cleanly to pending",
         );
 
         // Corrupt manifest during approval consumption throws sanitized VERIFICATION_SNAPSHOT_REJECTED and keeps ticket pending
@@ -761,40 +982,84 @@ describe("PROC-01 audit hardening regressions", () => {
           },
           actor: { actorId: "cli:test", actorType: "agent", sourceOrigin: "test" },
         }).record;
-        writeFileSync(initRes.manifestPath, "schema_version = [broken\n", "utf8");
-        assert.throws(
-          () =>
-            store.resolveApprovalRequest({
-              projectId: bound.projectId,
-              idOrShortCode: validTicket.requestId,
-              expectedRevision: validTicket.revision,
-              actionHash: validTicket.actionHash,
-              decision: "approve",
-              actor: HUMAN_ACTOR,
-              resolvedVia: "test",
+        validTicketId = validTicket.requestId;
+        validTicketActionHash = validTicket.actionHash;
+      } finally {
+        db.close();
+      }
+
+      // Real HTTP Web UI 409 verification for VerificationGateError (both legacy ticket drift & corrupt manifest)
+      const uiHandle = await startLocalUiServer({
+        port: 0,
+        cwd: repo,
+        homeDir: acHome,
+        enableApprovals: true,
+      });
+      try {
+        const headers = {
+          "Content-Type": "application/json",
+          Origin: `http://127.0.0.1:${uiHandle.port}`,
+          "X-AgentCarry-Token": uiHandle.sessionToken,
+          "X-AgentCarry-Approval-Secret": uiHandle.approvalSecret!,
+        };
+
+        const legacyPolicyRes = await fetch(
+          `${uiHandle.url}api/projects/${encodeURIComponent(bound.projectId)}/approvals/${encodeURIComponent(legacyPolicyTicketId)}/approve`,
+          {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              expectedRevision: 1,
+              actionHash: legacyPolicyActionHash,
+              confirmed: true,
             }),
-          (err: unknown) =>
-            err instanceof core.VerificationGateError &&
-            err.code === "VERIFICATION_SNAPSHOT_REJECTED" &&
-            !err.message.includes(tmp),
+          },
         );
-        assert.equal(
-          store.getApprovalRequest(bound.projectId, validTicket.requestId)?.state,
-          "pending",
+        assert.equal(legacyPolicyRes.status, 409);
+        const legacyPolicyBody = (await legacyPolicyRes.json()) as { code?: string; error?: string };
+        assert.equal(legacyPolicyBody.code, "VERIFY_CLOSURE_POLICY_DRIFT");
+
+        writeFileSync(initRes.manifestPath, "schema_version = [broken\n", "utf8");
+        const corruptHttpRes = await fetch(
+          `${uiHandle.url}api/projects/${encodeURIComponent(bound.projectId)}/approvals/${encodeURIComponent(validTicketId)}/approve`,
+          {
+            method: "POST",
+            headers,
+            body: JSON.stringify({
+              expectedRevision: 1,
+              actionHash: validTicketActionHash,
+              confirmed: true,
+            }),
+          },
         );
-        writeFileSync(initRes.manifestPath, baseManifest, "utf8");
+        assert.equal(corruptHttpRes.status, 409);
+        const corruptHttpBody = (await corruptHttpRes.json()) as { code?: string; error?: string };
+        assert.equal(corruptHttpBody.code, "VERIFICATION_SNAPSHOT_REJECTED");
+        assert.equal(String(corruptHttpBody.error ?? "").includes(tmp), false);
+      } finally {
+        await uiHandle.close();
+      }
+
+      // Restore manifest and verify ticket recovers cleanly
+      writeFileSync(initRes.manifestPath, baseManifest, "utf8");
+      const dbRecover = core.openNodeSqliteAdapter(bound.dbPath);
+      try {
+        const store = new core.AgentCarryStore(dbRecover);
+        assert.equal(store.getApprovalRequest(bound.projectId, legacyAddTicketId)?.state, "pending");
+        assert.equal(store.getApprovalRequest(bound.projectId, legacyPolicyTicketId)?.state, "pending");
+        assert.equal(store.getApprovalRequest(bound.projectId, validTicketId)?.state, "pending");
         const recovered = store.resolveApprovalRequest({
           projectId: bound.projectId,
-          idOrShortCode: validTicket.requestId,
-          expectedRevision: validTicket.revision,
-          actionHash: validTicket.actionHash,
+          idOrShortCode: validTicketId,
+          expectedRevision: 1,
+          actionHash: validTicketActionHash,
           decision: "approve",
           actor: HUMAN_ACTOR,
           resolvedVia: "test",
         });
         assert.equal(recovered.execution?.entityId, "T-RECOVER-AFTER-CORRUPT");
       } finally {
-        db.close();
+        dbRecover.close();
       }
     } finally {
       rmSync(tmp, { recursive: true, force: true });

@@ -26,6 +26,7 @@ import {
   listScopedTasks,
   openNodeSqliteAdapter,
   primeScope,
+  readExistingManifest,
   resolveBoundScope,
   runMigrations,
   showScopedMemory,
@@ -630,7 +631,7 @@ describe("v1.6 M1: approval ticket queue (Schema v9, ac approve / ac approvals, 
       const { db: db4, store: store4, bound: bound4 } = openWritableStore(repoDir, homeDir);
       let raceRequest: ApprovalRequestRecord;
       try {
-        raceRequest = store4.createApprovalRequest({ projectId: bound4.projectId, scopeId: bound4.scopeId, action: "task.add.acceptance_command", summary: "Race", details: [], payload: { title: "Race task", acceptanceCommand: "node -v", policyManifestClosureDigest: computeManifestClosurePolicyDigest(null) }, actor: CLI_ACTOR }).record;
+        raceRequest = store4.createApprovalRequest({ projectId: bound4.projectId, scopeId: bound4.scopeId, action: "task.add.acceptance_command", summary: "Race", details: [], payload: { title: "Race task", acceptanceCommand: "node -v", policyManifestClosureDigest: computeManifestClosurePolicyDigest(readExistingManifest(repoDir)?.manifest) }, actor: CLI_ACTOR }).record;
       } finally {
         db4.close();
       }
@@ -1499,7 +1500,7 @@ describe("v1.6 M1: approval ticket queue (Schema v9, ac approve / ac approvals, 
         const approvedTicket = store.createApprovalRequest({
           projectId: bound.projectId, scopeId: bound.scopeId, action: "task.add.acceptance_command",
           summary: "Audit hash ", details: ["acceptance_command=node -v"],
-          payload: { title: "Audit hash task", acceptanceCommand: "node -v", policyManifestClosureDigest: computeManifestClosurePolicyDigest(null) }, actor: CLI_ACTOR,
+          payload: { title: "Audit hash task", acceptanceCommand: "node -v", policyManifestClosureDigest: computeManifestClosurePolicyDigest(readExistingManifest(repoDir)?.manifest) }, actor: CLI_ACTOR,
         }).record;
         const resolved = store.resolveApprovalRequest({
           projectId: bound.projectId, idOrShortCode: approvedTicket.shortCode, expectedRevision: 1,
@@ -1828,7 +1829,13 @@ rl.once("close", () => {
         driftTicket = store.createApprovalRequest({
           projectId: bound.projectId, scopeId: bound.scopeId, action: "task.set_policy.acceptance_command",
           summary: "Drift policy", details: [],
-          payload: { taskId: "T_DRIFT", acceptanceCommand: "node -v", approvalRevision: 1, expectedRevision: 1 },
+          payload: {
+            taskId: "T_DRIFT",
+            acceptanceCommand: "node -v",
+            approvalRevision: 1,
+            expectedRevision: 1,
+            policyManifestClosureDigest: computeManifestClosurePolicyDigest(readExistingManifest(repoDir)?.manifest),
+          },
           actor: CLI_ACTOR,
         }).record;
         store.claimTask({
@@ -1840,6 +1847,7 @@ rl.once("close", () => {
       }
       const driftIo = createCliIo({ isInteractiveTty: true, promptInteractiveLine: () => "y" });
       assert.equal(runCli(["approve", driftTicket.shortCode, ...scopeArgs(repoDir, homeDir)], driftIo.io), 1);
+      assert.match(driftIo.err(), /REVISION_CONFLICT: Stale revision for T_DRIFT/);
       assert.equal(listTicketsAll(repoDir, homeDir).find((t) => t.shortCode === driftTicket.shortCode)?.state, "pending");
       assert.equal(showScopedTask({ cwd: repoDir, homeDir, taskId: "T_DRIFT" }).task.acceptanceCommand, null);
 
