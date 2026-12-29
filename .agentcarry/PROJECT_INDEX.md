@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=badf1a0ca46510a8e15a2bc2102d53fdc16a8f69af0f5eb7679b331181448472 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=84190d667b52121252398e0f23c752fff005f625fa77e623dae35f91d1e8b101 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -22,8 +22,8 @@
 - [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_0b1c52e3-aa98-4e56-8596-e2d223c7d037` (from: `cli:local`)
-- next_first_action: Monitor release.yml OIDC publish for v1.6.7, create GitHub Release v1.6.7, upgrade global ac to 1.6.7, and sync launch kit & adoption risk register.
+- handoff_id: `hoff_d4bdb6cb-679a-4844-9f92-e590307be033` (from: `cli:local`)
+- next_first_action: v1.6.7 fully shipped and verified. Ready for next roadmap item or off-peak 100k macOS APFS perf backfill when authorized.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
