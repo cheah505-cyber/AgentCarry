@@ -1,14 +1,14 @@
-# AgentCarry（智续）完整能力全景手册（`v1.6.6`）
+# AgentCarry（智续）完整能力全景手册（`v1.6.7`）
 
 <p>
   <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.md">English</a> | <strong>简体中文</strong> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/README.zh-CN.md">返回 README</a>
 </p>
 
-> 本手册覆盖 AgentCarry `v1.6.6`（`Schema v10`，Node.js `>= 24.0.0`），基于 `v1.5.0`–`v1.6.5` 正式版持续演进。尚在评估中的方向单独列于文末路线图。
+> 本手册覆盖 AgentCarry `v1.6.7`（`Schema v10`，Node.js `>= 24.0.0`），基于 `v1.5.0`–`v1.6.6` 正式版持续演进。尚在评估中的方向单独列于文末路线图。
 
 ---
 
-## 一、七大核心能力全景（截至 `v1.6.6` 已实现）
+## 一、七大核心能力全景（截至 `v1.6.7` 已实现）
 
 ### 1. 跨工具、跨会话与上下文压缩后的工作接续
 在 Tier 1 跨宿主实机签收宿主（**Claude Code**、**Codex CLI**、**Cursor CLI**、**Google Antigravity**、**OpenCode**、**OMP**、**Pi**、**Hermes Agent**、**OpenClaw**）、Tier 2 隔离二进制验证宿主（**Gemini CLI**、**GitHub Copilot CLI**）与 Tier 3 仅探测/标准协议回退宿主（**Grok Build**、**Zcode**）之间接力工作，无需手工复制聊天记录。在 **Claude Code** 上配置 `SessionStart` Hook（`startup|resume|compact|clear|fork`）后，可在启动、恢复会话、上下文压缩、`/clear` 与 `fork` 后自动重新注入简报——且在含 `.agentcarry/project.toml` 的未绑定 worktree 输出单行提醒，在无 manifest 目录保持静默（`suppressOutput: true`）。
@@ -17,7 +17,7 @@
   - `ac init`：创建 `.agentcarry/project.toml`，并将本机任务与交接状态按 `(clone, worktree, branch)` 隔离绑定（已批准的 L1 与路径作用域 L2 规则在同一项目内共享）。
   - `ac setup [--apply] [--global] [--uninstall]`：默认严格只读预览。`--apply` 无损创建/合并仓库级配置（永不覆盖已有用户文件）并可安装用户级 `~/.agents/skills/agentcarry/SKILL.md`（加 `--no-skill` 跳过）。显式 `--apply --global`（及 `--uninstall --global`）仅针对 **7 个经审计自动写入宿主**（`codex-cli`、`opencode`、`antigravity`、`pi`、`claude-code`、`gemini-cli`、`github-copilot`）在交互终端 `[y/N]` 确认与仓外备份（`~/.agentcarry/backups/setup/<runId>/`，`0700`/`0600`）后写入全局 MCP，并执行 `XDG_CONFIG_HOME` / 重定向 fail-closed 检查；**`grok-build` 保持仅探测（`manual_only`）**。
   - `ac handoff save [--lesson <文本>]` / `show` / `list --all`（及 MCP `carry_handoff_save` / `carry_handoff_show`）：保存单条活跃、作用域隔离、上限 **≤500 估算 tokens** 的交接棒并自动归档旧交接；可选 `--lesson` 在同一 SQLite 事务内捕获待审经验提案（永不自动激活），经写前密钥/MemoryTrap 扫描并记录零明文拦截审计。
-  - `ac backup` / `ac backup verify <文件>`：使用 Node 24 原生 `node:sqlite` 在线备份接口生成 WAL 一致单文件快照与 SHA-256 manifest（`0700`/`0600`，禁止写入 Git 仓内与软链路径），支持可校验离线恢复（见 [docs/offline-backup-restore.md](offline-backup-restore.md)）。
+  - `ac backup` / `ac backup list [--limit 1..200]` / `ac backup verify <文件>`：使用 Node 24 原生 `node:sqlite` 在线备份接口生成 WAL 一致单文件快照与 SHA-256 manifest（`0700`/`0600`，禁止写入 Git 仓内与软链路径），提供零 SQLite 打开的严格只读备份清单与可校验离线恢复（见 [docs/offline-backup-restore.md](offline-backup-restore.md)）。
   - `ac hibernate` / `ac wake`：将挂起项目打包为冷启动胶囊（摘要上限 **≤500 估算 tokens**）；重新唤醒时检测 Git 漂移与跨 worktree 导出文件是否陈旧。
   - `ac coldread prompt` / `ac coldread score`：用 5 个标准盲测问题检验新会话是否准确接住上一棒交接。
   - `ac export-index`：单向导出只读 Markdown 视图 `.agentcarry/PROJECT_INDEX.md`（绝不反向写回 SQLite）。
@@ -85,7 +85,7 @@
 
 ### 7. 跨厂商中立、本地优先的极简底座
 - **单个 npm 包（`@agentcarry/cli`）** + **Node.js `>= 24.0.0`** 内置 `node:sqlite`：无需 C++ 编译工具链、无需 Docker、无向量库、无常驻进程、无需大模型 API Key。
-- **平台实测状态**：`v1.5.0`–`v1.6.6` 已通过 Linux / macOS / Windows 三平台 GitHub Actions CI（Node 24，三平台 PASS）并完成 Step 7 真模型 `four-cell --strict` PASS（48 次实测，0/16 回归）。
+- **平台实测状态**：`v1.5.0`–`v1.6.7` 已通过 Linux / macOS / Windows 三平台 GitHub Actions CI（Node 24，三平台 PASS）并完成 Step 7 真模型 `four-cell --strict` PASS（48 次实测，0/16 回归）。
 - **分级宿主接入（`ac setup` + `ac adapter`）**：提供只读片段生成器（`ac adapter`）、通用 Agent `SKILL.md`、既有次级宿主规则文件（`CLAUDE.md`/`GEMINI.md`/Copilot/Windsurf/Cline）可逆短指针桥接，以及面向 7 个已审计宿主的显式 `ac setup --apply --global`（`grok-build` 刻意保持仅探测）。
 
 ---
@@ -94,7 +94,7 @@
 
 > 代码保障适用于 AgentCarry 支持的受控入口及其规定输入范围，不构成操作系统沙箱或密码学身份认证，也不控制模型在这些入口之外的言行。
 
-| 能力 / 风险场景 | 保障层级 | `v1.6.6` 真实机制 |
+| 能力 / 风险场景 | 保障层级 | `v1.6.7` 真实机制 |
 | :--- | :--- | :--- |
 | 跨仓库、跨 worktree、跨分支隔离 | **代码强执行** | 任务与交接按 `(clone, worktree, branch)` 隔离；已批准 L1 与路径 L2 规则在同一项目内共享。MCP 拒绝 `project_id`/`scope_id`/`cwd`，会话中切分支自动 fail-closed，未初始化启动显式进入只读 Standby。 |
 | 拦截未验、验后改代码或已提交篡改测试的 `ac task done` | **代码强执行** | 验收与结单时重核工作树快照、基线到 `HEAD` 的已提交差异（`GIT_NO_REPLACE_OBJECTS=1`）与命令摘要；证据缺失、受保护文件变脏（`PROTECTED_PATH_DIRTY`）、未授权已提交受保护路径（`PROTECTED_PATH_COMMITTED`）或过期均阻止结单，并记录拒绝审计（记录失败显式报告）。 |
@@ -102,7 +102,7 @@
 | 拦截命中密钥与隔离 MemoryTrap 载荷 | **代码强执行** | 对受支持的写入字段（含 `handoff save --lesson`）执行高置信度密钥扫描（命中拒绝并写入零明文审计事件），并隔离可疑记忆提案。 |
 | 静态前缀稳定与启动预算上限 | **代码强执行** | 静态输入不变时保持前缀字节稳定，命中路径 L2 规则优先于普通 Ready 任务注入，确定性披露被裁 ID，并在结构化结果标记交接裁剪。 |
 | L1 槽位/Token 上限与人类独占审批/修订 | **代码强执行** | 同事务仓储层校验强制 `12 槽 / 800 tokens`、仅人类可授予 `L4_HUMAN_VERIFIED` 晋升/修订/退役，并封死已归档/取代条目的隔离复活旁路；SQLite 触发器兜底结构不变量。 |
-| 受控宿主接入与一致本地 SQLite 备份 | **代码强执行** | `ac setup` 默认只读，7 宿主 `--global` 写入强制 TTY `[y/N]`、仓外备份（`0700`/`0600`）、10 秒无 Shell 超时与 `XDG_CONFIG_HOME` fail-closed（`grok-build` 仅探测）；`ac backup`/`verify` 强制 SHA-256、完整性与禁入 Git/软链检查。 |
+| 受控宿主接入与一致本地 SQLite 备份 | **代码强执行** | `ac setup` 默认只读，7 宿主 `--global` 写入强制 TTY `[y/N]`、仓外备份（`0700`/`0600`）、10 秒无 Shell 超时与 `XDG_CONFIG_HOME` fail-closed（`grok-build` 仅探测）；`ac backup`/`list`/`verify` 强制 SHA-256、完整性、禁入 Git/软链与控制字符拒绝检查（`ac backup list` 零 SQLite 打开）。 |
 | 开新会话首轮执行 `ac prime --changed` | **Hook / 规则软引导** | Claude Code 配置 `SessionStart` Hook 后自动注入；其他宿主依赖 `AGENTS.md` / `SKILL.md` / `.mdc`。 |
 | 动工前对照磁盘核实过期交接内容 | **规则软引导** | 通过 `TRUST_BOUNDARY_NOTICE` 明确要求核实，但执行与否取决于模型自身。 |
 | 阻止模型在聊天中直接口头宣称“完成了” | **规则软引导** | 仅 `ac task done` 与 `carry_task_done` 强制执行结单检查；提交溯源用于核对历史证据，不拦截模型聊天输出。 |
@@ -122,7 +122,7 @@
 
 ## 四、后续演进路线（正在评估）
 
-*已在 `v1.6.0`–`v1.6.6` 正式发布：* `Schema v9` 异步审批票据队列、跨项目 TTY 门禁 `ac approvals watch --all --dialog`、`ac approvals wait` 与本地 Web UI 审批（M1）、`Schema v10` 确定性中断恢复快照与 Claude 检查点 Hook（M2）、带 `.ac-restore.lock` 与表结构/外键校验的极简安全 `ac restore`（M3）、`ac init --local-only` 与 `ac setup --profile minimal|repo`（M4）、6/6 反向变异负面测试与密钥扫描扩展（M5）、CLI/MCP `handoff save` 乐观锁（`HANDOFF-CAS-01`）、Pi 原生扩展包（`PI-PACKAGE-01`）、`ac prime` 动态尾 `pending_approvals` 提示与低噪声 `ac doctor` 诊断（`v1.6.1`）、MCP standby/active 7 工具元数据一致（`v1.6.2`）、150k+ 规模快照流式哈希加固与 Monorepo `M5+L1/L4+SP1` 闭包锚定（`v1.6.3`）、安全硬化的多宿主 `ac doctor` 规则源清单 + 只读 `ac stats`/`ac ui` 验证耗时与审批统计 + 3-OS 延迟基线（`v1.6.4`）、既有次级宿主规则文件可逆短指针桥接 + 只读验证首通质量与穷尽拒绝分桶 + `ac ui` 规则源健康面板（`v1.6.5`），以及 `128 KiB` 合并后/紧凑卸载防膨胀护栏 + `ac doctor` 运行时与 `--verbose` 规则源清单 + `ac setup` 分项排错引导 + 直连 API Prompt-Cache 遥测与 `cache-probe` CLI + 10k/100k 大仓延迟基线（`v1.6.6`）。
+*已在 `v1.6.0`–`v1.6.7` 正式发布：* `Schema v9` 异步审批票据队列、跨项目 TTY 门禁 `ac approvals watch --all --dialog`、`ac approvals wait` 与本地 Web UI 审批（M1）、`Schema v10` 确定性中断恢复快照与 Claude 检查点 Hook（M2）、带 `.ac-restore.lock` 与表结构/外键校验的极简安全 `ac restore`（M3）、`ac init --local-only` 与 `ac setup --profile minimal|repo`（M4）、6/6 反向变异负面测试与密钥扫描扩展（M5）、CLI/MCP `handoff save` 乐观锁（`HANDOFF-CAS-01`）、Pi 原生扩展包（`PI-PACKAGE-01`）、`ac prime` 动态尾 `pending_approvals` 提示与低噪声 `ac doctor` 诊断（`v1.6.1`）、MCP standby/active 7 工具元数据一致（`v1.6.2`）、150k+ 规模快照流式哈希加固与 Monorepo `M5+L1/L4+SP1` 闭包锚定（`v1.6.3`）、安全硬化的多宿主 `ac doctor` 规则源清单 + 只读 `ac stats`/`ac ui` 验证耗时与审批统计 + 3-OS 延迟基线（`v1.6.4`）、既有次级宿主规则文件可逆短指针桥接 + 只读验证首通质量与穷尽拒绝分桶 + `ac ui` 规则源健康面板（`v1.6.5`）、`128 KiB` 合并后/紧凑卸载防膨胀护栏 + `ac doctor` 运行时与 `--verbose` 规则源清单 + `ac setup` 分项排错引导 + 直连 API Prompt-Cache 遥测与 `cache-probe` CLI + 10k/100k 大仓延迟基线（`v1.6.6`），以及 `noUnusedLocals` 死代码清理 + Web UI 真实 `413 + Connection: close` + 零 SQLite 打开只读 `ac backup list` 与 `doctor`/`ui` `stateHealth` + 对齐分块提前取消有界错误流 + Node 24 `@v7` CI 最小权限加固（`v1.6.7`）。
 
 *仍在评估中（尚未在 `main` 实现）：*
 

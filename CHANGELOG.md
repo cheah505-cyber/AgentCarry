@@ -2,6 +2,18 @@
 
 All notable changes to `@agentcarry/cli` are documented in this file.
 
+## [1.6.7] - 2026-12-30
+
+- **Strictly Read-Only Backup Listing & Doctor State Health (`ac backup list`, `ac doctor --verbose`, `ac ui`, Zero Schema Migration)**:
+  - Added read-only `listProjectBackups` and `ac backup list [--limit 1..200]` backed by pure filesystem/Git `resolveLocalProjectBinding` (never opens `state.db`, never creates/touches `-wal`/`-shm` sidecars, and works on `chmod 0555` read-only state directories), rejecting symlinked `backups/` or `backups/<projectId>/` fail-closed (`BACKUP_UNSAFE_PATH`), scanning at most 512 entries with explicit `truncated` disclosure, sorting newest-first, skipping orphan/symlink/control-char filenames, degrading corrupt/mismatched/control-char manifests (`acVersion`/`projectId`/`slug`/`createdAt`/`dbFileName` and nested `scopes[].scopeId`/`gitRef`) to `manifestValid: false` (and `BACKUP_MANIFEST_INVALID` in `ac backup verify`), and sanitizing terminal output via `sanitizeTerminalInline`.
+  - Added symlink-safe, bounded `probeDoctorStateHealth` (`stateDbBytes`, `backupCount`, `latestBackupAt`, `backupScanTruncated`) to `ac doctor` (surfaced in `ac doctor --verbose` and XSS-safe `textContent`-only `ac ui` alongside `Runtime`, keeping default `ac doctor` compact), and preserved `initialized: true` + `stateHealth` with a `DOC-05` warning when a locally bound state DB cannot be opened (e.g. read-only state directory).
+- **Web UI Early-Rejection Stability & HTTP Error-Body Stream Bounding**:
+  - Fixed Windows `fetch ECONNRESET` on unread-body Web UI error rejections by sending `Connection: close` on early POST/non-GET rejections and rewriting `readJsonBody` to pause (instead of `req.destroy()`) when exceeding `64 KiB`, ensuring real `413 Payload Too Large` + `Connection: close` delivery across single-shot and slow chunked requests; removed the masking `.catch()` in `test/local-ui.test.ts` and added direct 413 regression assertions.
+  - Closed `v1.6.6` Round-3 Nit-1 in `evals/agent-bench/openai-compatible-runner.mjs`: added `readBoundedResponseText` streaming reads capped at `Math.max(256 KiB, keyBytes * 4 + 8 KiB)` with unconditional `reader.cancel()` on every non-EOF exit (including exact `maxBytes`-aligned chunks) so oversized error streams abort early while preserving full pre-truncation secret redaction.
+- **Dead-Code Hygiene, `noUnusedLocals` & Node 24 Native GitHub Actions**:
+  - Removed all 11 unused imports/locals across `src/` and `test/` (including `src/adapters/setup.ts` `readSmallRegularFileUnderRoot` and `MAX_CONFIG_PROBE_BYTES`, while preserving `this.#core.requireProject(input.projectId)` validation) and enabled `"noUnusedLocals": true` in `tsconfig.json`.
+  - Upgraded all 4 GitHub Actions workflows to Node 24 native `actions/checkout@v7`, `actions/setup-node@v7`, and `actions/upload-artifact@v7`, narrowed `.github/workflows/release.yml` permissions to `contents: read` + `id-token: write` with `persist-credentials: false`, added `docs/ac-adoption-risk-register.md` to `ci.yml` `paths-ignore`, and completed 3-round dual-blind `PROC-01` signoff (`b1d0522..a24223f`).
+
 ## [1.6.6] - 2026-12-30
 
 - **Setup Merge & Uninstall Boundary Hardening (`src/adapters/setup-merge.ts`, `src/adapters/host-native-mcp.ts`, `src/adapters/setup.ts`)**:

@@ -1,14 +1,14 @@
-# AgentCarry Complete Capabilities Guide (`v1.6.6`)
+# AgentCarry Complete Capabilities Guide (`v1.6.7`)
 
 <p>
   <strong>English</strong> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.zh-CN.md">简体中文</a> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/README.md">Back to README</a>
 </p>
 
-> This guide covers AgentCarry `v1.6.6` (`Schema v10`, Node.js `>= 24.0.0`), building on the `v1.5.0`–`v1.6.5` releases. Features still under consideration are listed separately in the roadmap.
+> This guide covers AgentCarry `v1.6.7` (`Schema v10`, Node.js `>= 24.0.0`), building on the `v1.5.0`–`v1.6.6` releases. Features still under consideration are listed separately in the roadmap.
 
 ---
 
-## 1. Seven Core Capability Pillars (Implemented through `v1.6.6`)
+## 1. Seven Core Capability Pillars (Implemented through `v1.6.7`)
 
 ### 1.1 Cross-Tool, Cross-Session & Post-Compaction Continuity
 Switch between Tier 1 live-signed-off hosts (**Claude Code**, **Codex CLI**, **Cursor CLI**, **Google Antigravity**, **OpenCode**, **OMP**, **Pi**, **Hermes Agent**, **OpenClaw**), Tier 2 isolated-binary-verified hosts (**Gemini CLI**, **GitHub Copilot CLI**), or Tier 3 probe-only/standards integrations (**Grok Build**, **Zcode**) without copy-pasting chat history. On **Claude Code**, configuring the `SessionStart` hook (`startup|resume|compact|clear|fork`) re-primes automatically across session start, resume, compaction, `/clear`, and `fork`—and surfaces a single-line reminder when an unbound worktree contains `.agentcarry/project.toml` while staying silent (`suppressOutput: true`) where no manifest exists.
@@ -17,7 +17,7 @@ Switch between Tier 1 live-signed-off hosts (**Claude Code**, **Codex CLI**, **C
   - `ac init`: Creates `.agentcarry/project.toml` and binds local task and handoff state to `(clone, worktree, branch)` (approved L1 and path-scoped L2 rules are shared within the project).
   - `ac setup [--apply] [--global] [--uninstall]`: Strictly read-only preview by default. `--apply` creates/merges repo configs without overwriting existing user files and optionally installs user-level `~/.agents/skills/agentcarry/SKILL.md` (`--no-skill` skips Skill installation). Opt-in `--apply --global` (and `--uninstall --global`) configures user-level MCP for **7 audited auto-write hosts** (`codex-cli`, `opencode`, `antigravity`, `pi`, `claude-code`, `gemini-cli`, `github-copilot`) behind interactive TTY `[y/N]` confirmation and out-of-Git config backups (`~/.agentcarry/backups/setup/<runId>/`, `0700`/`0600`), with `XDG_CONFIG_HOME` / redirection fail-closed checks. **`grok-build` stays probe-only (`manual_only`)**.
   - `ac handoff save [--lesson <text>]` / `show` / `list --all` (and MCP `carry_handoff_save` / `carry_handoff_show`): Stores one active, scoped handoff capped at **≤500 estimated tokens**, archiving prior handoffs automatically; optional `--lesson` atomically captures proposed friction rules (never auto-activating) with pre-write secret/MemoryTrap scanning and secret-blocked audit logging.
-  - `ac backup` / `ac backup verify <file>`: Creates a WAL-consistent single-file SQLite snapshot (`node:sqlite` online backup) + SHA-256 manifest (`0700`/`0600`, out-of-Git, no symlinks) for verified offline recovery (see [docs/offline-backup-restore.md](offline-backup-restore.md)).
+  - `ac backup` / `ac backup list [--limit 1..200]` / `ac backup verify <file>`: Creates a WAL-consistent single-file SQLite snapshot (`node:sqlite` online backup) + SHA-256 manifest (`0700`/`0600`, out-of-Git, no symlinks) and provides strictly read-only zero-SQLite backup listing and verified offline recovery (see [docs/offline-backup-restore.md](offline-backup-restore.md)).
   - `ac hibernate` / `ac wake`: Pauses a project into a cold-start capsule (with a summary capped at **≤500 estimated tokens**) and restores it later with Git drift detection and cross-worktree stale export checks.
   - `ac coldread prompt` / `ac coldread score`: Runs a 5-question blind handoff form check so you can inspect whether a fresh session picked up the baton.
   - `ac export-index`: Exports a one-way, read-only Markdown view to `.agentcarry/PROJECT_INDEX.md` (never reverse-synced into SQLite).
@@ -85,7 +85,7 @@ Inspect verification attempts, read-only history, governance events, and workspa
 
 ### 1.7 Vendor-Neutral, Local-First Architecture
 - **One npm package (`@agentcarry/cli`)** on **Node.js `>= 24.0.0`** using built-in `node:sqlite` (no native C++ build toolchain, no Docker, no vector database, no background daemon, no LLM API keys).
-- **Platform verification**: `v1.5.0`–`v1.6.6` verified across Linux, macOS, and Windows in GitHub Actions CI (Node 24; 3-OS PASS) and Step 7 real-model `four-cell --strict` PASS (48 runs, 0/16 regressions).
+- **Platform verification**: `v1.5.0`–`v1.6.7` verified across Linux, macOS, and Windows in GitHub Actions CI (Node 24; 3-OS PASS) and Step 7 real-model `four-cell --strict` PASS (48 runs, 0/16 regressions).
 - **Tiered host integration (`ac setup` + `ac adapter`)**: Read-only stdout snippet generators (`ac adapter`), `SKILL.md` for Agent Skills hosts, reversible managed pointer bridges for existing secondary host instruction files (`CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`), and audited opt-in `ac setup --apply --global` across 7 auto-write hosts (`grok-build` intentionally probe-only).
 
 ---
@@ -94,7 +94,7 @@ Inspect verification attempts, read-only history, governance events, and workspa
 
 > Code-enforced guarantees apply to supported AgentCarry entrypoints and their documented inputs. They do not establish an OS sandbox, cryptographic human authentication, or control over what an agent says or does outside those entrypoints.
 
-| Capability / Risk | Enforcement Layer | Current Guarantee (`v1.6.6`) |
+| Capability / Risk | Enforcement Layer | Current Guarantee (`v1.6.7`) |
 | :--- | :--- | :--- |
 | Scope isolation across repos, worktrees & branches | **Code-enforced** | Tasks and handoffs are isolated by `(clone, worktree, branch)`; approved L1 and path-scoped L2 rules are shared within the project. MCP rejects `project_id`/`scope_id`/`cwd`, fails closed on mid-session drift, and enters explicit read-only Standby when uninitialized. |
 | Blocking unverified, post-edit, or committed-tampered `ac task done` | **Code-enforced** | At verification and closure, AgentCarry rechecks worktree, baseline-to-`HEAD` committed diffs (`GIT_NO_REPLACE_OBJECTS=1`), and command digests; missing, dirty-protected (`PROTECTED_PATH_DIRTY`), committed-protected (`PROTECTED_PATH_COMMITTED`), or stale evidence blocks closure and logs rejection events (recording failures reported explicitly). |
@@ -102,7 +102,7 @@ Inspect verification attempts, read-only history, governance events, and workspa
 | Blocking detected secrets & quarantining MemoryTrap payloads | **Code-enforced** | Supported write fields (incl. `handoff save --lesson`) scan for high-confidence secret patterns (detected matches rejected with zero-plaintext audit logs) and quarantine suspicious memory proposals. |
 | Static prefix stability & prime token budget cap | **Code-enforced** | With unchanged static inputs, the compiler preserves prefix bytes, prioritizes matched L2 rules ahead of ordinary Ready tasks, discloses pruned IDs, and flags dropped handoffs in structured output. |
 | L1 slot/token cap & human-only rule promotion/revision | **Code-enforced** | Same-transaction repository checks enforce `12 slots / 800 tokens`, human-only `L4_HUMAN_VERIFIED` promotion/revision/retirement, and non-resurrectable archived/superseded quarantine guards; SQLite triggers backstop structural invariants. |
-| Safe host setup & consistent local SQLite backups | **Code-enforced** | `ac setup` is read-only by default, gates 7-host `--global` writes behind TTY `[y/N]`, backups (`0700`/`0600`), 10s non-shell timeouts, and `XDG_CONFIG_HOME` fail-closed checks (`grok-build` probe-only); `ac backup` / `verify` enforces SHA-256 + integrity + out-of-Git + no-symlink checks. |
+| Safe host setup & consistent local SQLite backups | **Code-enforced** | `ac setup` is read-only by default, gates 7-host `--global` writes behind TTY `[y/N]`, backups (`0700`/`0600`), 10s non-shell timeouts, and `XDG_CONFIG_HOME` fail-closed checks (`grok-build` probe-only); `ac backup` / `list` / `verify` enforces SHA-256 + integrity + out-of-Git + no-symlink + control-char rejection checks (`ac backup list` opens zero SQLite files). |
 | Calling `ac prime --changed` at session start | **Host Hook / Prompt-guided** | Automatic via configured `SessionStart` hook on Claude Code; prompt-guided via `AGENTS.md` / `SKILL.md` / `.mdc` on other hosts. |
 | Verifying stale handoff prose against disk before coding | **Prompt-guided** | Explicitly instructed via `TRUST_BOUNDARY_NOTICE`, but model compliance still depends on the LLM. |
 | Not declaring "done" in plain chat without calling `ac task done` | **Prompt-guided** | Only `ac task done` and `carry_task_done` enforce task closure. Provenance checks inspect recorded evidence; chat output remains outside AgentCarry's control. |
@@ -122,7 +122,7 @@ Inspect verification attempts, read-only history, governance events, and workspa
 
 ## 4. Roadmap (Under Consideration)
 
-*Shipped in `v1.6.0`–`v1.6.6`:* `Schema v9` async approval ticket queue, cross-project TTY-gated `ac approvals watch --all --dialog`, `ac approvals wait`, & local Web UI approvals (`M1`), `Schema v10` deterministic interrupt recovery snapshot & Claude checkpoint hooks (`M2`), minimal safe `ac restore` with `.ac-restore.lock` and canonical table DDL/FK verification (`M3`), `ac init --local-only` & `ac setup --profile minimal|repo` (`M4`), 6/6 reverse mutation negative tests & expanded secret scanner (`M5`), CLI/MCP `handoff save` CAS guard (`HANDOFF-CAS-01`), Pi package extension (`PI-PACKAGE-01`), `ac prime` dynamic-tail `pending_approvals` + low-noise `ac doctor` info checks (`v1.6.1`), MCP standby/active 7-tool metadata parity (`v1.6.2`), 150k+ scale snapshot hardening + Monorepo `M5+L1/L4+SP1` closure policy anchoring (`v1.6.3`), hardened multi-host `ac doctor` rule-source inventory + read-only `ac stats`/`ac ui` verification duration & approval stats + 3-OS latency benchmark baseline (`v1.6.4`), reversible pointer bridges for existing secondary host rule files + read-only verification first-pass quality & exhaustive rejection buckets + `ac ui` rule-sources panel (`v1.6.5`), and `128 KiB` post-merge/compact-uninstall guards + `ac doctor` runtime/`--verbose` rule inventory + actionable `ac setup` summaries + direct-API prompt-cache telemetry & `cache-probe` CLI + 10k/100k large-repo latency baselines (`v1.6.6`).
+*Shipped in `v1.6.0`–`v1.6.7`:* `Schema v9` async approval ticket queue, cross-project TTY-gated `ac approvals watch --all --dialog`, `ac approvals wait`, & local Web UI approvals (`M1`), `Schema v10` deterministic interrupt recovery snapshot & Claude checkpoint hooks (`M2`), minimal safe `ac restore` with `.ac-restore.lock` and canonical table DDL/FK verification (`M3`), `ac init --local-only` & `ac setup --profile minimal|repo` (`M4`), 6/6 reverse mutation negative tests & expanded secret scanner (`M5`), CLI/MCP `handoff save` CAS guard (`HANDOFF-CAS-01`), Pi package extension (`PI-PACKAGE-01`), `ac prime` dynamic-tail `pending_approvals` + low-noise `ac doctor` info checks (`v1.6.1`), MCP standby/active 7-tool metadata parity (`v1.6.2`), 150k+ scale snapshot hardening + Monorepo `M5+L1/L4+SP1` closure policy anchoring (`v1.6.3`), hardened multi-host `ac doctor` rule-source inventory + read-only `ac stats`/`ac ui` verification duration & approval stats + 3-OS latency benchmark baseline (`v1.6.4`), reversible pointer bridges for existing secondary host rule files + read-only verification first-pass quality & exhaustive rejection buckets + `ac ui` rule-sources panel (`v1.6.5`), `128 KiB` post-merge/compact-uninstall guards + `ac doctor` runtime/`--verbose` rule inventory + actionable `ac setup` summaries + direct-API prompt-cache telemetry & `cache-probe` CLI + 10k/100k large-repo latency baselines (`v1.6.6`), and `noUnusedLocals` dead-code cleanup + clean Web UI `413 + Connection: close` + zero-SQLite `ac backup list` & `doctor`/`ui` `stateHealth` + bounded exact-cancel error-stream reads + Node 24 `@v7` CI hardening (`v1.6.7`).
 
 *Still under consideration — not yet implemented on `main`:*
 

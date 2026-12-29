@@ -365,11 +365,11 @@ Run `node evals/dogfood.mjs report` at the root. `dogfood-14d.jsonl` in the AC d
 
 Optional host integration: `evals/dogfood-hook.mjs <host> start|end` accepts a JSON session event on stdin and groups by host and session ID. Lifecycle-only evidence leaves governance fields `null`. `node evals/herdr-dogfood.mjs` independently subscribes to local Herdr protocol 22 pane detection and exit events (default socket or `HERDR_SOCKET_PATH`), never terminal output. `herdrPanes` is the last observation per server instance, pane and host, not a live roster. Do not add it to `sessions` or `launches`. Disabling host sampling does not stop the separate Herdr observer; stop that process independently.
 
-Recorded release baseline (`v1.6.6`, Node 24+ CI; 3-OS GitHub Actions CI runs on release tag):
+Recorded release baseline (`v1.6.7`, Node 24+ CI; 3-OS GitHub Actions CI runs on release tag):
 - `ac prime` used **924 estimated tokens** vs. **1,033** for a full-history text dump (**10.6% fewer** on the synthetic fixture, incl. recovery snapshot; path lengths affect estimates).
 - **11/11** compilations (including path-scoped L2 rule injection) produced the exact same static-prefix SHA-256 hash (`100%` prefix stability, not a provider cache-hit SLA).
 - `ac hook delta` emitted no reminder text (`0` prompt tokens) when passed back a matching `--last-fingerprint` (`--json` and MCP `carry_prime` still return compact metadata).
-- **323/323** unit/integration tests across 38 suites with **0 failures** (incl. live kernel PTY `APPROVE`, Schema v8–v10, cross-project TTY-gated `ac approvals watch --all --dialog`, `ac approvals wait`, `ac restore` table DDL/FK checks, `--local-only` / `--profile minimal`, reversible pointer bridges + `128 KiB` post-merge/compact-uninstall guards, 150k+ scale snapshot integrity & streaming hashing, Monorepo `M5+L1/L4+SP1` closure anchoring & 512-path L2 recall, hardened multi-host `ac doctor` runtime + `--verbose` rule-source inventory & anti-ReDoS/symlink/Bidi/cap-disclosure guards, actionable `ac setup` diagnostics, read-only `ac stats` / `ac ui` verification first-pass quality, exhaustive rejection buckets, duration & approval stats, MCP 7 annotated tools `<=5500 B`, Pi package extension, and eval hardening), **6/6** local anti-drift & security probes, **12/12** `evals/agent-bench` self-tests (incl. direct-API prompt-cache telemetry loopback & secret redaction), and **13/13** dogfood self-tests (`npm run test:eval-gates`).
+- **323/323** unit/integration tests across 38 suites with **0 failures** (incl. live kernel PTY `APPROVE`, Schema v8–v10, cross-project TTY-gated `ac approvals watch --all --dialog`, `ac approvals wait`, strictly read-only zero-SQLite `ac backup list` + `ac restore` table DDL/FK checks, `--local-only` / `--profile minimal`, reversible pointer bridges + `128 KiB` post-merge/compact-uninstall guards, 150k+ scale snapshot integrity & streaming hashing, Monorepo `M5+L1/L4+SP1` closure anchoring & 512-path L2 recall, hardened multi-host `ac doctor` runtime + `stateHealth` + `--verbose` rule-source inventory & anti-ReDoS/symlink/Bidi/cap-disclosure guards, actionable `ac setup` diagnostics, read-only `ac stats` / XSS-safe `ac ui` with clean `413 + Connection: close` error delivery, MCP 7 annotated tools `<=5500 B`, Pi package extension, and bounded streaming eval hardening), **6/6** local anti-drift & security probes, **12/12** `evals/agent-bench` self-tests (incl. direct-API prompt-cache telemetry loopback, exact-boundary stream cancellation & secret redaction), and **13/13** dogfood self-tests (`npm run test:eval-gates`).
 
 </details>
 
@@ -377,7 +377,7 @@ Recorded release baseline (`v1.6.6`, Node 24+ CI; 3-OS GitHub Actions CI runs on
 
 ## Roadmap (Under Consideration)
 
-*Under consideration — not yet shipped in `v1.6.6`:*
+*Under consideration — not yet shipped in `v1.6.7`:*
 
 - **Longitudinal live-provider prompt-cache benchmarks**: Publishing multi-provider real-session `cached_tokens` / `prompt_cache_hit_tokens` telemetry datasets using the `v1.6.6` `evals/agent-bench/cli.mjs cache-probe` harness.
 - **Optional lifecycle hooks**: Evaluating additional opt-in host hooks (beyond Claude Code's `M2` `Stop` recovery checkpoint) only where real compliance data confirms clear net benefit under `DEC-07` (quality-first).

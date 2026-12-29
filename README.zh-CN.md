@@ -365,11 +365,11 @@ npm run demo
 
 可选的宿主接入：`evals/dogfood-hook.mjs <宿主> start|end` 从标准输入接收 JSON 会话事件，按宿主和会话 ID 去重。仅有生命周期证据时，治理字段为 `null`。`node evals/herdr-dogfood.mjs` 可独立订阅本机 Herdr 协议 22 的窗格检测与退出事件（默认 socket 或 `HERDR_SOCKET_PATH`），不订阅终端输出。`herdrPanes` 表示同一服务实例中每个窗格与宿主组合的最后观测，不等于活动列表；不能与 `sessions`、`launches` 相加。禁用宿主采样不会停止独立的 Herdr 订阅，须另行停止观察进程。
 
-正式版实测基线（`v1.6.6`，Node 24+ CI；三平台 GitHub Actions CI 随发版 Tag 运行）：
+正式版实测基线（`v1.6.7`，Node 24+ CI；三平台 GitHub Actions CI 随发版 Tag 运行）：
 - 在合成基准样例中，`ac prime` 估算消耗 **924 tokens**（含恢复检查点），较原样文本渲染基线（**1,033 tokens**）**减少 10.6%**（路径长度会影响估算值）。
 - **11/11** 次编译（含路径作用域 L2 规则注入前后）产生完全相同的静态前缀 SHA-256 哈希（指前缀字节稳定，不代表各厂商的实际缓存命中率）。
 - 传入匹配 `--last-fingerprint` 时 `ac hook delta` 不输出提醒正文（`0` 提示词 tokens；`--json` 与 MCP `carry_prime` 仍返回精简状态元数据）。
-- 全量 **323/323** 项单元/集成测试（38 suites）0 失败（含真实内核 PTY `APPROVE`、Schema v8–v10、跨项目 TTY 门禁 `ac approvals watch --all --dialog` 与 `ac approvals wait`、`ac restore` 表结构/外键校验、`--local-only` / `--profile minimal`、既有次级宿主规则文件可逆短指针桥接与 `128 KiB` 合并/紧凑卸载护栏、150k+ 规模快照与流式哈希、Monorepo `M5+L1/L4+SP1` 闭包锚定与 512 路径 L2 召回、多宿主 `ac doctor` 运行时与 `--verbose` 规则源清单及反 ReDoS/symlink/Bidi/上限截断披露防护、`ac setup` 分项排错引导、只读 `ac stats`/`ac ui` 验证首通质量与穷尽拒绝分桶/耗时/审批统计、MCP 7 注解工具 `<=5500 B`、Pi 扩展包与评测加固）、**6/6** 防漂移与安全探针、**12/12** `evals/agent-bench` 自检（含直连 API Prompt-Cache 遥测 loopback 与脱敏验证）与 **13/13** dogfood 自检（`npm run test:eval-gates`）全部通过。
+- 全量 **323/323** 项单元/集成测试（38 suites）0 失败（含真实内核 PTY `APPROVE`、Schema v8–v10、跨项目 TTY 门禁 `ac approvals watch --all --dialog` 与 `ac approvals wait`、零 SQLite 打开只读 `ac backup list` 与 `ac restore` 表结构/外键校验、`--local-only` / `--profile minimal`、既有次级宿主规则文件可逆短指针桥接与 `128 KiB` 合并/紧凑卸载护栏、150k+ 规模快照与流式哈希、Monorepo `M5+L1/L4+SP1` 闭包锚定与 512 路径 L2 召回、多宿主 `ac doctor` 运行时/`stateHealth` 与 `--verbose` 规则源清单及反 ReDoS/symlink/Bidi/上限截断披露防护、`ac setup` 分项排错引导、只读 `ac stats` / XSS-safe `ac ui` 真实 `413 + Connection: close` 响应、MCP 7 注解工具 `<=5500 B`、Pi 扩展包与有界流式评测加固）、**6/6** 防漂移与安全探针、**12/12** `evals/agent-bench` 自检（含直连 API Prompt-Cache 遥测 loopback、整除边界提前流取消与脱敏验证）与 **13/13** dogfood 自检（`npm run test:eval-gates`）全部通过。
 
 </details>
 
@@ -377,7 +377,7 @@ npm run demo
 
 ## 后续演进路线（正在评估）
 
-*以下方向仍在评估，尚未在 `v1.6.6` 实现：*
+*以下方向仍在评估，尚未在 `v1.6.7` 实现：*
 
 - **多厂商真实编码会话 Prompt Cache 长期采样报告**：基于 `v1.6.6` 已交付的 `evals/agent-bench/cli.mjs cache-probe` 底座，在真实编码会话中持续采集并公开跨厂商 `cached_tokens` / `prompt_cache_hit_tokens` 命中数据。
 - **可选生命周期 Hook 评估**：仅在真实依从度数据证实满足 **`DEC-07` 质量零退化前提**且具明确净收益后，再谨慎评估其他宿主或额外治理用途的 opt-in Hook（不含已实现的 Claude Code M2 `Stop` 恢复检查点）。
