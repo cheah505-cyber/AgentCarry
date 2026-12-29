@@ -31,7 +31,12 @@ import {
   readSmallRegularFileNoFollow,
   resolveCanonicalPath,
 } from "../scope/path-safety.js";
-import { ScopeNotInitializedError, resolveAgentCarryHome, resolveBoundScope } from "../scope/init.js";
+import {
+  ScopeNotInitializedError,
+  resolveAgentCarryHome,
+  resolveBoundScope,
+  resolveLocalProjectBinding,
+} from "../scope/init.js";
 
 export const BACKUP_FORMAT_VERSION = 1;
 export const MAX_BACKUP_MANIFEST_BYTES = 1024 * 1024;
@@ -1053,10 +1058,13 @@ function parseManifestStrict(raw: string, manifestPath: string): BackupManifest 
     m.formatVersion !== BACKUP_FORMAT_VERSION ||
     typeof m.acVersion !== "string" ||
     m.acVersion.trim().length === 0 ||
+    CONTROL_CHAR_RE.test(m.acVersion) ||
     typeof m.projectId !== "string" ||
     m.projectId.length === 0 ||
+    CONTROL_CHAR_RE.test(m.projectId) ||
     typeof m.slug !== "string" ||
     m.slug.length === 0 ||
+    CONTROL_CHAR_RE.test(m.slug) ||
     typeof m.schemaVersion !== "number" ||
     !Number.isSafeInteger(m.schemaVersion) ||
     m.schemaVersion < 1 ||
@@ -1066,9 +1074,11 @@ function parseManifestStrict(raw: string, manifestPath: string): BackupManifest 
     !Array.isArray(m.scopes) ||
     m.scopeCount !== m.scopes.length ||
     typeof m.createdAt !== "string" ||
+    CONTROL_CHAR_RE.test(m.createdAt) ||
     Number.isNaN(Date.parse(m.createdAt)) ||
     typeof m.dbFileName !== "string" ||
     m.dbFileName.length === 0 ||
+    CONTROL_CHAR_RE.test(m.dbFileName) ||
     m.dbFileName.includes("/") ||
     m.dbFileName.includes("\\") ||
     typeof m.dbBytes !== "number" ||
@@ -1387,7 +1397,9 @@ export function listProjectBackups(options: ListProjectBackupsOptions = {}): Lis
     );
   }
   const cwd = resolve(options.cwd ?? process.cwd());
-  const bound = resolveBoundScope({
+  // Strictly read-only: validate manifest + local non-cloned instance binding without opening
+  // state.db, so listing never creates/mutates WAL/SHM sidecars and works on read-only state dirs.
+  const bound = resolveLocalProjectBinding({
     cwd,
     ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
   });

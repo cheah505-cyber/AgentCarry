@@ -802,6 +802,68 @@ describe("v1.6 M1: approval ticket queue (Schema v9, ac approve / ac approvals, 
             assert.equal(res.headers.get("connection")?.toLowerCase(), "close");
           }
         }
+        // Oversized POST body (>64 KiB) on approvals route must return real 413 + Connection: close (no ECONNRESET).
+        const oversizedApprove = await fetch(approveUrl, {
+          method: "POST",
+          headers: validHeaders,
+          body: JSON.stringify({ padding: "x".repeat(70 * 1024) }),
+        });
+        assert.equal(oversizedApprove.status, 413);
+        assert.equal(oversizedApprove.headers.get("connection")?.toLowerCase(), "close");
+        const { request: httpReq } = await import("node:http");
+        const chunked413 = await new Promise<{ status: number; connection: string }>((resolveReq, rejectReq) => {
+          let settled = false;
+          let timer: ReturnType<typeof setInterval> | null = null;
+          const req = httpReq(
+            {
+              hostname: "127.0.0.1",
+              port: handle.port,
+              method: "POST",
+              path: `/api/projects/${projectId}/approvals/${encodeURIComponent(addTicket.requestId)}/approve`,
+              headers: {
+                Host: `127.0.0.1:${handle.port}`,
+                ...validHeaders,
+                "Transfer-Encoding": "chunked",
+              },
+            },
+            (res) => {
+              res.resume();
+              res.on("end", () => {
+                if (timer) clearInterval(timer);
+                settled = true;
+                resolveReq({
+                  status: res.statusCode ?? 0,
+                  connection: String(res.headers.connection ?? "").toLowerCase(),
+                });
+              });
+            },
+          );
+          req.on("error", (err) => {
+            if (timer) clearInterval(timer);
+            if (!settled) rejectReq(err);
+          });
+          const block = Buffer.alloc(4096, 65);
+          let sent = 0;
+          timer = setInterval(() => {
+            if (settled || req.destroyed) {
+              if (timer) clearInterval(timer);
+              return;
+            }
+            if (sent >= 128 * 1024) {
+              if (timer) clearInterval(timer);
+              req.end();
+              return;
+            }
+            req.write(block);
+            sent += block.length;
+          }, 2);
+        });
+        assert.equal(chunked413.status, 413);
+        assert.equal(chunked413.connection, "close");
+        assert.deepEqual(snapshotDb(init.dbPath), before);
+        const doctorAfter413 = await fetch(`${handle.url}api/doctor`);
+        assert.equal(doctorAfter413.status, 200);
+
         // DNS rebinding protection still applies to the new routes.
         const badHost = await rawHttpRequest({ port: handle.port, method: "POST", path: `/api/projects/${projectId}/approvals/${encodeURIComponent(addTicket.requestId)}/approve`, headers: { Host: `evil.attacker:${handle.port}`, ...validHeaders }, body: approveBody });
         assert.equal(badHost.status, 403);

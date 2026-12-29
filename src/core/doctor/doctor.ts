@@ -8,7 +8,12 @@ import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
 import { AgentCarryStore, estimateBilingualTokens } from "../db/state-store.js";
 import { inspectStaleProjectIndexExports } from "../prime/export-index.js";
 import { buildSanitizedGitEnv, resolveGitContext } from "../scope/git-scope.js";
-import { resolveAgentCarryHome, resolveBoundScope } from "../scope/init.js";
+import {
+  ScopeNotInitializedError,
+  resolveAgentCarryHome,
+  resolveBoundScope,
+  resolveLocalProjectBinding,
+} from "../scope/init.js";
 import {
   isPathInsideRoot,
   readSmallRegularBytesUnderRoot,
@@ -842,14 +847,43 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
       } finally {
         db.close();
       }
-    } catch {
-      findings.push({
-        ruleId: "DOC-05",
-        severity: "info",
-        title: "Repository is not initialized with AgentCarry",
-        detail: `No bound .agentcarry/project.toml found under "${repoRoot}".`,
-        remediation: 'Run "ac init" to initialize project identity and scope isolation.',
-      });
+    } catch (error) {
+      let localBinding: ReturnType<typeof resolveLocalProjectBinding> | null = null;
+      if (!(error instanceof ScopeNotInitializedError)) {
+        try {
+          localBinding = resolveLocalProjectBinding({
+            cwd: repoRoot,
+            ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+          });
+        } catch {
+          localBinding = null;
+        }
+      }
+      if (localBinding) {
+        initialized = true;
+        projectId = localBinding.projectId;
+        projectSlug = localBinding.slug;
+        boundDbPath = localBinding.dbPath;
+        const errMsg = sanitizeTerminalInline(
+          error instanceof Error ? error.message : String(error),
+        );
+        findings.push({
+          ruleId: "DOC-05",
+          severity: "warn",
+          title: "Local AgentCarry state DB could not be opened for live inspection",
+          detail: `Project ${localBinding.projectId} is locally bound, but opening state DB failed (${errMsg}).`,
+          remediation:
+            'Check permissions on the state directory (SQLite WAL requires writable directory access for -shm/-wal) or inspect backups with "ac backup list".',
+        });
+      } else {
+        findings.push({
+          ruleId: "DOC-05",
+          severity: "info",
+          title: "Repository is not initialized with AgentCarry",
+          detail: `No bound .agentcarry/project.toml found under "${repoRoot}".`,
+          remediation: 'Run "ac init" to initialize project identity and scope isolation.',
+        });
+      }
     }
   }
 

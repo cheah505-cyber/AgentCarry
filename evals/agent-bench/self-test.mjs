@@ -2448,6 +2448,7 @@ async function runPromptCacheProbeLoopbackSentinel() {
   const secretKey = "synthetic-loopback-api-key-never-logged";
   let expectedSecretKey = secretKey;
   let errorEchoPrefixLen = 0;
+  const alignedStreamStats = [];
 
   const server = createServer((req, res) => {
     const chunks = [];
@@ -2473,6 +2474,37 @@ async function runPromptCacheProbeLoopbackSentinel() {
         const pad = "Z".repeat(795);
         // 1 MiB error body to verify bounded streaming read + full key redaction.
         res.end(`${pad}${expectedSecretKey}${"X".repeat(1024 * 1024)}`);
+        return;
+      }
+      if (mode === "http_400_aligned_stream_2mib") {
+        res.writeHead(400, { "Content-Type": "text/plain" });
+        const rec = { sentBytes: 0, closedEarly: false, finished: false };
+        alignedStreamStats.push(rec);
+        // 16 KiB chunks divide 256 KiB evenly to exercise exact maxBytes boundary cancellation.
+        const chunkBytes = 16 * 1024;
+        const targetBytes = 2 * 1024 * 1024;
+        const prefix = Buffer.from(`${"Z".repeat(795)}${expectedSecretKey}`, "utf8");
+        const firstChunk = Buffer.concat([
+          prefix,
+          Buffer.alloc(Math.max(0, chunkBytes - prefix.length), 88),
+        ]).subarray(0, chunkBytes);
+        const fillerChunk = Buffer.alloc(chunkBytes, 88);
+        res.on("close", () => {
+          if (!rec.finished) rec.closedEarly = true;
+        });
+        const pump = () => {
+          if (rec.closedEarly || res.destroyed || res.writableEnded) return;
+          if (rec.sentBytes >= targetBytes) {
+            rec.finished = true;
+            res.end();
+            return;
+          }
+          const buf = rec.sentBytes === 0 ? firstChunk : fillerChunk;
+          res.write(buf);
+          rec.sentBytes += buf.length;
+          setTimeout(pump, 5);
+        };
+        pump();
         return;
       }
 
@@ -2714,6 +2746,29 @@ async function runPromptCacheProbeLoopbackSentinel() {
     assert.ok((bigErrReport.arms.acStablePrefix.infraError?.message.length ?? 9999) <= 900);
     assert.equal(JSON.stringify(bigErrReport).includes(secretKey), false);
     assert.equal(JSON.stringify(bigErrReport).includes(secretKey.slice(0, 12)), false);
+
+    // 4e. Exact maxBytes-aligned (16 KiB chunks dividing 256 KiB) 2 MiB error stream must cancel early without draining all 2 MiB.
+    mode = "http_400_aligned_stream_2mib";
+    alignedStreamStats.length = 0;
+    const alignedErrReport = await runPromptCacheProbe({
+      provider: "custom",
+      model: "loopback-aligned-stream-2mib",
+      baseUrl,
+      apiKey: secretKey,
+      turns: 2,
+      minPrefixChars: 800,
+    });
+    await new Promise((resolveWait) => setTimeout(resolveWait, 150));
+    assert.equal(alignedErrReport.arms.acStablePrefix.infraError?.code, "HTTP_400");
+    assert.equal(alignedErrReport.arms.acStablePrefix.infraError?.message.includes("[REDACTED]"), true);
+    assert.equal(JSON.stringify(alignedErrReport).includes(secretKey), false);
+    assert.equal(JSON.stringify(alignedErrReport).includes(secretKey.slice(0, 12)), false);
+    assert.ok(alignedStreamStats.length >= 2, `Expected >=2 aligned stream requests, got ${alignedStreamStats.length}`);
+    for (const st of alignedStreamStats) {
+      assert.equal(st.closedEarly, true, `Expected early stream cancellation, got ${JSON.stringify(st)}`);
+      assert.equal(st.finished, false, `Expected server NOT to finish draining 2 MiB, got ${JSON.stringify(st)}`);
+      assert.ok(st.sentBytes < 1024 * 1024, `Expected <1 MiB transmitted before cancel, got ${st.sentBytes}`);
+    }
   } finally {
     await new Promise((resolveClose) => server.close(resolveClose));
   }

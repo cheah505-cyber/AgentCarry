@@ -350,16 +350,47 @@ function safeDecodePathSegment(raw: string): string | null {
 async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknown>> {
   const chunks: Buffer[] = [];
   let totalBytes = 0;
-  for await (const chunk of req) {
-    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-    totalBytes += buf.length;
-    if (totalBytes > MAX_JSON_BODY_BYTES) {
-      req.destroy();
-      throw new PayloadTooLargeError(MAX_JSON_BODY_BYTES);
-    }
-    chunks.push(buf);
-  }
-  const raw = Buffer.concat(chunks).toString("utf8").trim();
+
+  await new Promise<void>((resolveBody, rejectBody) => {
+    const cleanup = (): void => {
+      req.off("data", onData);
+      req.off("end", onEnd);
+      req.off("error", onError);
+      req.off("aborted", onAborted);
+    };
+    const onData = (chunk: Buffer | string): void => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (totalBytes > MAX_JSON_BODY_BYTES) {
+        cleanup();
+        // Pause rather than destroy so the server can flush a clean 413 + Connection: close
+        // response instead of resetting the TCP socket with ECONNRESET.
+        req.pause();
+        rejectBody(new PayloadTooLargeError(MAX_JSON_BODY_BYTES));
+        return;
+      }
+      chunks.push(buf);
+    };
+    const onEnd = (): void => {
+      cleanup();
+      resolveBody();
+    };
+    const onError = (err: Error): void => {
+      cleanup();
+      rejectBody(err);
+    };
+    const onAborted = (): void => {
+      cleanup();
+      rejectBody(new Error("Request body stream aborted"));
+    };
+
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("error", onError);
+    req.on("aborted", onAborted);
+  });
+
+  const raw = Buffer.concat(chunks, totalBytes).toString("utf8").trim();
   if (!raw) {
     return {};
   }

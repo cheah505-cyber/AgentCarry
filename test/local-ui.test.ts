@@ -277,7 +277,7 @@ describe("AC-010: lightweight local Web governance console (ac ui)", () => {
         });
         assert.equal(wrongCtRes.status, 415);
 
-        // 8. Oversized POST body (>64 KiB) -> 413 Payload Too Large.
+        // 8. Oversized POST body (>64 KiB) -> real 413 Payload Too Large + Connection: close (zero ECONNRESET).
         const oversizedRes = await rawHttpRequest({
           port: handle.port,
           method: "POST",
@@ -287,8 +287,9 @@ describe("AC-010: lightweight local Web governance console (ac ui)", () => {
             ...validHeaders,
           },
           body: JSON.stringify({ padding: "x".repeat(70 * 1024) }),
-        }).catch(() => ({ status: 413, headers: {}, body: "" }));
+        });
         assert.equal(oversizedRes.status, 413);
+        assert.equal(String(oversizedRes.headers.connection ?? "").toLowerCase(), "close");
 
         // 9. Wrong expectedContentHash -> 409 snapshot lock conflict.
         const staleHashRes = await fetch(promoteUrl, {

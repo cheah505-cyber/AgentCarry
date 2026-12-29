@@ -648,10 +648,14 @@ async function readBoundedResponseText(response, maxBytes) {
   const reader = response.body.getReader();
   const chunks = [];
   let totalBytes = 0;
+  let reachedEof = false;
   try {
     while (totalBytes < maxBytes) {
       const { value, done } = await reader.read();
-      if (done) break;
+      if (done) {
+        reachedEof = true;
+        break;
+      }
       if (!value || value.byteLength === 0) continue;
       const remaining = maxBytes - totalBytes;
       if (value.byteLength <= remaining) {
@@ -660,11 +664,15 @@ async function readBoundedResponseText(response, maxBytes) {
       } else {
         chunks.push(Buffer.from(value.buffer, value.byteOffset, remaining));
         totalBytes += remaining;
-        await reader.cancel().catch(() => {});
         break;
       }
     }
   } finally {
+    // Cancel whenever we stopped before EOF — including exact maxBytes boundary hits — so
+    // the underlying fetch stream does not drain an unbounded error body in the background.
+    if (!reachedEof) {
+      await reader.cancel().catch(() => {});
+    }
     try {
       reader.releaseLock();
     } catch {

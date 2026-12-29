@@ -78,7 +78,7 @@ jobs:
           node evals/perf-benchmark.mjs --iterations "$BENCH_ITERATIONS" --files "$BENCH_SCALE" --dirty "$BENCH_DIRTY" --out "$OUT_FILE" | tee -a "$GITHUB_STEP_SUMMARY"
           echo "=== JSON SUMMARY (${RUNNER_MATRIX_OS}, scale=${BENCH_SCALE}, dirty=${BENCH_DIRTY}) ==="
           cat "$OUT_FILE"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: perf-benchmark-${{ matrix.os }}-${{ inputs.scale }}f-${{ inputs.dirty_files }}d
           path: perf-${{ matrix.os }}-*.json

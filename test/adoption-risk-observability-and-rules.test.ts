@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
@@ -1118,19 +1118,28 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
       const b1 = await core.createProjectBackup({ cwd: cleanRepoDir, homeDir: cleanHomeDir });
       const b2 = await core.createProjectBackup({ cwd: cleanRepoDir, homeDir: cleanHomeDir });
       const cleanBackupDir = dirname(b1.backupPath);
-      // Corrupt manifest on an extra paired .db must be surfaced as manifestValid=false without crashing listing.
+      // Corrupt manifest and control-char createdAt (NUL injection) must be surfaced as manifestValid=false without crashing or leaking control chars.
       writeFileSync(join(cleanBackupDir, "corrupt-snap.db"), "not-sqlite", "utf8");
       writeFileSync(join(cleanBackupDir, "corrupt-snap.db.manifest.json"), "{broken json", "utf8");
+      const nulManifest = JSON.parse(readFileSync(b1.manifestPath, "utf8")) as Record<string, unknown>;
+      nulManifest.dbFileName = "nul-created.db";
+      nulManifest.createdAt = "2026-01-01T00:00:00Z\u0000";
+      writeFileSync(join(cleanBackupDir, "nul-created.db"), "not-sqlite", "utf8");
+      writeFileSync(join(cleanBackupDir, "nul-created.db.manifest.json"), JSON.stringify(nulManifest), "utf8");
       // Unpaired .db and symlinked .db must be ignored.
       writeFileSync(join(cleanBackupDir, "orphan.db"), "orphan", "utf8");
       symlinkSync(b1.backupPath, join(cleanBackupDir, "sym-snap.db"));
       writeFileSync(join(cleanBackupDir, "sym-snap.db.manifest.json"), "{}", "utf8");
 
       const fullBackupList = core.listProjectBackups({ cwd: cleanRepoDir, homeDir: cleanHomeDir });
-      assert.equal(fullBackupList.totalCount, 3);
+      assert.equal(fullBackupList.totalCount, 4);
       assert.equal(fullBackupList.entries.filter((e) => e.manifestValid).length, 2);
       assert.equal(
         fullBackupList.entries.some((e) => e.fileName === "corrupt-snap.db" && e.manifestValid === false),
+        true,
+      );
+      assert.equal(
+        fullBackupList.entries.some((e) => e.fileName === "nul-created.db" && e.manifestValid === false),
         true,
       );
       assert.equal(
@@ -1139,14 +1148,54 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
       );
 
       const pagedList = core.listProjectBackups({ cwd: cleanRepoDir, homeDir: cleanHomeDir, limit: 1 });
-      assert.equal(pagedList.totalCount, 3);
+      assert.equal(pagedList.totalCount, 4);
       assert.equal(pagedList.entries.length, 1);
       assert.ok(b2.backupPath);
 
       const listText = await runBackupCapture(["list", "--cwd", cleanRepoDir, "--home", cleanHomeDir]);
       assert.equal(listText.code, 0, listText.stderr);
-      assert.equal(listText.stdout.includes("AgentCarry Local Backups (3 total, showing 3):"), true, listText.stdout);
+      assert.equal(listText.stdout.includes("AgentCarry Local Backups (4 total, showing 4):"), true, listText.stdout);
       assert.equal(listText.stdout.includes("INVALID_OR_MISMATCHED_MANIFEST"), true, listText.stdout);
+      assert.equal(listText.stdout.includes("\u0000"), false);
+
+      // Strictly read-only invariant: listProjectBackups must NOT open state.db or create WAL/SHM sidecars,
+      // and both backup list + doctor must handle a chmod 0555 read-only state directory cleanly.
+      const cleanStateDir = join(cleanHomeDir, "projects", b1.manifest.projectId);
+      for (const f of readdirSync(cleanStateDir)) {
+        if (f.endsWith("-wal") || f.endsWith("-shm")) {
+          rmSync(join(cleanStateDir, f), { force: true });
+        }
+      }
+      const stateFilesBefore = readdirSync(cleanStateDir).sort();
+      assert.deepEqual(stateFilesBefore, ["state.db"]);
+      const roCheckList = core.listProjectBackups({ cwd: cleanRepoDir, homeDir: cleanHomeDir });
+      assert.equal(roCheckList.totalCount, 4);
+      assert.deepEqual(readdirSync(cleanStateDir).sort(), ["state.db"]);
+      if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0) {
+        chmodSync(cleanStateDir, 0o555);
+        try {
+          const roCliList = await runBackupCapture(["list", "--cwd", cleanRepoDir, "--home", cleanHomeDir, "--json"]);
+          assert.equal(roCliList.code, 0, roCliList.stderr);
+          assert.equal((JSON.parse(roCliList.stdout) as { totalCount: number }).totalCount, 4);
+          assert.deepEqual(readdirSync(cleanStateDir).sort(), ["state.db"]);
+
+          const roDoctor = core.runDoctor({
+            cwd: cleanRepoDir,
+            homeDir: cleanHomeDir,
+            skipDefaultGlobalConfigs: true,
+          });
+          assert.equal(roDoctor.initialized, true);
+          assert.equal(roDoctor.projectId, b1.manifest.projectId);
+          assert.ok((roDoctor.stateHealth.stateDbBytes ?? 0) > 0);
+          assert.equal(roDoctor.stateHealth.backupCount, 4);
+          assert.equal(
+            roDoctor.findings.some((f) => f.ruleId === "DOC-05" && f.severity === "warn"),
+            true,
+          );
+        } finally {
+          chmodSync(cleanStateDir, 0o700);
+        }
+      }
 
       // Symlinked project backup directory must fail closed.
       const symHome = join(tmp, "sym-backup-home");

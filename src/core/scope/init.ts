@@ -630,18 +630,15 @@ export interface BoundScopeResolution {
 }
 
 /**
- * Read-only scope resolution for runtime commands:
- * - requires local non-Git-cloned instance IDs (blocks replaced repos at reused paths)
- * - opens SQLite in readOnly mode (never creates DB files or alters DELETE journal mode;
- *   note that on an existing WAL-mode DB, SQLite's own WAL reader protocol may create
- *   transient `-shm`/`-wal` sidecar files to safely observe concurrent writers)
- * - preserves real DB/schema/corruption errors instead of masking them as uninitialized
+ * Pure filesystem + Git project/scope binding resolver that NEVER opens SQLite (`state.db`).
+ * Verifies manifest integrity, non-nested manifest boundaries, local non-cloned instance binding,
+ * and safe `projectId` DB path derivation without touching `-wal`/`-shm` sidecars or requiring
+ * a writable state directory.
  */
-export function resolveBoundScope(options: {
+export function resolveLocalProjectBinding(options: {
   readonly cwd?: string;
   readonly homeDir?: string;
   readonly deadlineMs?: number;
-  readonly busyTimeoutMs?: number;
 } = {}): BoundScopeResolution {
   const cwd = options.cwd ?? process.cwd();
   const git = resolveGitContext(
@@ -666,12 +663,6 @@ export function resolveBoundScope(options: {
 
   const { manifest } = existing;
   const dbPath = resolveProjectDbPath(manifest.projectId, options.homeDir);
-  if (!existsSync(dbPath)) {
-    throw new ScopeNotInitializedError(
-      `Local state DB not initialized for project ${manifest.projectId}. Run "ac init" first.`,
-    );
-  }
-
   const scopeId = deriveScopeId({
     projectId: manifest.projectId,
     cloneInstanceId: instance.cloneInstanceId,
@@ -680,6 +671,46 @@ export function resolveBoundScope(options: {
     worktreePath: git.worktreePath,
     gitRef: git.gitRef,
   });
+
+  return Object.freeze({
+    projectId: manifest.projectId,
+    slug: manifest.slug,
+    tokenBudget: manifest.tokenBudget,
+    scopeId,
+    cloneInstanceId: instance.cloneInstanceId,
+    worktreeInstanceId: instance.worktreeInstanceId,
+    worktreePath: git.worktreePath,
+    cloneRootPath: git.cloneRootPath,
+    gitRef: git.gitRef,
+    dbPath,
+  });
+}
+
+/**
+ * Read-only scope resolution for runtime commands:
+ * - requires local non-Git-cloned instance IDs (blocks replaced repos at reused paths)
+ * - opens SQLite in readOnly mode (never creates DB files or alters DELETE journal mode;
+ *   note that on an existing WAL-mode DB, SQLite's own WAL reader protocol may create
+ *   transient `-shm`/`-wal` sidecar files to safely observe concurrent writers)
+ * - preserves real DB/schema/corruption errors instead of masking them as uninitialized
+ */
+export function resolveBoundScope(options: {
+  readonly cwd?: string;
+  readonly homeDir?: string;
+  readonly deadlineMs?: number;
+  readonly busyTimeoutMs?: number;
+} = {}): BoundScopeResolution {
+  const localBinding = resolveLocalProjectBinding({
+    ...(options.cwd !== undefined ? { cwd: options.cwd } : {}),
+    ...(options.homeDir !== undefined ? { homeDir: options.homeDir } : {}),
+    ...(options.deadlineMs !== undefined ? { deadlineMs: options.deadlineMs } : {}),
+  });
+
+  if (!existsSync(localBinding.dbPath)) {
+    throw new ScopeNotInitializedError(
+      `Local state DB not initialized for project ${localBinding.projectId}. Run "ac init" first.`,
+    );
+  }
 
   // Compute DB lock wait budget AFTER git context resolution so slow git calls never allow
   // SQLite to overrun the caller's end-to-end deadline (closes A:H-04 / B:H-04).
@@ -695,7 +726,7 @@ export function resolveBoundScope(options: {
         : remaining;
   }
 
-  const db = openNodeSqliteAdapter(dbPath, {
+  const db = openNodeSqliteAdapter(localBinding.dbPath, {
     readOnly: true,
     ...(effectiveBusyTimeoutMs !== undefined ? { busyTimeoutMs: effectiveBusyTimeoutMs } : {}),
   });
@@ -710,32 +741,21 @@ export function resolveBoundScope(options: {
          AND worktree_path = ?
          AND git_ref = ?`,
       [
-        manifest.projectId,
-        scopeId,
-        instance.cloneInstanceId,
-        instance.worktreeInstanceId,
-        git.worktreePath,
-        git.gitRef,
+        localBinding.projectId,
+        localBinding.scopeId,
+        localBinding.cloneInstanceId,
+        localBinding.worktreeInstanceId,
+        localBinding.worktreePath,
+        localBinding.gitRef,
       ],
     );
     if (!scopeRow) {
       throw new ScopeNotInitializedError(
-        `Current clone/worktree/ref (${git.worktreePath} @ ${git.gitRef}) is not registered for project ${manifest.projectId}. Run "ac init" to bind this scope.`,
+        `Current clone/worktree/ref (${localBinding.worktreePath} @ ${localBinding.gitRef}) is not registered for project ${localBinding.projectId}. Run "ac init" to bind this scope.`,
       );
     }
 
-    return Object.freeze({
-      projectId: manifest.projectId,
-      slug: manifest.slug,
-      tokenBudget: manifest.tokenBudget,
-      scopeId,
-      cloneInstanceId: instance.cloneInstanceId,
-      worktreeInstanceId: instance.worktreeInstanceId,
-      worktreePath: git.worktreePath,
-      cloneRootPath: git.cloneRootPath,
-      gitRef: git.gitRef,
-      dbPath,
-    });
+    return localBinding;
   } finally {
     db.close();
   }

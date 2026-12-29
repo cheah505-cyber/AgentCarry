@@ -242,7 +242,7 @@ export async function runBackupCliAsync(
       } else {
         for (const entry of result.entries) {
           const manifestLabel = entry.manifestValid
-            ? `schema=v${entry.schemaVersion ?? "?"}, scopes=${entry.scopeCount ?? "?"}, created=${entry.createdAt ?? entry.mtimeIso}`
+            ? `schema=v${entry.schemaVersion ?? "?"}, scopes=${entry.scopeCount ?? "?"}, created=${sanitizeTerminalInline(entry.createdAt ?? entry.mtimeIso)}`
             : "INVALID_OR_MISMATCHED_MANIFEST";
           lines.push(
             `  - ${sanitizeTerminalInline(entry.fileName)} (${entry.dbBytes} B, ${manifestLabel})`,
