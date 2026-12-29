@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=5a53320ecafa53fff90d1d4f5161f296851a2429073e3b16a6a092814118f419 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=9c704a4d118ffb5f98e47e6439e7685f25bfd2082411fd6bf80fc65a8b11ef2c -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -22,8 +22,8 @@
 - [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_416e593d-8964-4bdd-bbc6-45e704f59dd2` (from: `cli:local`)
-- next_first_action: Await user authorization to: (1) commit & push the large-repo 3-OS perf benchmark extension to origin/main, and (2) dispatch perf-cross-os.yml on GitHub Actions (e.g. 10k+15 dirty and/or 100k) to capture real macOS APFS / Windows NTFS large-repo baselines for docs/ac-adoption-risk-register.md.
+- handoff_id: `hoff_daff2442-4352-4496-8315-d378ff33e914` (from: `cli:local`)
+- next_first_action: Await user authorization to commit & push docs/ac-adoption-risk-register.md + .agentcarry/PROJECT_INDEX.md, and decide next step (next roadmap item vs incremental PROC-01 audit on ba83b1b..6e52d02 for bundled v1.6.6 release).
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
