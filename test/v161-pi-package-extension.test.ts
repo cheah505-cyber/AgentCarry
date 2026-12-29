@@ -198,7 +198,7 @@ describe("PI-PACKAGE-01: Pi package manifest & cache-safe extension", () => {
     );
     assert.equal(
       pkg.pi?.video,
-      "https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.2.0/agentcarry-demo-60s.mp4",
+      "https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.6.4/agentcarry-demo-v16-60s.mp4",
     );
 
     assert.ok(existsSync(join(REPO_ROOT, "dist/pi/extension.js")));
