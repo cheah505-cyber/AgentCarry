@@ -99,6 +99,10 @@ export function handleStatsCommand(args: readonly string[], io: CliIo): number {
       primeBudgetLine = `  Prime Budget: not_available (${sanitizeTerminalInline(pb.reason)})`;
     }
 
+    const qual = stats.verification.quality;
+    const firstPassText =
+      qual.firstPassRatePct !== null ? `${qual.firstPassRatePct}%` : "n/a";
+    const fc = qual.failureCategories;
     const lines = [
       `AgentCarry Stats — ${sanitizeTerminalInline(stats.scope.slug)} [${scopeLabel}] (${windowLabel})`,
       `  Tasks:        total=${stats.tasks.total} (in_progress=${stats.tasks.inProgress}, ready=${stats.tasks.ready}, suspended=${stats.tasks.suspended}, done=${stats.tasks.done}, archived=${stats.tasks.archived})`,
@@ -106,6 +110,11 @@ export function handleStatsCommand(args: readonly string[], io: CliIo): number {
       ...(stats.verification.durationStats.sampleCount > 0
         ? [
             `  Verify Time:  samples=${stats.verification.durationStats.sampleCount}, avg=${stats.verification.durationStats.avgMs}ms, p50=${stats.verification.durationStats.p50Ms}ms, p95=${stats.verification.durationStats.p95Ms}ms, max=${stats.verification.durationStats.maxMs}ms`,
+          ]
+        : []),
+      ...(qual.tasksVerified > 0 || stats.verification.completeRejected > 0
+        ? [
+            `  Verify Qual:  first_pass=${firstPassText} (${qual.firstPassTasks}/${qual.tasksVerified} tasks, retry_pass=${qual.retryPassTasks}, never_passed=${qual.neverPassedTasks}), slow(>${Math.round(qual.slowVerifyThresholdMs / 1000)}s)=${qual.slowVerifyCount}, fail_buckets(cmd=${fc.commandFailed}, stale=${fc.staleAfterEdit}, protected=${fc.protectedPathBlocked}, unverified=${fc.unverifiedCompletion}, other=${fc.snapshotOrPolicyOther})`,
           ]
         : []),
       ...(rejectionEntries.length > 0

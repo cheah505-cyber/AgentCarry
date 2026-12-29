@@ -310,7 +310,9 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
       assert.ok(elapsedMs < 1500, `Expected linear doctor scan (<1500ms), got ${elapsedMs}ms`);
       assert.equal(dosReport.errorCount, 0);
 
-      // 5. >64 rule files triggers bounded truncation disclosure (info, not error/warn).
+      // 5. >64 rule files triggers bounded truncation disclosure (info, not error/warn) with deterministic lexicographical order.
+      rmSync(join(repo, ".cursor", "rules"), { recursive: true, force: true });
+      mkdirSync(join(repo, ".cursor", "rules"), { recursive: true });
       for (let i = 0; i < 70; i += 1) {
         writeFileSync(join(repo, ".cursor", "rules", `r-${String(i).padStart(3, "0")}.mdc`), `# R${i}\n`, "utf8");
       }
@@ -321,9 +323,37 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
         skipDefaultGlobalConfigs: true,
       });
       assert.equal(truncReport.ruleSources.truncated, true);
-      assert.ok(truncReport.ruleSources.scopedCount <= 64);
+      assert.equal(truncReport.ruleSources.scopedCount, 64);
+      assert.equal(
+        truncReport.ruleSources.sources.some((s) => s.relativePath === ".cursor/rules/r-000.mdc"),
+        true,
+      );
+      assert.equal(
+        truncReport.ruleSources.sources.some((s) => s.relativePath === ".cursor/rules/r-069.mdc"),
+        false,
+      );
       assert.equal(
         truncReport.findings.some((f) => f.ruleId === "DOC-02" && f.severity === "info" && f.title.includes("truncated")),
+        true,
+      );
+
+      // 6. Single rule file exceeding 512 KiB also discloses truncation explicitly.
+      rmSync(join(repo, ".cursor", "rules"), { recursive: true, force: true });
+      mkdirSync(join(repo, ".cursor", "rules"), { recursive: true });
+      writeFileSync(join(repo, ".cursor", "rules", "oversize.mdc"), "a".repeat(600 * 1024), "utf8");
+      const oversizeReport = core.runDoctor({
+        cwd: repo,
+        homeDir: acHome,
+        memoryHostHome: fakeUserHome,
+        skipDefaultGlobalConfigs: true,
+      });
+      assert.equal(oversizeReport.ruleSources.truncated, true);
+      assert.equal(
+        oversizeReport.ruleSources.sources.some((s) => s.relativePath.includes("oversize.mdc")),
+        false,
+      );
+      assert.equal(
+        oversizeReport.findings.some((f) => f.ruleId === "DOC-02" && f.severity === "info" && f.title.includes("truncated")),
         true,
       );
     } finally {
@@ -356,7 +386,10 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
         sourceOrigin: "cli:test",
       };
 
-      // Create 2 tasks and run 1 failing + 2 passing verifications to generate duration samples
+      // Create 3 tasks:
+      // - T-DUR-1: first-pass pass (then edited post-verify to trigger 1 STALE completion rejection)
+      // - T-DUR-2: fail then update policy & pass on retry (retryPassTasks = 1)
+      // - T-DUR-3: fail only (neverPassedTasks = 1)
       core.addScopedTask({
         cwd: repo,
         homeDir: acHome,
@@ -367,17 +400,36 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
       });
       core.claimScopedTask({ cwd: repo, homeDir: acHome, taskId: "T-DUR-1", actor: humanActor });
       core.verifyScopedTask({ cwd: repo, homeDir: acHome, taskId: "T-DUR-1", actor: humanActor });
+      writeFileSync(join(repo, "app.ts"), "export const ok = false;\n", "utf8");
+      assert.throws(() =>
+        core.completeScopedTask({ cwd: repo, homeDir: acHome, taskId: "T-DUR-1", actor: humanActor }),
+      );
+      writeFileSync(join(repo, "app.ts"), "export const ok = true;\n", "utf8");
 
       core.addScopedTask({
         cwd: repo,
         homeDir: acHome,
         taskId: "T-DUR-2",
         title: "Fail then pass verification task",
-        acceptanceCommand: "node -e \"process.exit(1)\"",
+        acceptanceCommand:
+          "node -e \"const fs = require('node:fs'); if (!fs.readFileSync('app.ts', 'utf8').includes('retryOk')) process.exit(1)\"",
         actor: humanActor,
       });
       core.claimScopedTask({ cwd: repo, homeDir: acHome, taskId: "T-DUR-2", actor: humanActor });
       core.verifyScopedTask({ cwd: repo, homeDir: acHome, taskId: "T-DUR-2", actor: humanActor });
+      writeFileSync(join(repo, "app.ts"), "export const ok = true;\n// retryOk\n", "utf8");
+      core.verifyScopedTask({ cwd: repo, homeDir: acHome, taskId: "T-DUR-2", actor: humanActor });
+
+      core.addScopedTask({
+        cwd: repo,
+        homeDir: acHome,
+        taskId: "T-DUR-3",
+        title: "Failing-only verification task",
+        acceptanceCommand: "node -e \"process.exit(1)\"",
+        actor: humanActor,
+      });
+      core.claimScopedTask({ cwd: repo, homeDir: acHome, taskId: "T-DUR-3", actor: humanActor });
+      core.verifyScopedTask({ cwd: repo, homeDir: acHome, taskId: "T-DUR-3", actor: humanActor });
 
       // Seed 4 approval tickets covering all 4 states: approved(consumed), rejected, expired(pending past TTL), pending(active)
       const closureDigest = core.computeManifestClosurePolicyDigest({
@@ -480,13 +532,29 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
       }
       try {
         const stats = core.getScopedStats({ cwd: repo, homeDir: acHome });
-        assert.equal(stats.verification.passed, 1);
-        assert.equal(stats.verification.failed, 1);
-        assert.equal(stats.verification.durationStats.sampleCount, 2);
+        assert.equal(stats.verification.passed, 2);
+        assert.equal(stats.verification.failed, 2);
+        assert.equal(stats.verification.durationStats.sampleCount, 4);
         assert.ok((stats.verification.durationStats.avgMs ?? -1) >= 0);
         assert.ok((stats.verification.durationStats.p50Ms ?? -1) >= 0);
         assert.ok((stats.verification.durationStats.p95Ms ?? -1) >= (stats.verification.durationStats.p50Ms ?? 0));
         assert.ok((stats.verification.durationStats.maxMs ?? -1) >= (stats.verification.durationStats.p95Ms ?? 0));
+        assert.deepEqual(stats.verification.quality, {
+          tasksVerified: 3,
+          firstPassTasks: 1,
+          retryPassTasks: 1,
+          neverPassedTasks: 1,
+          firstPassRatePct: 33.3,
+          slowVerifyThresholdMs: 10_000,
+          slowVerifyCount: 0,
+          failureCategories: {
+            commandFailed: 2,
+            staleAfterEdit: 1,
+            protectedPathBlocked: 0,
+            unverifiedCompletion: 0,
+            snapshotOrPolicyOther: 0,
+          },
+        });
 
         assert.deepEqual(stats.approvals, {
           available: true,
@@ -500,7 +568,11 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
         const io = makeMemoryIo();
         const rc = runCli(["stats", "--cwd", repo, "--home", acHome], io.io);
         assert.equal(rc, 0, io.err());
-        assert.match(io.out(), /Verify Time:\s+samples=2, avg=\d+ms, p50=\d+ms, p95=\d+ms, max=\d+ms/);
+        assert.match(io.out(), /Verify Time:\s+samples=4, avg=\d+ms, p50=\d+ms, p95=\d+ms, max=\d+ms/);
+        assert.match(
+          io.out(),
+          /Verify Qual:\s+first_pass=33\.3% \(1\/3 tasks, retry_pass=1, never_passed=1\), slow\(>10s\)=0, fail_buckets\(cmd=2, stale=1, protected=0, unverified=0, other=0\)/,
+        );
         assert.match(io.out(), /Approvals:\s+total=4 \(approved=1, rejected=1, expired=1, pending=1\)/);
       } finally {
         if (process.platform !== "win32") {

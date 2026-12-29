@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -1237,6 +1237,13 @@ describe("v1.6.1 APPROVAL-WAIT-01, MCP handoff CAS, SKILL upgrade & PROTECTED_PA
           `${fixtureName}: expected in-place upgrade`,
         );
         assert.ok(upgradeApplied.backupDir, `${fixtureName}: expected pre-upgrade SKILL.md backup directory`);
+        const backupEntries = readdirSync(upgradeApplied.backupDir, { recursive: true })
+          .map((rel) => join(upgradeApplied.backupDir!, String(rel)))
+          .filter((p) => !p.endsWith("manifest.json") && statSync(p).isFile());
+        assert.ok(
+          backupEntries.some((p) => readFileSync(p, "utf8") === legacyOfficialSkill),
+          `${fixtureName}: expected exact byte-for-byte SKILL.md backup in ${upgradeApplied.backupDir}`,
+        );
         assert.equal(readFileSync(targetSkillPath, "utf8"), currentBundledSkill);
       }
 

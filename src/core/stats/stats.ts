@@ -89,6 +89,25 @@ export interface VerificationDurationStats {
   readonly maxMs: number | null;
 }
 
+export interface VerificationFailureCategories {
+  readonly commandFailed: number;
+  readonly staleAfterEdit: number;
+  readonly protectedPathBlocked: number;
+  readonly unverifiedCompletion: number;
+  readonly snapshotOrPolicyOther: number;
+}
+
+export interface VerificationQualityStats {
+  readonly tasksVerified: number;
+  readonly firstPassTasks: number;
+  readonly retryPassTasks: number;
+  readonly neverPassedTasks: number;
+  readonly firstPassRatePct: number | null;
+  readonly slowVerifyThresholdMs: number;
+  readonly slowVerifyCount: number;
+  readonly failureCategories: VerificationFailureCategories;
+}
+
 export interface ApprovalInterventionStats {
   readonly available: boolean;
   readonly total: number;
@@ -133,6 +152,7 @@ export interface ScopedStatsSummary {
     readonly policyUpdated: number;
     readonly passRatePct: number | null;
     readonly durationStats: VerificationDurationStats;
+    readonly quality: VerificationQualityStats;
     readonly completeRejectionReasons: Readonly<Record<string, number>>;
   };
   readonly approvals: ApprovalInterventionStats;
@@ -607,20 +627,36 @@ export function computeScopedStatsInReadTx(
   const passRatePct =
     verifyTotal > 0 ? Math.round((verifiedPassed / verifyTotal) * 1000) / 10 : null;
 
-  // Read-only verification duration distribution from existing audit_events (zero Schema migration).
+  // Read-only verification duration & first-pass quality distribution from existing audit_events (zero Schema migration).
   const MAX_VALID_VERIFY_DURATION_MS = 24 * 60 * 60 * 1000;
+  const SLOW_VERIFY_THRESHOLD_MS = 10_000;
   const isValidDurationMs = (value: unknown): value is number =>
     typeof value === "number" &&
     Number.isFinite(value) &&
     value >= 0 &&
     value <= MAX_VALID_VERIFY_DURATION_MS;
   const durationSamples: number[] = [];
+  const taskVerifyTimeline = new Map<string, { firstPassed: boolean; everPassed: boolean }>();
   if (hasAuditEventsTable && verifyTotal > 0) {
-    const verifyEventRows = db.all<{ payload_json: string; after_json: string | null }>(
-      `SELECT payload_json, after_json FROM audit_events WHERE ${whereSql} AND event_type IN ('task.verified_passed', 'task.verified_failed')`,
+    const verifyEventRows = db.all<{
+      entity_id: string;
+      event_type: string;
+      payload_json: string;
+      after_json: string | null;
+    }>(
+      `SELECT entity_id, event_type, payload_json, after_json FROM audit_events WHERE ${whereSql} AND event_type IN ('task.verified_passed', 'task.verified_failed') ORDER BY rowid ASC`,
       params,
     );
     for (const row of verifyEventRows) {
+      if (typeof row.entity_id === "string" && row.entity_id.length > 0) {
+        const passed = row.event_type === "task.verified_passed";
+        const existing = taskVerifyTimeline.get(row.entity_id);
+        if (!existing) {
+          taskVerifyTimeline.set(row.entity_id, { firstPassed: passed, everPassed: passed });
+        } else if (passed) {
+          existing.everPassed = true;
+        }
+      }
       let durationMs: number | null = null;
       try {
         const parsedPayload = JSON.parse(row.payload_json) as { durationMs?: unknown } | null;
@@ -676,6 +712,68 @@ export function computeScopedStatsInReadTx(
     p50Ms: percentileMs(50),
     p95Ms: percentileMs(95),
     maxMs: sampleCount > 0 ? Math.round(durationSamples[sampleCount - 1]!) : null,
+  };
+
+  let firstPassTasks = 0;
+  let retryPassTasks = 0;
+  let neverPassedTasks = 0;
+  for (const state of taskVerifyTimeline.values()) {
+    if (state.firstPassed) {
+      firstPassTasks += 1;
+    } else if (state.everPassed) {
+      retryPassTasks += 1;
+    } else {
+      neverPassedTasks += 1;
+    }
+  }
+  const tasksVerified = taskVerifyTimeline.size;
+  const firstPassRatePct =
+    tasksVerified > 0 ? Math.round((firstPassTasks / tasksVerified) * 1000) / 10 : null;
+  let slowVerifyCount = 0;
+  for (const v of durationSamples) {
+    if (v > SLOW_VERIFY_THRESHOLD_MS) {
+      slowVerifyCount += 1;
+    }
+  }
+  let staleAfterEdit = 0;
+  let protectedPathBlocked = 0;
+  let unverifiedCompletion = 0;
+  let snapshotOrPolicyOther = 0;
+  for (const [code, count] of Object.entries(sortedReasons)) {
+    if (code === "VERIFICATION_EVIDENCE_STALE") {
+      staleAfterEdit += count;
+    } else if (
+      code === "PROTECTED_PATH_MODIFIED" ||
+      code === "PROTECTED_PATH_UNTRACKED" ||
+      code === "PROTECTED_PATH_COMMITTED" ||
+      code === "VERIFY_CLOSURE_POLICY_DRIFT"
+    ) {
+      protectedPathBlocked += count;
+    } else if (
+      code === "VERIFICATION_REQUIRED" ||
+      code === "ACCEPTANCE_COMMAND_REQUIRED" ||
+      code === "VERIFY_ATTEMPTS_EXCEEDED"
+    ) {
+      unverifiedCompletion += count;
+    } else {
+      snapshotOrPolicyOther += count;
+    }
+  }
+  const quality: VerificationQualityStats = {
+    tasksVerified,
+    firstPassTasks,
+    retryPassTasks,
+    neverPassedTasks,
+    firstPassRatePct,
+    slowVerifyThresholdMs: SLOW_VERIFY_THRESHOLD_MS,
+    slowVerifyCount,
+    failureCategories: {
+      commandFailed: verifiedFailed,
+      staleAfterEdit,
+      protectedPathBlocked,
+      unverifiedCompletion,
+      snapshotOrPolicyOther,
+    },
   };
 
   // Read-only human approval intervention stats (gracefully unavailable on pre-v9 DBs).
@@ -777,6 +875,7 @@ export function computeScopedStatsInReadTx(
       policyUpdated,
       passRatePct,
       durationStats,
+      quality,
       completeRejectionReasons: sortedReasons,
     },
     approvals,

@@ -289,7 +289,38 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
       const box = document.getElementById("doctorBox");
       try {
         const doc = await apiGet("/api/doctor");
-        box.textContent = (doc.ok ? "OK" : "ISSUES") + " | err=" + doc.errorCount + " warn=" + doc.warnCount + " info=" + doc.infoCount;
+        box.textContent = "";
+        box.append(
+          el("div", {
+            text: (doc.ok ? "OK" : "ISSUES") + " | err=" + doc.errorCount + " warn=" + doc.warnCount + " info=" + doc.infoCount
+          })
+        );
+        const rs = doc.ruleSources;
+        if (rs && Array.isArray(rs.sources)) {
+          box.append(
+            el("div", {
+              style: "margin-top:4px;",
+              text: "Rule Sources: " + rs.alwaysLoadedCount + " always (~" + rs.alwaysLoadedTokens + " tok), " + rs.scopedCount + " scoped (~" + rs.scopedTokens + " tok)" + (rs.truncated ? " [truncated]" : "")
+            })
+          );
+          const maxRows = 12;
+          for (const src of rs.sources.slice(0, maxRows)) {
+            box.append(
+              el("div", {
+                style: "opacity:0.85;",
+                text: "  - [" + src.scope + "/" + src.host + "/" + (src.loadMode === "always_loaded" ? "always" : "scoped") + "] " + src.relativePath + " (~" + src.estimatedTokens + " tok)"
+              })
+            );
+          }
+          if (rs.sources.length > maxRows) {
+            box.append(
+              el("div", {
+                style: "opacity:0.75;",
+                text: "  ... +" + (rs.sources.length - maxRows) + " more source(s)"
+              })
+            );
+          }
+        }
       } catch (e) {
         box.textContent = "Doctor unavailable: " + e.message;
       }
@@ -451,6 +482,10 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
       const passRateText = stats.verification.passRatePct === null ? "n/a" : (stats.verification.passRatePct + "%");
       const dur = stats.verification.durationStats;
       const durText = dur && dur.sampleCount > 0 ? (" | p50=" + dur.p50Ms + "ms p95=" + dur.p95Ms + "ms max=" + dur.maxMs + "ms") : "";
+      const qual = stats.verification.quality;
+      const qualText = qual && qual.tasksVerified > 0
+        ? (" | 1st=" + (qual.firstPassRatePct === null ? "n/a" : (qual.firstPassRatePct + "%")) + " retry=" + qual.retryPassTasks + " slow=" + qual.slowVerifyCount)
+        : "";
       const rejEntries = Object.entries(stats.verification.completeRejectionReasons || {});
       const rejSummary = rejEntries.length > 0 ? rejEntries.map(([k, v]) => k + "=" + v).join(", ") : "none";
       const appr = stats.approvals;
@@ -473,7 +508,7 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
           el("div", { className: "stat-box" },
             el("div", { className: "stat-label", text: "Verification (events)" }),
             el("div", { className: "stat-val", text: passRateText + " (" + stats.verification.passed + "P/" + stats.verification.failed + "F)" }),
-            el("div", { className: "mono", text: "done=" + stats.verification.completed + " rej=" + stats.verification.completeRejected + " (" + rejSummary + ")" + durText })
+            el("div", { className: "mono", text: "done=" + stats.verification.completed + " rej=" + stats.verification.completeRejected + " (" + rejSummary + ")" + qualText + durText })
           ),
           el("div", { className: "stat-box" },
             el("div", { className: "stat-label", text: "Memory (current) & Handoffs" }),

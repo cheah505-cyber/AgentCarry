@@ -149,13 +149,21 @@ function stripMarkdownCodeBlocks(markdown: string): string {
   return out.join("\n");
 }
 
-function readRepoFileSafe(repoRoot: string, relPath: string): string | null {
+function readRepoFileSafeDetailed(
+  repoRoot: string,
+  relPath: string,
+): { readonly content: string | null; readonly tooLarge: boolean } {
   try {
     const res = readSmallRegularBytesUnderRoot(repoRoot, relPath, MAX_DOCTOR_READ_BYTES);
-    return res ? res.bytes.toString("utf8") : null;
-  } catch {
-    return null;
+    return { content: res ? res.bytes.toString("utf8") : null, tooLarge: false };
+  } catch (error) {
+    const code = (error as { code?: unknown } | null)?.code;
+    return { content: null, tooLarge: code === "FILE_TOO_LARGE" };
   }
+}
+
+function readRepoFileSafe(repoRoot: string, relPath: string): string | null {
+  return readRepoFileSafeDetailed(repoRoot, relPath).content;
 }
 
 const GIT_DOCTOR_SMALL_MAX_BUFFER = 64 * 1024;
@@ -459,10 +467,6 @@ function collectScopedRuleFilesUnderRepo(
       if (!name.toLowerCase().endsWith(ext) || UNSAFE_FILENAME_CONTROL_RE.test(name)) {
         continue;
       }
-      if (names.length >= MAX_RULE_DIR_FILES) {
-        budget.truncated = true;
-        break;
-      }
       names.push(name);
     }
   } catch {
@@ -474,15 +478,26 @@ function collectScopedRuleFilesUnderRepo(
       // Ignore close error.
     }
   }
+  // Sort deterministically across filesystems before enforcing the per-directory file cap.
   names.sort();
+  let selectedNames = names;
+  if (names.length > MAX_RULE_DIR_FILES) {
+    budget.truncated = true;
+    selectedNames = names.slice(0, MAX_RULE_DIR_FILES);
+  }
   const results: Array<{ readonly entry: InstructionSourceEntry; readonly content: string }> = [];
-  for (const name of names) {
+  for (const name of selectedNames) {
     if (budget.remainingBytes <= 0) {
       budget.truncated = true;
       break;
     }
     const relPath = `${relDir}/${name}`;
-    const content = readRepoFileSafe(repoRoot, relPath);
+    const readRes = readRepoFileSafeDetailed(repoRoot, relPath);
+    if (readRes.tooLarge) {
+      budget.truncated = true;
+      continue;
+    }
+    const content = readRes.content;
     if (content === null) {
       continue;
     }
@@ -738,10 +753,22 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
 
   if (repoRoot) {
     // DOC-02: Dual instruction entrypoints, multi-host rule source inventory & parent directory upward bleed
-    const agentsMd = readRepoFileSafe(repoRoot, "AGENTS.md");
-    const claudeMd = readRepoFileSafe(repoRoot, "CLAUDE.md");
-    const geminiMd = readRepoFileSafe(repoRoot, "GEMINI.md");
-    const copilotMd = readRepoFileSafe(repoRoot, ".github/copilot-instructions.md");
+    const agentsMdRead = readRepoFileSafeDetailed(repoRoot, "AGENTS.md");
+    const claudeMdRead = readRepoFileSafeDetailed(repoRoot, "CLAUDE.md");
+    const geminiMdRead = readRepoFileSafeDetailed(repoRoot, "GEMINI.md");
+    const copilotMdRead = readRepoFileSafeDetailed(repoRoot, ".github/copilot-instructions.md");
+    if (
+      agentsMdRead.tooLarge ||
+      claudeMdRead.tooLarge ||
+      geminiMdRead.tooLarge ||
+      copilotMdRead.tooLarge
+    ) {
+      ruleScanBudget.truncated = true;
+    }
+    const agentsMd = agentsMdRead.content;
+    const claudeMd = claudeMdRead.content;
+    const geminiMd = geminiMdRead.content;
+    const copilotMd = copilotMdRead.content;
 
     const repoAlwaysLoadedCandidates: ReadonlyArray<{
       readonly relPath: string;
@@ -1177,7 +1204,7 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
       ruleId: "DOC-02",
       severity: "info",
       title: "Rule source scan hit safety limits and was truncated",
-      detail: `Bounded rule inventory enforces max ${MAX_RULE_DIR_FILES} files / ${MAX_RULE_DIR_SCAN_ENTRIES} entries per rules dir and ${Math.round(MAX_RULE_SOURCES_TOTAL_BYTES / (1024 * 1024))} MiB total bytes.`,
+      detail: `Bounded rule inventory enforces max ${Math.round(MAX_DOCTOR_READ_BYTES / 1024)} KiB per file, ${MAX_RULE_DIR_FILES} files / ${MAX_RULE_DIR_SCAN_ENTRIES} entries per rules dir, and ${Math.round(MAX_RULE_SOURCES_TOTAL_BYTES / (1024 * 1024))} MiB total bytes.`,
       ...(repoRoot ? { path: repoRoot } : {}),
       remediation: "Consolidate or prune excess instruction files under .cursor/rules or .claude/rules.",
     });

@@ -1129,7 +1129,7 @@ test("v1.6.0 M4+M5 Round-2 hardening: B2-02 lock/ownership, H2-01..H2-04 setup/H
            try { initProject({ cwd: ${JSON.stringify(repoMixedLock)}, homeDir: ${JSON.stringify(acHome)} }); process.exit(0); }
            catch (e) { console.error(e && e.code ? e.code : String(e)); process.exit(42); }`,
         ],
-        { encoding: "utf8", timeout: 10_000 },
+        { cwd: dirname(fileURLToPath(import.meta.url)), encoding: "utf8", timeout: 10_000 },
       );
       assert.equal(childProbe.status, 42, `Expected blocked child exit 42, got ${childProbe.status}: ${childProbe.stderr}`);
       assert.match(childProbe.stderr, /LOCAL_ONLY_LOCK_BUSY/);
@@ -1461,7 +1461,7 @@ test("v1.6.0 M4+M5 Round-2 hardening: B2-02 lock/ownership, H2-01..H2-04 setup/H
          try { initProject({ cwd: ${JSON.stringify(repoOldLiveLock)}, homeDir: ${JSON.stringify(acHome)} }); process.exit(0); }
          catch (e) { console.error(e && e.code ? e.code : String(e)); process.exit(43); }`,
       ],
-      { encoding: "utf8", timeout: 10_000 },
+      { cwd: dirname(fileURLToPath(import.meta.url)), encoding: "utf8", timeout: 10_000 },
     );
     assert.equal(oldLiveChild.status, 43, `Alive-PID old lock must NOT be reclaimed: ${oldLiveChild.stderr}`);
     assert.match(oldLiveChild.stderr, /LOCAL_ONLY_LOCK_BUSY/);
