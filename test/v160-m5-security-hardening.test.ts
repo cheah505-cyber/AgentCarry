@@ -70,7 +70,7 @@ function runProbeScript(isoRoot: string, probeFileName: string, scriptBody: stri
   return spawnSync(process.execPath, [probePath], {
     cwd: isoRoot,
     encoding: "utf8",
-    timeout: 30_000,
+    timeout: process.platform === "win32" ? 60_000 : 30_000,
     env: {
       ...buildSanitizedGitEnv(),
       HOME: probeHome,

@@ -1092,7 +1092,13 @@ test("v1.6.0 M4+M5 Round-2 hardening: B2-02 lock/ownership, H2-01..H2-04 setup/H
     const staleStart = performance.now();
     const initAfterStale = initProject({ cwd: repoLock, homeDir: acHome, localOnly: true });
     assert.ok(initAfterStale.projectId.startsWith("ac_proj_"));
-    assert.ok(performance.now() - staleStart < 1500, "Stale lock from dead PID must be reclaimed quickly");
+    // Live-lock wait timeout is LOCAL_ONLY_LOCK_WAIT_MS (5000ms); Windows parallel CI spawns
+    // multiple git.exe processes during initProject and can legitimately take >1.5s even after immediate reclaim.
+    const staleReclaimBudgetMs = process.platform === "win32" ? 4000 : 1500;
+    assert.ok(
+      performance.now() - staleStart < staleReclaimBudgetMs,
+      "Stale lock from dead PID must be reclaimed quickly",
+    );
     assert.equal(existsSync(lockPath), false);
 
     // Published identity returned directly from createManifestExclusive
