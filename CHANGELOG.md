@@ -2,6 +2,17 @@
 
 All notable changes to `@agentcarry/cli` are documented in this file.
 
+## [1.6.5] - 2026-12-29
+
+- **Reversible Pointer Bridges for Existing Secondary Host Rule Files (`ac setup` / `ac setup --uninstall` / `ac doctor`)**:
+  - Automatically appends a compact, marker-bounded pointer bridge (pointing to `AGENTS.md` + `ac prime --changed`, using `@AGENTS.md` in `CLAUDE.md`) to pre-existing secondary host instruction files (`CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`) during `ac setup --apply` (default `repo` profile) while never creating absent host files, keeping `--profile minimal` strictly zero-host-write, honoring `--host <id>` symmetrically across apply and uninstall, safely skipping `.clinerules/` directories, failing closed on leaf/parent/directory symlinks and `>128 KiB` files, requiring manual handling for unclosed fences / malformed markers / custom blocks / missing trailing newlines, enforcing `approvedPlan` tamper & drift rejection (`APPROVED_PLAN_MISMATCH`), and restoring CRLF / BOM / mixed-EOL / empty files byte-for-byte on `ac setup --uninstall` (`removeFile: false`).
+  - Updated `ac doctor` rule-source bridge detection to recognize managed pointer bridges consistently across secondary host entrypoints.
+- **Read-Only Verification First-Pass Quality & Exhaustive Rejection Buckets (`ac stats` & `ac ui`, Zero Schema Migration)**:
+  - Added `verification.firstPass` (`tasksWithVerify`, `firstPassCount`, `firstPassRate`, `retryPassCount`, `neverPassedCount`, `slowVerifyCount` >10s) and compile-time exhaustive `verification.rejectionCategories` (`failedVerification`, `staleAfterEdit`, `protectedPathBlocked`, `unverifiedCompletion`, `snapshotOrPolicyOther`) strictly partitioning all 21 `VerificationGateErrorCode`s + `CORRUPT_PAYLOAD`/`UNKNOWN` on `task.complete_rejected` (`sum === completeRejected`, decoupled from `verification.failed`), surfaced in `ac stats` (`Verify Qual: ... rej_buckets(...)`) and strictly read-only `ac ui`.
+  - Added an XSS-safe (`textContent` / `createTextNode` only) Rule Sources & Hygiene panel to `ac ui` backed by `/api/doctor`.
+- **Hardened `ac doctor` Truncation/Determinism, 6-Scene v1.6 Sandbox Demo & `PROC-01` Signoff**:
+  - Closed `v1.6.4` and `v1.6.5` Round-1 audit findings: explicit `ruleSources.truncated = true` + `DOC-02` info disclosure when explicit or default global L0 configs exceed `512 KiB` (preserving segment-by-segment symlink rejection without false truncation), deterministic skipping & `DOC-02` disclosure when rule dirs exceed `512` entries (avoiding `readdir`-order-dependent partial samples, while deterministically code-unit sorting `65..512` entries to the top `64`), hardened `perf-cross-os.yml` `iterations` validation (`set -euo pipefail`, `^[1-9][0-9]?$` blocking leading-zero octal), upgraded `evals/demo-60s.mjs` to the 6-scene v1.6 isolated sandbox walkthrough (zero cleanup leftovers), and completed dual-blind `PROC-01` code audit signoff (`50b17ab..1c46ff1`).
+
 ## [1.6.4] - 2026-12-29
 
 - **Multi-Host Rule-Source Governance & Hardened `ac doctor` Diagnostics (`DOC-02`, Zero Schema Migration)**:

@@ -1,14 +1,14 @@
-# AgentCarry（智续）完整能力全景手册（`v1.6.4`）
+# AgentCarry（智续）完整能力全景手册（`v1.6.5`）
 
 <p>
   <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.md">English</a> | <strong>简体中文</strong> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/README.zh-CN.md">返回 README</a>
 </p>
 
-> 本手册覆盖 AgentCarry `v1.6.4`（`Schema v10`，Node.js `>= 24.0.0`），基于 `v1.5.0`–`v1.6.3` 正式版持续演进。尚在评估中的方向单独列于文末路线图。
+> 本手册覆盖 AgentCarry `v1.6.5`（`Schema v10`，Node.js `>= 24.0.0`），基于 `v1.5.0`–`v1.6.4` 正式版持续演进。尚在评估中的方向单独列于文末路线图。
 
 ---
 
-## 一、七大核心能力全景（截至 `v1.6.4` 已实现）
+## 一、七大核心能力全景（截至 `v1.6.5` 已实现）
 
 ### 1. 跨工具、跨会话与上下文压缩后的工作接续
 在 Tier 1 跨宿主实机签收宿主（**Claude Code**、**Codex CLI**、**Cursor CLI**、**Google Antigravity**、**OpenCode**、**OMP**、**Pi**、**Hermes Agent**、**OpenClaw**）、Tier 2 隔离二进制验证宿主（**Gemini CLI**、**GitHub Copilot CLI**）与 Tier 3 仅探测/标准协议回退宿主（**Grok Build**、**Zcode**）之间接力工作，无需手工复制聊天记录。在 **Claude Code** 上配置 `SessionStart` Hook（`startup|resume|compact|clear|fork`）后，可在启动、恢复会话、上下文压缩、`/clear` 与 `fork` 后自动重新注入简报——且在含 `.agentcarry/project.toml` 的未绑定 worktree 输出单行提醒，在无 manifest 目录保持静默（`suppressOutput: true`）。
@@ -78,15 +78,15 @@
 
 - **能做什么**：
   - **只读脱敏历史与多 Worktree 可见性**：`ac handoff list --all`、`ac task log <id>`、`ac memory history <id>`、`ac scope list` 与 `ac events [--jsonl] [--all-scopes]` 严格只读查询本地历史，并实施双向密钥复扫脱敏与 ANSI/Bidi/控制字符净化。
-  - **治理、预算与连续性统计（`ac stats` 与 `ac ui`）**：纯只读单快照 SQLite 汇总（CLI 支持 `--all-scopes` / `--days <n>` / `--json`，同步内嵌至 `ac ui` 面板卡片），展示任务状态、活跃 L1/L2 与隔离规则数、验收尝试通过率、验收耗时分布（`avg`/`p50`/`p95`/`max` ms）、人工审批介入计数（`approved`/`rejected`/`expired`/`pending`）、`task.complete_rejected` 原因分布、密钥拦截与提示词注入隔离次数，以及同快照只读启动预算诊断（`primeBudget`：估算占用、L1/L2 配额水位与交接裁剪/超预算告警）。
+  - **治理、预算与连续性统计（`ac stats` 与 `ac ui`）**：纯只读单快照 SQLite 汇总（CLI 支持 `--all-scopes` / `--days <n>` / `--json`，同步内嵌至 `ac ui` 面板卡片与 `/api/doctor` 规则源健康面板），展示任务状态、活跃 L1/L2 与隔离规则数、验收尝试通过率、验证首通质量（`firstPassRate`、重试通过/未通过与 `>10s` 慢验计数）、穷尽 5 桶 `task.complete_rejected` 归类（`rejectionCategories`）、验收耗时分布（`avg`/`p50`/`p95`/`max` ms）、人工审批介入计数（`approved`/`rejected`/`expired`/`pending`）、`task.complete_rejected` 原因分布、密钥拦截与提示词注入隔离次数，以及同快照只读启动预算诊断（`primeBudget`：估算占用、L1/L2 配额水位与交接裁剪/超预算告警）。
   - **仓外多模型评测底座（`evals/agent-bench/`）**：内置 15 场景（`S1–S15`，含反事实 L2/过期交接夹具与带 `PASS`/`FAIL`/`INCONCLUSIVE` 完整性检查的 `four-cell --strict` 门禁）、零依赖 OpenAI/GLM/DeepSeek HTTP 适配器，并已归档三模型 51-run 实测报告（`docs/reviews/2026-12-15-p1b-pilot-benchmark-report.md` 与 `docs/reviews/2026-12-15-p1c-stress-benchmark-report.md`）。
   - **仓库与多仓体检（`ac doctor` / `ac doctor --workspace`）**：执行只读卫生检查（`DOC-01..07`，含多宿主规则源清单/常驻预算与跨源重复行诊断、总览文档阈值告警及部分外部记忆配置迹象检查）及多仓工作区护栏（`WS-01..03`）。
   - **与外部记忆明确分工**：提供 `Memory Boundary` 条款（`AGENTS.md` / `.cursor/rules/agentcarry.mdc`）与 `DOC-07` 只读配置诊断，使跨项目个人偏好可留在 Claude Auto-Memory / Cursor Memories / Mem0 / Hindsight，而权威项目规则、任务状态与验收证明由仓库与 AgentCarry 负责。
 
 ### 7. 跨厂商中立、本地优先的极简底座
 - **单个 npm 包（`@agentcarry/cli`）** + **Node.js `>= 24.0.0`** 内置 `node:sqlite`：无需 C++ 编译工具链、无需 Docker、无向量库、无常驻进程、无需大模型 API Key。
-- **平台实测状态**：`v1.5.0`–`v1.6.4` 已通过 Linux / macOS / Windows 三平台 GitHub Actions CI（Node 24，三平台 PASS）并完成 Step 7 真模型 `four-cell --strict` PASS（48 次实测，0/16 回归）。
-- **分级宿主接入（`ac setup` + `ac adapter`）**：提供只读片段生成器（`ac adapter`）、通用 Agent `SKILL.md`，以及面向 7 个已审计宿主的显式 `ac setup --apply --global`（`grok-build` 刻意保持仅探测）。
+- **平台实测状态**：`v1.5.0`–`v1.6.5` 已通过 Linux / macOS / Windows 三平台 GitHub Actions CI（Node 24，三平台 PASS）并完成 Step 7 真模型 `four-cell --strict` PASS（48 次实测，0/16 回归）。
+- **分级宿主接入（`ac setup` + `ac adapter`）**：提供只读片段生成器（`ac adapter`）、通用 Agent `SKILL.md`、既有次级宿主规则文件（`CLAUDE.md`/`GEMINI.md`/Copilot/Windsurf/Cline）可逆短指针桥接，以及面向 7 个已审计宿主的显式 `ac setup --apply --global`（`grok-build` 刻意保持仅探测）。
 
 ---
 
@@ -94,7 +94,7 @@
 
 > 代码保障适用于 AgentCarry 支持的受控入口及其规定输入范围，不构成操作系统沙箱或密码学身份认证，也不控制模型在这些入口之外的言行。
 
-| 能力 / 风险场景 | 保障层级 | `v1.6.4` 真实机制 |
+| 能力 / 风险场景 | 保障层级 | `v1.6.5` 真实机制 |
 | :--- | :--- | :--- |
 | 跨仓库、跨 worktree、跨分支隔离 | **代码强执行** | 任务与交接按 `(clone, worktree, branch)` 隔离；已批准 L1 与路径 L2 规则在同一项目内共享。MCP 拒绝 `project_id`/`scope_id`/`cwd`，会话中切分支自动 fail-closed，未初始化启动显式进入只读 Standby。 |
 | 拦截未验、验后改代码或已提交篡改测试的 `ac task done` | **代码强执行** | 验收与结单时重核工作树快照、基线到 `HEAD` 的已提交差异（`GIT_NO_REPLACE_OBJECTS=1`）与命令摘要；证据缺失、受保护文件变脏（`PROTECTED_PATH_DIRTY`）、未授权已提交受保护路径（`PROTECTED_PATH_COMMITTED`）或过期均阻止结单，并记录拒绝审计（记录失败显式报告）。 |
@@ -122,7 +122,7 @@
 
 ## 四、后续演进路线（正在评估）
 
-*已在 `v1.6.0`–`v1.6.4` 正式发布：* `Schema v9` 异步审批票据队列、跨项目 TTY 门禁 `ac approvals watch --all --dialog`、`ac approvals wait` 与本地 Web UI 审批（M1）、`Schema v10` 确定性中断恢复快照与 Claude 检查点 Hook（M2）、带 `.ac-restore.lock` 与表结构/外键校验的极简安全 `ac restore`（M3）、`ac init --local-only` 与 `ac setup --profile minimal|repo`（M4）、6/6 反向变异负面测试与密钥扫描扩展（M5）、CLI/MCP `handoff save` 乐观锁（`HANDOFF-CAS-01`）、Pi 原生扩展包（`PI-PACKAGE-01`）、`ac prime` 动态尾 `pending_approvals` 提示与低噪声 `ac doctor` 诊断（`v1.6.1`）、MCP standby/active 7 工具元数据一致（`v1.6.2`）、150k+ 规模快照流式哈希加固与 Monorepo `M5+L1/L4+SP1` 闭包锚定（`v1.6.3`），以及安全硬化的多宿主 `ac doctor` 规则源清单、只读 `ac stats`/`ac ui` 验证耗时与审批统计及 3-OS 延迟基线（`v1.6.4`）。
+*已在 `v1.6.0`–`v1.6.5` 正式发布：* `Schema v9` 异步审批票据队列、跨项目 TTY 门禁 `ac approvals watch --all --dialog`、`ac approvals wait` 与本地 Web UI 审批（M1）、`Schema v10` 确定性中断恢复快照与 Claude 检查点 Hook（M2）、带 `.ac-restore.lock` 与表结构/外键校验的极简安全 `ac restore`（M3）、`ac init --local-only` 与 `ac setup --profile minimal|repo`（M4）、6/6 反向变异负面测试与密钥扫描扩展（M5）、CLI/MCP `handoff save` 乐观锁（`HANDOFF-CAS-01`）、Pi 原生扩展包（`PI-PACKAGE-01`）、`ac prime` 动态尾 `pending_approvals` 提示与低噪声 `ac doctor` 诊断（`v1.6.1`）、MCP standby/active 7 工具元数据一致（`v1.6.2`）、150k+ 规模快照流式哈希加固与 Monorepo `M5+L1/L4+SP1` 闭包锚定（`v1.6.3`）、安全硬化的多宿主 `ac doctor` 规则源清单 + 只读 `ac stats`/`ac ui` 验证耗时与审批统计 + 3-OS 延迟基线（`v1.6.4`），以及既有次级宿主规则文件可逆短指针桥接 + 只读验证首通质量与穷尽拒绝分桶 + `ac ui` 规则源健康面板（`v1.6.5`）。
 
 *仍在评估中（尚未在 `main` 实现）：*
 
