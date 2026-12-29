@@ -21,6 +21,10 @@ import {
 } from "./memory-coexistence.js";
 
 const MAX_DOCTOR_READ_BYTES = 512 * 1024;
+const MAX_RULE_DIR_FILES = 64;
+const ALWAYS_LOADED_RULE_BUDGET_WARN_TOKENS = 4000;
+const DUPLICATE_RULE_MIN_LINE_LEN = 40;
+const DUPLICATE_RULE_MIN_COUNT = 3;
 const GIT_DOCTOR_TIMEOUT_MS = 5000;
 const MD_LINK_RE = /\[[^\]]+\]\(([^)\s]+)\)/g;
 const LOCKFILES: readonly { readonly file: string; readonly manager: string }[] = [
@@ -52,6 +56,30 @@ export interface WorkspaceRepoStatus {
   readonly hasUpstream: boolean;
 }
 
+export type InstructionSourceScope = "repo" | "global";
+export type InstructionSourceLoadMode = "always_loaded" | "scoped_or_conditional";
+
+export interface InstructionSourceEntry {
+  readonly path: string;
+  readonly relativePath: string;
+  readonly scope: InstructionSourceScope;
+  readonly host: string;
+  readonly loadMode: InstructionSourceLoadMode;
+  readonly lineCount: number;
+  readonly estimatedTokens: number;
+  readonly referencesAgentCarry: boolean;
+  readonly referencesAgentsMd: boolean;
+}
+
+export interface RuleSourcesSummary {
+  readonly sources: readonly InstructionSourceEntry[];
+  readonly alwaysLoadedCount: number;
+  readonly alwaysLoadedTokens: number;
+  readonly scopedCount: number;
+  readonly scopedTokens: number;
+  readonly totalTokens: number;
+}
+
 export interface DoctorReport {
   readonly cwd: string;
   readonly repoRoot: string | null;
@@ -59,6 +87,7 @@ export interface DoctorReport {
   readonly projectId: string | null;
   readonly workspaceDir: string | null;
   readonly workspaceRepos: readonly WorkspaceRepoStatus[];
+  readonly ruleSources: RuleSourcesSummary;
   readonly findings: readonly DoctorFinding[];
   readonly errorCount: number;
   readonly warnCount: number;
@@ -260,6 +289,93 @@ function getDefaultGlobalConfigPaths(): string[] {
   ];
 }
 
+function inferGlobalInstructionHost(filePath: string): string {
+  const normalized = filePath.replace(/\\/g, "/").toLowerCase();
+  if (normalized.includes("/.claude/")) return "claude-code";
+  if (normalized.includes("/.codex/")) return "codex-cli";
+  if (normalized.includes("/.gemini/")) return "gemini-cli";
+  if (normalized.includes("/.agents/")) return "shared";
+  return "global";
+}
+
+function stripManagedBridgeAndCodeBlocks(markdown: string): string {
+  const withoutBridge = markdown.replace(
+    /<!--\s*agentcarry:bridge:start\s*-->[\s\S]*?<!--\s*agentcarry:bridge:end\s*-->/gi,
+    "",
+  );
+  return stripMarkdownCodeBlocks(withoutBridge);
+}
+
+function extractNormalizedSubstantiveRuleLines(markdown: string): Set<string> {
+  const stripped = stripManagedBridgeAndCodeBlocks(markdown);
+  const out = new Set<string>();
+  for (const rawLine of stripped.replace(/\r\n/g, "\n").split("\n")) {
+    const cleaned = rawLine
+      .replace(/^\s*(?:[-*+]\s+|\d+[.)]\s+|#+\s+|>\s*)+/, "")
+      .replace(/\s+/g, " ")
+      .trim()
+      .toLowerCase();
+    if (cleaned.length < DUPLICATE_RULE_MIN_LINE_LEN) {
+      continue;
+    }
+    if (/^[-|:=_]{5,}$/.test(cleaned) || /^https?:\/\/\S+$/.test(cleaned)) {
+      continue;
+    }
+    out.add(cleaned);
+  }
+  return out;
+}
+
+function collectScopedRuleFilesUnderRepo(
+  repoRoot: string,
+  relDir: string,
+  ext: ".mdc" | ".md",
+  host: string,
+): Array<{ readonly entry: InstructionSourceEntry; readonly content: string }> {
+  const dirAbs = join(repoRoot, relDir);
+  let dirStat;
+  try {
+    dirStat = lstatSync(dirAbs);
+  } catch {
+    return [];
+  }
+  if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
+    return [];
+  }
+  let names: string[];
+  try {
+    names = readdirSync(dirAbs)
+      .filter((n) => n.toLowerCase().endsWith(ext) && !/[\x00-\x1f\x7f]/.test(n))
+      .sort()
+      .slice(0, MAX_RULE_DIR_FILES);
+  } catch {
+    return [];
+  }
+  const results: Array<{ readonly entry: InstructionSourceEntry; readonly content: string }> = [];
+  for (const name of names) {
+    const relPath = `${relDir}/${name}`;
+    const content = readRepoFileSafe(repoRoot, relPath);
+    if (content === null) {
+      continue;
+    }
+    results.push({
+      content,
+      entry: {
+        path: join(repoRoot, relPath),
+        relativePath: relPath,
+        scope: "repo",
+        host,
+        loadMode: "scoped_or_conditional",
+        lineCount: content.split(/\r?\n/).length,
+        estimatedTokens: estimateBilingualTokens(content),
+        referencesAgentCarry: /\bac\s+prime\b|agentcarry/i.test(content),
+        referencesAgentsMd: /\bAGENTS\.md\b/i.test(content),
+      },
+    });
+  }
+  return results;
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -426,6 +542,10 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
   }
 
   const seenGlobalCanonical = new Set<string>();
+  const collectedRuleSources: Array<{
+    readonly entry: InstructionSourceEntry;
+    readonly content: string;
+  }> = [];
   for (const cfgPath of globalConfigs) {
     const content = readSmallExternalFileSafe(cfgPath);
     if (!content) {
@@ -441,6 +561,20 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
       continue;
     }
     seenGlobalCanonical.add(canonicalKey);
+    collectedRuleSources.push({
+      content,
+      entry: {
+        path: cfgPath,
+        relativePath: cfgPath,
+        scope: "global",
+        host: inferGlobalInstructionHost(cfgPath),
+        loadMode: "always_loaded",
+        lineCount: content.split(/\r?\n/).length,
+        estimatedTokens: estimateBilingualTokens(content),
+        referencesAgentCarry: /\bac\s+prime\b|agentcarry/i.test(content),
+        referencesAgentsMd: /\bAGENTS\.md\b/i.test(content),
+      },
+    });
     const matchedTerms: string[] = [];
     for (const term of bleedTerms) {
       const re = new RegExp(`(?<![A-Za-z0-9_-])${escapeRegExp(term)}(?![A-Za-z0-9_-])`, "i");
@@ -461,9 +595,50 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
   }
 
   if (repoRoot) {
-    // DOC-02: Dual instruction entrypoints & parent directory upward bleed
+    // DOC-02: Dual instruction entrypoints, multi-host rule source inventory & parent directory upward bleed
     const agentsMd = readRepoFileSafe(repoRoot, "AGENTS.md");
     const claudeMd = readRepoFileSafe(repoRoot, "CLAUDE.md");
+    const geminiMd = readRepoFileSafe(repoRoot, "GEMINI.md");
+    const copilotMd = readRepoFileSafe(repoRoot, ".github/copilot-instructions.md");
+
+    const repoAlwaysLoadedCandidates: ReadonlyArray<{
+      readonly relPath: string;
+      readonly host: string;
+      readonly content: string | null;
+    }> = [
+      { relPath: "AGENTS.md", host: "shared", content: agentsMd },
+      { relPath: "CLAUDE.md", host: "claude-code", content: claudeMd },
+      { relPath: "GEMINI.md", host: "gemini-cli", content: geminiMd },
+      {
+        relPath: ".github/copilot-instructions.md",
+        host: "github-copilot",
+        content: copilotMd,
+      },
+    ];
+    for (const item of repoAlwaysLoadedCandidates) {
+      if (item.content === null) {
+        continue;
+      }
+      collectedRuleSources.push({
+        content: item.content,
+        entry: {
+          path: join(repoRoot, item.relPath),
+          relativePath: item.relPath,
+          scope: "repo",
+          host: item.host,
+          loadMode: "always_loaded",
+          lineCount: item.content.split(/\r?\n/).length,
+          estimatedTokens: estimateBilingualTokens(item.content),
+          referencesAgentCarry: /\bac\s+prime\b|agentcarry/i.test(item.content),
+          referencesAgentsMd: /\bAGENTS\.md\b/i.test(item.content),
+        },
+      });
+    }
+    collectedRuleSources.push(
+      ...collectScopedRuleFilesUnderRepo(repoRoot, ".cursor/rules", ".mdc", "cursor"),
+      ...collectScopedRuleFilesUnderRepo(repoRoot, ".claude/rules", ".md", "claude-code"),
+    );
+
     if (agentsMd && claudeMd) {
       const claudeBridgesAgents = /AGENTS\.md|ac\s+prime/i.test(claudeMd);
       if (!claudeBridgesAgents) {
@@ -476,6 +651,23 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
           remediation:
             'Import AGENTS.md from CLAUDE.md (prefer "@AGENTS.md") or insert "ac adapter agents-bridge".',
         });
+      }
+    }
+    if (agentsMd) {
+      for (const extra of [
+        { relPath: "GEMINI.md", content: geminiMd },
+        { relPath: ".github/copilot-instructions.md", content: copilotMd },
+      ]) {
+        if (extra.content && !/AGENTS\.md|ac\s+prime/i.test(extra.content)) {
+          findings.push({
+            ruleId: "DOC-02",
+            severity: "warn",
+            title: `Additional host instruction file (${extra.relPath}) does not bridge AGENTS.md`,
+            detail: `${extra.relPath} coexists with AGENTS.md without referencing AGENTS.md or ac prime, risking cross-host rule drift.`,
+            path: join(repoRoot, extra.relPath),
+            remediation: `Reference AGENTS.md or "ac prime --changed" in ${extra.relPath} so all hosts share one authoritative rule source.`,
+          });
+        }
       }
     }
     const parentDir = dirname(repoRoot);
@@ -781,6 +973,86 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
     }
   }
 
+  const ruleSourceEntries = collectedRuleSources.map((s) => s.entry);
+  let alwaysLoadedCount = 0;
+  let alwaysLoadedTokens = 0;
+  let scopedCount = 0;
+  let scopedTokens = 0;
+  for (const src of ruleSourceEntries) {
+    if (src.loadMode === "always_loaded") {
+      alwaysLoadedCount += 1;
+      alwaysLoadedTokens += src.estimatedTokens;
+    } else {
+      scopedCount += 1;
+      scopedTokens += src.estimatedTokens;
+    }
+  }
+  const ruleSources: RuleSourcesSummary = {
+    sources: ruleSourceEntries,
+    alwaysLoadedCount,
+    alwaysLoadedTokens,
+    scopedCount,
+    scopedTokens,
+    totalTokens: alwaysLoadedTokens + scopedTokens,
+  };
+
+  if (alwaysLoadedCount >= 2 && alwaysLoadedTokens > ALWAYS_LOADED_RULE_BUDGET_WARN_TOKENS) {
+    const labels = ruleSourceEntries
+      .filter((s) => s.loadMode === "always_loaded")
+      .map((s) => `${s.relativePath}(~${s.estimatedTokens}t)`)
+      .join(", ");
+    findings.push({
+      ruleId: "DOC-02",
+      severity: "warn",
+      title: `Combined always-loaded instruction sources exceed ${ALWAYS_LOADED_RULE_BUDGET_WARN_TOKENS} tokens (~${alwaysLoadedTokens} tokens across ${alwaysLoadedCount} files)`,
+      detail: `Always-loaded instruction files stack on every turn: ${labels}.`,
+      ...(repoRoot ? { path: repoRoot } : {}),
+      remediation:
+        "Consolidate standing rules into one concise AGENTS.md and move path-specific rules into AgentCarry scoped L2 via 'ac import --dry-run'.",
+    });
+  }
+
+  // Low-noise info diagnostic for verbatim duplicated rule lines across distinct instruction sources.
+  if (collectedRuleSources.length >= 2) {
+    const lineToSources = new Map<string, Set<string>>();
+    for (const item of collectedRuleSources) {
+      // Skip AgentCarry's managed Cursor continuity bridge file when checking user rule duplication.
+      if (item.entry.relativePath === ".cursor/rules/agentcarry.mdc") {
+        continue;
+      }
+      const lines = extractNormalizedSubstantiveRuleLines(item.content);
+      for (const line of lines) {
+        let set = lineToSources.get(line);
+        if (!set) {
+          set = new Set<string>();
+          lineToSources.set(line, set);
+        }
+        set.add(item.entry.relativePath);
+      }
+    }
+    let duplicateLineCount = 0;
+    const involvedSources = new Set<string>();
+    for (const sources of lineToSources.values()) {
+      if (sources.size >= 2) {
+        duplicateLineCount += 1;
+        for (const s of sources) {
+          involvedSources.add(s);
+        }
+      }
+    }
+    if (duplicateLineCount >= DUPLICATE_RULE_MIN_COUNT && involvedSources.size >= 2) {
+      findings.push({
+        ruleId: "DOC-02",
+        severity: "info",
+        title: `Duplicate rule lines detected across ${involvedSources.size} instruction sources (${duplicateLineCount} repeated lines)`,
+        detail: `Verbatim duplicated rules across [${[...involvedSources].sort().join(", ")}] risk drift when only one file is edited.`,
+        ...(repoRoot ? { path: repoRoot } : {}),
+        remediation:
+          "Designate one canonical rule source (AGENTS.md or AgentCarry L1/L2) and replace copies with short pointers or 'ac import --dry-run'.",
+      });
+    }
+  }
+
   const errorCount = findings.filter((f) => f.severity === "error").length;
   const warnCount = findings.filter((f) => f.severity === "warn").length;
   const infoCount = findings.filter((f) => f.severity === "info").length;
@@ -792,6 +1064,7 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
     projectId,
     workspaceDir,
     workspaceRepos,
+    ruleSources,
     findings,
     errorCount,
     warnCount,

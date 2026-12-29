@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=612b3145ff7f87f012658614f9a3c66e1f95aa1cf4a0ebd1d7f14564ee8933d5 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=7db5f8b9d1efc4c41cff366f953ef2b868b80fa410262c50a212ed8792757c69 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -15,7 +15,7 @@
 - source_revision: `project:1, scope:1`
 
 ## 2. Active Focus
-- [ready][P2] `ADOPTION-RISK-P1-P3` Post-v1.6.0 backlog: P1-P3 adoption risks (Monorepo dir-scope, 100k+/slow-FS perf, multi-user collab, oc-new maturity)
+- (no active or ready tasks in this scope)
 
 ## 3. Suspended Watchlist
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]

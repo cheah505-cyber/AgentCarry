@@ -103,9 +103,19 @@ export function handleStatsCommand(args: readonly string[], io: CliIo): number {
       `AgentCarry Stats — ${sanitizeTerminalInline(stats.scope.slug)} [${scopeLabel}] (${windowLabel})`,
       `  Tasks:        total=${stats.tasks.total} (in_progress=${stats.tasks.inProgress}, ready=${stats.tasks.ready}, suspended=${stats.tasks.suspended}, done=${stats.tasks.done}, archived=${stats.tasks.archived})`,
       `  Verification: passed=${stats.verification.passed}, failed=${stats.verification.failed} (pass_rate=${passRateText}), completed=${stats.verification.completed}, complete_rejected=${stats.verification.completeRejected}, cancelled=${stats.verification.cancelled}, policy_updated=${stats.verification.policyUpdated}`,
+      ...(stats.verification.durationStats.sampleCount > 0
+        ? [
+            `  Verify Time:  samples=${stats.verification.durationStats.sampleCount}, avg=${stats.verification.durationStats.avgMs}ms, p50=${stats.verification.durationStats.p50Ms}ms, p95=${stats.verification.durationStats.p95Ms}ms, max=${stats.verification.durationStats.maxMs}ms`,
+          ]
+        : []),
       ...(rejectionEntries.length > 0
         ? [
             `  Rejections:   ${rejectionEntries.map(([code, count]) => `${sanitizeTerminalInline(code)}=${count}`).join(", ")}`,
+          ]
+        : []),
+      ...(stats.approvals.available
+        ? [
+            `  Approvals:    total=${stats.approvals.total} (approved=${stats.approvals.approved}, rejected=${stats.approvals.rejected}, expired=${stats.approvals.expired}, pending=${stats.approvals.pending})`,
           ]
         : []),
       `  Memory:       L1_active=${stats.memories.l1Active}, L2_scoped_active=${stats.memories.l2ScopedActive}, proposed=${stats.memories.proposed}, quarantined=${stats.memories.quarantined}, superseded=${stats.memories.superseded}`,

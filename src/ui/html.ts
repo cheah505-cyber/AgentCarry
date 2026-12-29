@@ -449,8 +449,14 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
       }
 
       const passRateText = stats.verification.passRatePct === null ? "n/a" : (stats.verification.passRatePct + "%");
+      const dur = stats.verification.durationStats;
+      const durText = dur && dur.sampleCount > 0 ? (" | p50=" + dur.p50Ms + "ms p95=" + dur.p95Ms + "ms max=" + dur.maxMs + "ms") : "";
       const rejEntries = Object.entries(stats.verification.completeRejectionReasons || {});
       const rejSummary = rejEntries.length > 0 ? rejEntries.map(([k, v]) => k + "=" + v).join(", ") : "none";
+      const appr = stats.approvals;
+      const apprText = appr && appr.available
+        ? (" | appr=" + appr.approved + "ok/" + appr.rejected + "rej/" + appr.expired + "exp/" + appr.pending + "pend")
+        : "";
 
       box.append(
         el("div", { className: "row" },
@@ -467,7 +473,7 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
           el("div", { className: "stat-box" },
             el("div", { className: "stat-label", text: "Verification (events)" }),
             el("div", { className: "stat-val", text: passRateText + " (" + stats.verification.passed + "P/" + stats.verification.failed + "F)" }),
-            el("div", { className: "mono", text: "done=" + stats.verification.completed + " rej=" + stats.verification.completeRejected + " (" + rejSummary + ")" })
+            el("div", { className: "mono", text: "done=" + stats.verification.completed + " rej=" + stats.verification.completeRejected + " (" + rejSummary + ")" + durText })
           ),
           el("div", { className: "stat-box" },
             el("div", { className: "stat-label", text: "Memory (current) & Handoffs" }),
@@ -475,9 +481,9 @@ export function renderLocalUiHtml(sessionToken: string, approvalsEnabled: boolea
             el("div", { className: "mono", text: "prop=" + stats.memories.proposed + " quar=" + stats.memories.quarantined + " hoff=" + stats.handoffs.active + " (" + stats.handoffs.savedEvents + " saved)" })
           ),
           el("div", { className: "stat-box" },
-            el("div", { className: "stat-label", text: "Security & Audit (events)" }),
+            el("div", { className: "stat-label", text: "Security & Approvals (events)" }),
             el("div", { className: "stat-val", text: stats.totalAuditEvents + " events" }),
-            el("div", { className: "mono", text: "secret_blk=" + stats.security.secretBlocks + " mem_quar=" + stats.security.memoryQuarantines + " trap=" + stats.security.promptInjectionQuarantines })
+            el("div", { className: "mono", text: "secret_blk=" + stats.security.secretBlocks + " mem_quar=" + stats.security.memoryQuarantines + " trap=" + stats.security.promptInjectionQuarantines + apprText })
           )
         )
       );

@@ -329,6 +329,10 @@ export {
   type DoctorFinding,
   type DoctorReport,
   type DoctorSeverity,
+  type InstructionSourceEntry,
+  type InstructionSourceLoadMode,
+  type InstructionSourceScope,
+  type RuleSourcesSummary,
   type RunDoctorOptions,
   type WorkspaceRepoStatus,
 } from "./doctor/doctor.js";
@@ -523,9 +527,11 @@ export {
 export {
   computeScopedStatsInReadTx,
   getScopedStats,
+  type ApprovalInterventionStats,
   type GetScopedStatsOptions,
   type ScopedPrimeBudgetStats,
   type ScopedStatsSummary,
+  type VerificationDurationStats,
 } from "./stats/stats.js";
 export {
   BACKUP_FORMAT_VERSION,

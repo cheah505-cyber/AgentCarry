@@ -8,7 +8,7 @@
 
 ---
 
-## 1. Seven Core Capability Pillars (Implemented in `v1.5.0`)
+## 1. Seven Core Capability Pillars (Implemented through `v1.6.3`)
 
 ### 1.1 Cross-Tool, Cross-Session & Post-Compaction Continuity
 Switch between Tier 1 live-signed-off hosts (**Claude Code**, **Codex CLI**, **Cursor CLI**, **Google Antigravity**, **OpenCode**, **OMP**, **Pi**, **Hermes Agent**, **OpenClaw**), Tier 2 isolated-binary-verified hosts (**Gemini CLI**, **GitHub Copilot CLI**), or Tier 3 probe-only/standards integrations (**Grok Build**, **Zcode**) without copy-pasting chat history. On **Claude Code**, configuring the `SessionStart` hook (`startup|resume|compact|clear|fork`) re-primes automatically across session start, resume, compaction, `/clear`, and `fork`—and surfaces a single-line reminder when an unbound worktree contains `.agentcarry/project.toml` while staying silent (`suppressOutput: true`) where no manifest exists.
@@ -30,7 +30,7 @@ AgentCarry rejects task closure when verification evidence is missing, failed, o
   - `ac task <add|list|show|update|set-policy|cancel|claim|suspend|resume|verify|done>`: Scoped task state machine with optimistic revision locking (`--expected-revision`) and idempotency keys (`--idempotency-key`).
   - **Human-approved acceptance commands & protected-path allowlists**: Setting or changing `acceptance_command`, `max_verify_attempts`, `allowed_protected_paths` (`--allow-protected-path <path>` / `--clear-allowed-protected-paths`), or refreshing a task's baseline (`--refresh-baseline`) requires interactive human `APPROVE` confirmation in a real terminal (`ac task add ... --human-approved-policy` or `ac task set-policy`). Agents cannot modify verification policy via CLI `task update` or MCP; `.agentcarry/*` and `.github/workflows/*` are permanently non-allowlistable.
   - **Task baseline anchor & committed protected-path audit (`PROTECTED_PATH_COMMITTED`)**: Schema v8 anchors `baseline_git_head_sha` when a trusted acceptance policy is created (or first set on a `ready` task) and audits net tree diffs between baseline and `HEAD` across `ac verify`, `ac task done`, and `ac provenance trailer`. Unauthorized edits to protected tests/configs are rejected even if committed via `git commit`, `git mv`, `git commit --amend`, `--isolated-worktree` self-commits, or spoofed via `git replace` (`GIT_NO_REPLACE_OBJECTS=1`). One-shot `--allow-dirty-path` never exempts committed protected paths.
-  - **Snapshot & command-digest binding (`ac verify <id>`)**: Evidence binds the worktree snapshot, baseline SHA, command/allowlist digests, and protected configuration digests, plus optional configured runtime probes and extra input paths.
+  - **Snapshot & command-digest binding (`ac verify <id>`)**: Evidence binds the worktree snapshot, baseline SHA, command/allowlist digests, and protected configuration digests, plus optional configured runtime probes and extra input paths. *(Coverage boundary: `ac verify` proves the approved command exited `0` on the exact bound snapshot without tampering; test sufficiency, determinism, and coverage of requirements remain a human policy-review responsibility.)*
   - **Anti-tamper verification options**:
     - `ac verify <id> --isolated-worktree` optionally runs verification in a temporary detached Git worktree (isolates the checkout directory, not the operating system);
     - `VERIFICATION_MUTATED_CONTENT` fails verification if repository files are modified while the test command is running;
@@ -78,14 +78,14 @@ Inspect verification attempts, read-only history, governance events, and workspa
 
 - **What it does**:
   - **Read-only sanitized history & multi-worktree visibility**: `ac handoff list --all`, `ac task log <id>`, `ac memory history <id>`, `ac scope list`, and `ac events [--jsonl] [--all-scopes]` inspect local history strictly read-only with bidirectional secret redaction and ANSI/Bidi/control-character sanitization.
-  - **Governance, budget & continuity stats (`ac stats` & `ac ui`)**: Read-only single-snapshot SQLite summary (CLI `--all-scopes`, `--days <n>`, `--json`, plus the `ac ui` dashboard card) reporting open/completed tasks, active L1/L2 & quarantined rules, verification attempt pass rate, `task.complete_rejected` breakdown by reason code, secret blocks, prompt-injection quarantines, and single-snapshot prime budget diagnostics (`primeBudget`: estimated usage, L1/L2 capacity, dropped-handoff / over-budget warnings).
+  - **Governance, budget & continuity stats (`ac stats` & `ac ui`)**: Read-only single-snapshot SQLite summary (CLI `--all-scopes`, `--days <n>`, `--json`, plus the `ac ui` dashboard card) reporting open/completed tasks, active L1/L2 & quarantined rules, verification attempt pass rate, verification duration distribution (`avg`/`p50`/`p95`/`max` ms), human approval intervention counts (`approved`/`rejected`/`expired`/`pending`), `task.complete_rejected` breakdown by reason code, secret blocks, prompt-injection quarantines, and single-snapshot prime budget diagnostics (`primeBudget`: estimated usage, L1/L2 capacity, dropped-handoff / over-budget warnings).
   - **Out-of-repo multi-model benchmark suite (`evals/agent-bench/`)**: Reproducible A/B evaluation harness with 15 scenarios (`S1–S15`, incl. counterfactual L2/stale-handoff fixtures and `four-cell --strict` completeness gates with `PASS`/`FAIL`/`INCONCLUSIVE`), zero-dependency OpenAI/GLM/DeepSeek HTTP adapter, and archived 51-run cross-model reports (`docs/reviews/2026-12-15-p1b-pilot-benchmark-report.md` and `docs/reviews/2026-12-15-p1c-stress-benchmark-report.md`).
-  - **Repo & workspace doctor (`ac doctor` / `ac doctor --workspace`)**: Read-only hygiene checks (`DOC-01..07`, including summary-doc thresholds and selected external-memory config signals) plus multi-repo workspace guardrails (`WS-01..03`).
+  - **Repo & workspace doctor (`ac doctor` / `ac doctor --workspace`)**: Read-only hygiene checks (`DOC-01..07`, including multi-host rule source inventory/budget & duplicate-rule diagnostics, summary-doc thresholds, and selected external-memory config signals) plus multi-repo workspace guardrails (`WS-01..03`).
   - **Documented coexistence with external memory**: Provides the `Memory Boundary` rule (`AGENTS.md` / `.cursor/rules/agentcarry.mdc`) and `DOC-07` read-only config diagnostics so personal cross-project preferences can stay in Claude Auto-Memory / Cursor Memories / Mem0 / Hindsight while authoritative project rules, tasks, and verification live in the repo and AgentCarry.
 
 ### 1.7 Vendor-Neutral, Local-First Architecture
 - **One npm package (`@agentcarry/cli`)** on **Node.js `>= 24.0.0`** using built-in `node:sqlite` (no native C++ build toolchain, no Docker, no vector database, no background daemon, no LLM API keys).
-- **Platform verification**: `v1.5.0` verified across Linux, macOS, and Windows in GitHub Actions CI (Node 24; 3/3 PASS) and Step 7 real-model `four-cell --strict` PASS (48 runs, 0/16 regressions).
+- **Platform verification**: `v1.5.0`–`v1.6.3` verified across Linux, macOS, and Windows in GitHub Actions CI (Node 24; 3-OS PASS) and Step 7 real-model `four-cell --strict` PASS (48 runs, 0/16 regressions).
 - **Tiered host integration (`ac setup` + `ac adapter`)**: Read-only stdout snippet generators (`ac adapter`), `SKILL.md` for Agent Skills hosts, and audited opt-in `ac setup --apply --global` across 7 auto-write hosts (`grok-build` intentionally probe-only).
 
 ---
@@ -94,7 +94,7 @@ Inspect verification attempts, read-only history, governance events, and workspa
 
 > Code-enforced guarantees apply to supported AgentCarry entrypoints and their documented inputs. They do not establish an OS sandbox, cryptographic human authentication, or control over what an agent says or does outside those entrypoints.
 
-| Capability / Risk | Enforcement Layer | Current Guarantee (`v1.5.0`) |
+| Capability / Risk | Enforcement Layer | Current Guarantee (`v1.6.3`) |
 | :--- | :--- | :--- |
 | Scope isolation across repos, worktrees & branches | **Code-enforced** | Tasks and handoffs are isolated by `(clone, worktree, branch)`; approved L1 and path-scoped L2 rules are shared within the project. MCP rejects `project_id`/`scope_id`/`cwd`, fails closed on mid-session drift, and enters explicit read-only Standby when uninitialized. |
 | Blocking unverified, post-edit, or committed-tampered `ac task done` | **Code-enforced** | At verification and closure, AgentCarry rechecks worktree, baseline-to-`HEAD` committed diffs (`GIT_NO_REPLACE_OBJECTS=1`), and command digests; missing, dirty-protected (`PROTECTED_PATH_DIRTY`), committed-protected (`PROTECTED_PATH_COMMITTED`), or stale evidence blocks closure and logs rejection events (recording failures reported explicitly). |

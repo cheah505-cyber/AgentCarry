@@ -8,7 +8,7 @@
 
 ---
 
-## 一、七大核心能力全景（`v1.5.0` 已实现）
+## 一、七大核心能力全景（截至 `v1.6.3` 已实现）
 
 ### 1. 跨工具、跨会话与上下文压缩后的工作接续
 在 Tier 1 跨宿主实机签收宿主（**Claude Code**、**Codex CLI**、**Cursor CLI**、**Google Antigravity**、**OpenCode**、**OMP**、**Pi**、**Hermes Agent**、**OpenClaw**）、Tier 2 隔离二进制验证宿主（**Gemini CLI**、**GitHub Copilot CLI**）与 Tier 3 仅探测/标准协议回退宿主（**Grok Build**、**Zcode**）之间接力工作，无需手工复制聊天记录。在 **Claude Code** 上配置 `SessionStart` Hook（`startup|resume|compact|clear|fork`）后，可在启动、恢复会话、上下文压缩、`/clear` 与 `fork` 后自动重新注入简报——且在含 `.agentcarry/project.toml` 的未绑定 worktree 输出单行提醒，在无 manifest 目录保持静默（`suppressOutput: true`）。
@@ -30,7 +30,7 @@
   - `ac task <add|list|show|update|set-policy|cancel|claim|suspend|resume|verify|done>`：作用域任务状态机，支持乐观修订锁（`--expected-revision`）与幂等键（`--idempotency-key`）。
   - **人类独占验收策略与受保护路径预授权审批**：首次设置或修改 `acceptance_command`、`max_verify_attempts`、`allowed_protected_paths`（`--allow-protected-path <path>` / `--clear-allowed-protected-paths`）或刷新基线（`--refresh-baseline`）必须由人类在真实交互终端键入 `APPROVE` 放行（`ac task add ... --human-approved-policy` 或 `ac task set-policy`）。AI 无法通过 `task update` 或 MCP 修改验收策略；`.agentcarry/*` 与 `.github/workflows/*` 永久不可加入白名单。
   - **任务基线锚点与已提交受保护路径审计（`PROTECTED_PATH_COMMITTED`）**：Schema v8 在创建带验收策略任务（或首次为 `ready` 任务设置策略）时锚定 `baseline_git_head_sha`，并在 `ac verify`、`ac task done`、`ac provenance trailer` 全链路核对基线到 `HEAD` 的净树差异。未授权修改受保护测试/配置文件即使被 `git commit`、`git mv`、`git commit --amend`、`--isolated-worktree` 内部提交或 `git replace`（由 `GIT_NO_REPLACE_OBJECTS=1` 阻断）也会被拦截；一次性 `--allow-dirty-path` 绝不豁免已提交受保护路径。
-  - **工作树快照与命令摘要绑定（`ac verify <id>`）**：验收证据绑定工作树快照、基线 SHA、命令/白名单与受保护配置摘要，并可按配置纳入运行时版本探测及额外输入路径。
+  - **工作树快照与命令摘要绑定（`ac verify <id>`）**：验收证据绑定工作树快照、基线 SHA、命令/白名单与受保护配置摘要，并可按配置纳入运行时版本探测及额外输入路径。*（覆盖边界：`ac verify` 证明受验命令在精确绑定的快照上返回 `0` 且未被篡改；测试命令对业务需求的充分性与确定性仍由人工审批把关。）*
   - **反篡改验收机制**：
     - 可通过 `ac verify <id> --isolated-worktree` 在独立临时 Git worktree 中运行验收（该模式隔离检出目录，不提供操作系统级沙箱）；
     - `VERIFICATION_MUTATED_CONTENT` 在测试运行期间检测到仓库内容被修改时直接判失败；
@@ -78,14 +78,14 @@
 
 - **能做什么**：
   - **只读脱敏历史与多 Worktree 可见性**：`ac handoff list --all`、`ac task log <id>`、`ac memory history <id>`、`ac scope list` 与 `ac events [--jsonl] [--all-scopes]` 严格只读查询本地历史，并实施双向密钥复扫脱敏与 ANSI/Bidi/控制字符净化。
-  - **治理、预算与连续性统计（`ac stats` 与 `ac ui`）**：纯只读单快照 SQLite 汇总（CLI 支持 `--all-scopes` / `--days <n>` / `--json`，同步内嵌至 `ac ui` 面板卡片），展示任务状态、活跃 L1/L2 与隔离规则数、验收尝试通过率、`task.complete_rejected` 原因分布、密钥拦截与提示词注入隔离次数，以及同快照只读启动预算诊断（`primeBudget`：估算占用、L1/L2 配额水位与交接裁剪/超预算告警）。
+  - **治理、预算与连续性统计（`ac stats` 与 `ac ui`）**：纯只读单快照 SQLite 汇总（CLI 支持 `--all-scopes` / `--days <n>` / `--json`，同步内嵌至 `ac ui` 面板卡片），展示任务状态、活跃 L1/L2 与隔离规则数、验收尝试通过率、验收耗时分布（`avg`/`p50`/`p95`/`max` ms）、人工审批介入计数（`approved`/`rejected`/`expired`/`pending`）、`task.complete_rejected` 原因分布、密钥拦截与提示词注入隔离次数，以及同快照只读启动预算诊断（`primeBudget`：估算占用、L1/L2 配额水位与交接裁剪/超预算告警）。
   - **仓外多模型评测底座（`evals/agent-bench/`）**：内置 15 场景（`S1–S15`，含反事实 L2/过期交接夹具与带 `PASS`/`FAIL`/`INCONCLUSIVE` 完整性检查的 `four-cell --strict` 门禁）、零依赖 OpenAI/GLM/DeepSeek HTTP 适配器，并已归档三模型 51-run 实测报告（`docs/reviews/2026-12-15-p1b-pilot-benchmark-report.md` 与 `docs/reviews/2026-12-15-p1c-stress-benchmark-report.md`）。
-  - **仓库与多仓体检（`ac doctor` / `ac doctor --workspace`）**：执行只读卫生检查（`DOC-01..07`，含总览文档阈值告警与部分外部记忆配置迹象检查）及多仓工作区护栏（`WS-01..03`）。
+  - **仓库与多仓体检（`ac doctor` / `ac doctor --workspace`）**：执行只读卫生检查（`DOC-01..07`，含多宿主规则源清单/常驻预算与跨源重复行诊断、总览文档阈值告警及部分外部记忆配置迹象检查）及多仓工作区护栏（`WS-01..03`）。
   - **与外部记忆明确分工**：提供 `Memory Boundary` 条款（`AGENTS.md` / `.cursor/rules/agentcarry.mdc`）与 `DOC-07` 只读配置诊断，使跨项目个人偏好可留在 Claude Auto-Memory / Cursor Memories / Mem0 / Hindsight，而权威项目规则、任务状态与验收证明由仓库与 AgentCarry 负责。
 
 ### 7. 跨厂商中立、本地优先的极简底座
 - **单个 npm 包（`@agentcarry/cli`）** + **Node.js `>= 24.0.0`** 内置 `node:sqlite`：无需 C++ 编译工具链、无需 Docker、无向量库、无常驻进程、无需大模型 API Key。
-- **平台实测状态**：`v1.5.0` 已通过 Linux / macOS / Windows 三平台 GitHub Actions CI（Node 24，3/3 PASS）并完成 Step 7 真模型 `four-cell --strict` PASS（48 次实测，0/16 回归）。
+- **平台实测状态**：`v1.5.0`–`v1.6.3` 已通过 Linux / macOS / Windows 三平台 GitHub Actions CI（Node 24，三平台 PASS）并完成 Step 7 真模型 `four-cell --strict` PASS（48 次实测，0/16 回归）。
 - **分级宿主接入（`ac setup` + `ac adapter`）**：提供只读片段生成器（`ac adapter`）、通用 Agent `SKILL.md`，以及面向 7 个已审计宿主的显式 `ac setup --apply --global`（`grok-build` 刻意保持仅探测）。
 
 ---
@@ -94,7 +94,7 @@
 
 > 代码保障适用于 AgentCarry 支持的受控入口及其规定输入范围，不构成操作系统沙箱或密码学身份认证，也不控制模型在这些入口之外的言行。
 
-| 能力 / 风险场景 | 保障层级 | `v1.5.0` 真实机制 |
+| 能力 / 风险场景 | 保障层级 | `v1.6.3` 真实机制 |
 | :--- | :--- | :--- |
 | 跨仓库、跨 worktree、跨分支隔离 | **代码强执行** | 任务与交接按 `(clone, worktree, branch)` 隔离；已批准 L1 与路径 L2 规则在同一项目内共享。MCP 拒绝 `project_id`/`scope_id`/`cwd`，会话中切分支自动 fail-closed，未初始化启动显式进入只读 Standby。 |
 | 拦截未验、验后改代码或已提交篡改测试的 `ac task done` | **代码强执行** | 验收与结单时重核工作树快照、基线到 `HEAD` 的已提交差异（`GIT_NO_REPLACE_OBJECTS=1`）与命令摘要；证据缺失、受保护文件变脏（`PROTECTED_PATH_DIRTY`）、未授权已提交受保护路径（`PROTECTED_PATH_COMMITTED`）或过期均阻止结单，并记录拒绝审计（记录失败显式报告）。 |

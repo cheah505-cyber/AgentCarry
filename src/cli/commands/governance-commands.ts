@@ -164,6 +164,11 @@ export function handleDoctorCommand(args: readonly string[], io: CliIo): number 
           `  Workspace: ${report.workspaceDir} (${report.workspaceRepos.length} git repo(s) scanned)`,
         );
       }
+      if (report.ruleSources.sources.length > 0) {
+        lines.push(
+          `  Rule Sources: ${report.ruleSources.alwaysLoadedCount} always-loaded (~${report.ruleSources.alwaysLoadedTokens} est. tok), ${report.ruleSources.scopedCount} scoped (~${report.ruleSources.scopedTokens} est. tok)`,
+        );
+      }
       for (const f of report.findings) {
         lines.push(`  [${f.severity.toUpperCase()}][${f.ruleId}] ${f.title}`);
         lines.push(`    ${f.detail}`);

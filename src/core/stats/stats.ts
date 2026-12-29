@@ -81,6 +81,23 @@ export type ScopedPrimeBudgetStats =
       readonly reason: string;
     };
 
+export interface VerificationDurationStats {
+  readonly sampleCount: number;
+  readonly avgMs: number | null;
+  readonly p50Ms: number | null;
+  readonly p95Ms: number | null;
+  readonly maxMs: number | null;
+}
+
+export interface ApprovalInterventionStats {
+  readonly available: boolean;
+  readonly total: number;
+  readonly pending: number;
+  readonly approved: number;
+  readonly rejected: number;
+  readonly expired: number;
+}
+
 export interface ScopedStatsSummary {
   readonly scope: BoundScopeResolution;
   readonly scopeMode: "current_scope" | "all_scopes";
@@ -115,8 +132,10 @@ export interface ScopedStatsSummary {
     readonly cancelled: number;
     readonly policyUpdated: number;
     readonly passRatePct: number | null;
+    readonly durationStats: VerificationDurationStats;
     readonly completeRejectionReasons: Readonly<Record<string, number>>;
   };
+  readonly approvals: ApprovalInterventionStats;
   readonly security: {
     readonly secretBlocks: number;
     readonly memoryQuarantines: number;
@@ -587,6 +606,136 @@ export function computeScopedStatsInReadTx(
   const verifyTotal = verifiedPassed + verifiedFailed;
   const passRatePct =
     verifyTotal > 0 ? Math.round((verifiedPassed / verifyTotal) * 1000) / 10 : null;
+
+  // Read-only verification duration distribution from existing audit_events (zero Schema migration).
+  const durationSamples: number[] = [];
+  if (hasAuditEventsTable && verifyTotal > 0) {
+    const verifyEventRows = db.all<{ payload_json: string; after_json: string | null }>(
+      `SELECT payload_json, after_json FROM audit_events WHERE ${whereSql} AND event_type IN ('task.verified_passed', 'task.verified_failed')`,
+      params,
+    );
+    for (const row of verifyEventRows) {
+      let durationMs: number | null = null;
+      try {
+        const parsedPayload = JSON.parse(row.payload_json) as { durationMs?: unknown } | null;
+        if (
+          parsedPayload &&
+          typeof parsedPayload.durationMs === "number" &&
+          Number.isFinite(parsedPayload.durationMs) &&
+          parsedPayload.durationMs >= 0
+        ) {
+          durationMs = parsedPayload.durationMs;
+        }
+      } catch {
+        // Ignore malformed legacy payload.
+      }
+      if (durationMs === null && typeof row.after_json === "string" && row.after_json.length > 0) {
+        try {
+          const parsedAfter = JSON.parse(row.after_json) as {
+            verificationEvidenceJson?: unknown;
+            verificationEvidence?: { durationMs?: unknown } | null;
+          } | null;
+          let evDuration: unknown = parsedAfter?.verificationEvidence?.durationMs;
+          if (
+            typeof evDuration !== "number" &&
+            typeof parsedAfter?.verificationEvidenceJson === "string" &&
+            parsedAfter.verificationEvidenceJson.length > 0
+          ) {
+            const parsedEv = JSON.parse(parsedAfter.verificationEvidenceJson) as {
+              durationMs?: unknown;
+            } | null;
+            evDuration = parsedEv?.durationMs;
+          }
+          if (typeof evDuration === "number" && Number.isFinite(evDuration) && evDuration >= 0) {
+            durationMs = evDuration;
+          }
+        } catch {
+          // Ignore malformed legacy after_json.
+        }
+      }
+      if (durationMs !== null) {
+        durationSamples.push(durationMs);
+      }
+    }
+  }
+  durationSamples.sort((a, b) => a - b);
+  const sampleCount = durationSamples.length;
+  const percentileMs = (p: number): number | null => {
+    if (sampleCount === 0) return null;
+    const idx = Math.min(sampleCount - 1, Math.max(0, Math.ceil((p / 100) * sampleCount) - 1));
+    return Math.round(durationSamples[idx]!);
+  };
+  const durationStats: VerificationDurationStats = {
+    sampleCount,
+    avgMs:
+      sampleCount > 0
+        ? Math.round(durationSamples.reduce((acc, v) => acc + v, 0) / sampleCount)
+        : null,
+    p50Ms: percentileMs(50),
+    p95Ms: percentileMs(95),
+    maxMs: sampleCount > 0 ? Math.round(durationSamples[sampleCount - 1]!) : null,
+  };
+
+  // Read-only human approval intervention stats (gracefully unavailable on pre-v9 DBs).
+  let approvals: ApprovalInterventionStats;
+  const hasApprovalTable =
+    existingTables.has("approval_requests") &&
+    (() => {
+      const cols = new Set(
+        db.all<{ name: string }>("PRAGMA table_info(approval_requests)").map((c) => c.name),
+      );
+      return (
+        cols.has("project_id") &&
+        cols.has("scope_id") &&
+        cols.has("state") &&
+        cols.has("expires_at") &&
+        cols.has("created_at")
+      );
+    })();
+  if (!hasApprovalTable) {
+    approvals = {
+      available: false,
+      total: 0,
+      pending: 0,
+      approved: 0,
+      rejected: 0,
+      expired: 0,
+    };
+  } else {
+    const approvalRows = db.all<{ state: string; expires_at: string }>(
+      `SELECT state, expires_at FROM approval_requests WHERE ${whereSql}`,
+      params,
+    );
+    let pendingCount = 0;
+    let approvedCount = 0;
+    let rejectedCount = 0;
+    let expiredCount = 0;
+    for (const row of approvalRows) {
+      if (row.state === "consumed" || row.state === "approved") {
+        approvedCount += 1;
+      } else if (row.state === "rejected") {
+        rejectedCount += 1;
+      } else if (row.state === "expired") {
+        expiredCount += 1;
+      } else if (row.state === "pending") {
+        const expiresMs = Date.parse(row.expires_at);
+        if (Number.isFinite(expiresMs) && nowMs >= expiresMs) {
+          expiredCount += 1;
+        } else {
+          pendingCount += 1;
+        }
+      }
+    }
+    approvals = {
+      available: true,
+      total: pendingCount + approvedCount + rejectedCount + expiredCount,
+      pending: pendingCount,
+      approved: approvedCount,
+      rejected: rejectedCount,
+      expired: expiredCount,
+    };
+  }
+
   const primeBudget = buildPrimeBudgetStats({
     db,
     bound,
@@ -625,8 +774,10 @@ export function computeScopedStatsInReadTx(
       cancelled,
       policyUpdated,
       passRatePct,
+      durationStats,
       completeRejectionReasons: sortedReasons,
     },
+    approvals,
     security: {
       secretBlocks,
       memoryQuarantines,
