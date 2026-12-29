@@ -3,8 +3,25 @@ name: CI
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - ".agentcarry/PROJECT_INDEX.md"
+      - "docs/launch/**"
+      - "docs/archive/**"
+      - "docs/reviews/**"
+      - "docs/sessions/**"
   pull_request:
     branches: [main]
+    paths-ignore:
+      - ".agentcarry/PROJECT_INDEX.md"
+      - "docs/launch/**"
+      - "docs/archive/**"
+      - "docs/reviews/**"
+      - "docs/sessions/**"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read

@@ -432,7 +432,25 @@ describe("v1.6 M4: read-only history CLIs, multi-worktree visibility, hook notic
     assert.equal(standbyHandle.standby, true);
     assert.equal(standbyHandle.standbyCode, "SCOPE_UNINITIALIZED");
     assert.equal(standbyHandle.boundScope, null);
-    assert.equal(standbyHandle.tools.length, 0);
+    assert.equal(standbyHandle.tools.length, 7);
+
+    const activeHandle = createAgentCarryMcpServer({ cwd: fixture.repo, homeDir: fixture.home });
+    assert.equal(activeHandle.standby, false);
+    const [activeClientTransport, activeServerTransport] = InMemoryTransport.createLinkedPair();
+    const activeClient = new Client({ name: "mcp-active-client", version: "1.0.0" });
+    await Promise.all([
+      activeHandle.server.connect(activeServerTransport),
+      activeClient.connect(activeClientTransport),
+    ]);
+    let activeInstructions: string | undefined;
+    try {
+      activeInstructions = activeClient.getInstructions();
+      assert.match(activeInstructions ?? "", /SCOPE_UNINITIALIZED/);
+      const activeListed = await activeClient.listTools();
+      assert.equal(activeListed.tools.length, 7);
+    } finally {
+      await activeClient.close();
+    }
 
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "mcp-standby-client", version: "1.0.0" });
@@ -441,9 +459,13 @@ describe("v1.6 M4: read-only history CLIs, multi-worktree visibility, hook notic
       client.connect(clientTransport),
     ]);
     try {
-      assert.match(client.getInstructions() ?? "", /SCOPE_UNINITIALIZED/);
+      assert.equal(client.getInstructions(), activeInstructions);
       const listed = await client.listTools();
-      assert.equal(listed.tools.length, 0);
+      assert.equal(listed.tools.length, 7);
+      assert.deepEqual(
+        listed.tools.map((tool) => tool.name),
+        AGENTCARRY_MCP_TOOLS.map((tool) => tool.name),
+      );
       const result = await client.callTool({ name: "carry_prime", arguments: {} });
       assert.equal(result.isError, true);
       const payload = JSON.parse(
@@ -472,9 +494,15 @@ describe("v1.6 M4: read-only history CLIs, multi-worktree visibility, hook notic
     );
     await stdioClient.connect(transport);
     try {
-      assert.match(stdioClient.getInstructions() ?? "", /SCOPE_UNINITIALIZED/);
+      assert.equal(stdioClient.getInstructions(), activeInstructions);
       const listed = await stdioClient.listTools();
-      assert.equal(listed.tools.length, 0);
+      assert.equal(listed.tools.length, 7);
+      const callResult = await stdioClient.callTool({ name: "carry_task_list", arguments: {} });
+      assert.equal(callResult.isError, true);
+      const callPayload = JSON.parse(
+        (callResult.content as { text: string }[])[0]!.text,
+      ) as { error: { code: string } };
+      assert.equal(callPayload.error.code, "SCOPE_UNINITIALIZED");
     } finally {
       await stdioClient.close();
     }

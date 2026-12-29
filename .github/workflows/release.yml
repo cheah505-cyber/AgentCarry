@@ -17,7 +17,6 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-          registry-url: "https://registry.npmjs.org"
           cache: npm
       - name: Verify tag matches package.json version
         shell: bash
@@ -36,10 +35,10 @@ jobs:
           TARBALL="$(npm pack --silent | tail -n 1)"
           sha256sum "${TARBALL}" | tee "${TARBALL}.sha256"
           rm -f "${TARBALL}"
+      # Uses npm OIDC Trusted Publishing (Node 24 / npm >= 11.5.1 + id-token: write).
+      # Omit setup-node registry-url and NODE_AUTH_TOKEN so empty _authToken does not block OIDC.
       - name: Publish to npm with Sigstore provenance
         shell: bash
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
           PKG_VERSION="$(node -p "require('./package.json').version")"
           if [[ "${PKG_VERSION}" == *-* ]]; then

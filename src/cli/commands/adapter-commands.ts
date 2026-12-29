@@ -33,8 +33,9 @@ const MCP_HELP_TEXT = `Usage: ac mcp [options]
 
 Start the strictly scope-bound standard stdio MCP server (7 tools, additionalProperties=false).
 Scope (project_id + scope_id) is locked from startup cwd and never exposed as a model parameter.
-In non-Git or uninitialized directories it completes handshake in read-only standby mode (tools: [],
-SCOPE_UNINITIALIZED) instead of failing startup; DB/path-escape errors still fail closed.
+In non-Git or uninitialized directories it completes handshake in read-only standby mode
+(advertising the 7 static tool schemas while failing closed with SCOPE_UNINITIALIZED on every call)
+instead of failing startup; DB/path-escape errors still fail closed.
 
 Options:
   --cwd <path>       Target directory inside an initialized Git repository (default: current directory)

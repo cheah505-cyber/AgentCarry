@@ -1,23 +1,43 @@
 {
-  "description": "AgentCarry v1.2 社区发布监测目标清单（发帖后把各平台文章/帖子 URL 填入对应数组即可被每日巡检自动读取）",
+  "description": "AgentCarry v1.2–v1.6 社区发布监测目标清单（发帖后把各平台文章/帖子 URL 填入对应数组即可被每日巡检自动读取）",
   "github": {
     "repo": "cheah505-cyber/AgentCarry",
     "discussion_numbers": [1]
   },
   "platforms": {
     "dev_to": [
+      "https://dev.to/willcheah/why-prompt-rules-alone-fail-across-coding-agents-and-how-we-built-a-local-sqlite-governance-layer-1lik",
       "https://dev.to/willcheah/local-first-handoffs-and-a-snapshot-bound-verification-gate-for-coding-agents-claude-code-codex-1921"
     ],
     "juejin": [
+      "https://juejin.cn/post/7723919145222586368",
       "https://juejin.cn/post/7717189911606870052"
     ],
     "csdn": [
+      "https://blog.csdn.net/WillCheah/article/details/173196543",
       "https://blog.csdn.net/WillCheah/article/details/172149913"
+    ],
+    "oschina": [
+      "https://my.oschina.net/u/9772756/blog/19864149"
     ],
     "reddit_r_claudeai": [
       "https://www.reddit.com/r/ClaudeAI/comments/1yh3fbt/built_a_localfirst_cli_for_claude_code/"
     ],
+    "reddit_v16": [
+      "https://www.reddit.com/r/CLine/comments/1yve0km/agentcarry_v160_switch_between_claude_code_codex/",
+      "https://www.reddit.com/r/AgentsOfAI/comments/1yve5f9/agentcarry_v160_switch_between_claude_code_codex/",
+      "https://www.reddit.com/r/AI_Agents/comments/1yve50t/agentcarry_v160_switch_between_claude_code_codex/",
+      "https://www.reddit.com/r/OpenAI/comments/1yve4nu/agentcarry_v160_switch_between_claude_code_codex/",
+      "https://www.reddit.com/r/OnlyAICoding/comments/1yve3w7/agentcarry_v160_switch_between_claude_code_codex/",
+      "https://www.reddit.com/r/GithubCopilot/comments/1yve3lr/agentcarry_v160_switch_between_claude_code_codex/",
+      "https://www.reddit.com/r/CLI/comments/1yve2tj/agentcarry_v160_switch_between_claude_code_codex/",
+      "https://www.reddit.com/r/PiCodingAgent/comments/1yve2jk/agentcarry_v160_switch_between_claude_code_codex/",
+      "https://www.reddit.com/r/grok/comments/1yve1xo/agentcarry_v160_switch_between_claude_code_codex/",
+      "https://www.reddit.com/r/claudeskills/comments/1yve0td/agentcarry_v160_switch_between_claude_code_codex/"
+    ],
     "x_twitter": [
+      "https://x.com/cheah505/status/2137422161040310599",
+      "https://x.com/cheah505/status/2137421829245677705",
       "https://x.com/cheah505/status/2132771630657179850",
       "https://x.com/cheah505/status/2132329816057876545",
       "https://x.com/cheah505/status/2130798752286097869",

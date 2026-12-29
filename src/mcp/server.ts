@@ -55,6 +55,17 @@ import { PACKAGE_VERSION } from "../version.js";
 export const MCP_SERVER_NAME = "agentcarry";
 export const MCP_SERVER_VERSION = PACKAGE_VERSION;
 
+/**
+ * Shared workspace-neutral instructions emitted in both active and standby modes.
+ * Keeping instructions and the 7 static tool schemas identical across modes prevents
+ * host clients with global per-server schema caches (or periodic background refreshes
+ * without workspace cwd) from wiping cached tool JSONs or leaving stale standby text,
+ * and allows sandboxed MCP inspectors (e.g. Glama) to inspect tool schemas without `ac init`.
+ * Standby tool calls remain strictly fail-closed with `SCOPE_UNINITIALIZED`.
+ */
+export const MCP_SERVER_INSTRUCTIONS =
+  'AgentCarry scoped MCP server: binds continuity and governance strictly to the current Git repository. Call carry_prime(paths) before editing files; in non-Git or uninitialized directories every tool call fails closed with SCOPE_UNINITIALIZED (run "ac init" in a Git repo and restart the MCP server).';
+
 export const FORBIDDEN_MCP_ARG_KEYS = new Set<string>([
   "project_id",
   "projectId",
@@ -595,12 +606,14 @@ function createStandbyMcpServer(): AgentCarryMcpServerHandle {
       capabilities: {
         tools: {},
       },
-      instructions:
-        'SCOPE_UNINITIALIZED: AgentCarry MCP server is in read-only standby mode because no initialized Git scope is bound. Run "ac init" in a Git repository and restart the server to enable tools.',
+      instructions: MCP_SERVER_INSTRUCTIONS,
     },
   );
+  // Advertise the static 7-tool metadata surface even in standby so shared client schema
+  // caches and sandboxed MCP inspectors never wipe or see 0 tools; every tools/call still
+  // fails closed with SCOPE_UNINITIALIZED without touching SQLite or disk.
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
-    tools: [],
+    tools: [...AGENTCARRY_MCP_TOOLS],
   }));
   server.setRequestHandler(CallToolRequestSchema, async () => ({
     isError: true,
@@ -624,7 +637,7 @@ function createStandbyMcpServer(): AgentCarryMcpServerHandle {
   return {
     server,
     boundScope: null,
-    tools: [],
+    tools: AGENTCARRY_MCP_TOOLS,
     standby: true,
     standbyCode: "SCOPE_UNINITIALIZED",
   };
@@ -656,6 +669,7 @@ export function createAgentCarryMcpServer(
       capabilities: {
         tools: {},
       },
+      instructions: MCP_SERVER_INSTRUCTIONS,
     },
   );
 
