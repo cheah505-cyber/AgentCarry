@@ -41,7 +41,8 @@
 - **多分支/多 worktree 合并**：分支切换、合并、删除 worktree 后，任务 ID、handoff、验证证据如何关联？旧提交证据如何引用？冲突如何解决？
 - **路径与文件系统兼容**：Submodule、symlink、大小写不敏感 FS、Windows 路径、CRLF、Unicode 文件名的解析与摘要一致性。
 - **超大仓库性能**：`ac prime --changed`、`git status`、文件摘要、`ac doctor` 在 10k+ 文件仓库中超时/延迟会诱发执行者跳过 AC；需实测预算、超时、增量扫描与部分范围。
-  - *合成 10,000 文件基线（2026-12-26，Linux 本地 SSD 隔离临时仓，100 packages × 100 `.ts` files，单次初始提交）*：`ac init` `290ms`、`ac prime --changed`（干净树 cold/warm `323ms`/`357ms`；15 脏文件 `230ms`，`489 tokens`）、`ac doctor --json`（干净/15 脏文件 `269ms`/`200ms`）、`ac handoff save` `196ms`、`ac backup` `188ms`，均远低于 `recovery.ts` `2000ms` 预算。**边界说明**：上述数据仅覆盖本地 SSD + 中小脏树，尚未覆盖 100k+ 文件、数千脏文件、巨型二进制或网络挂载 FS。
+  - *合成 10,000 文件基线（2026-12-26，Linux 本地 SSD 隔离临时仓，100 packages × 100 `.ts` files，单次初始提交）*：`ac init` `290ms`、`ac prime --changed`（干净树 cold/warm `323ms`/`357ms`；15 脏文件 `230ms`，`489 tokens`）、`ac doctor --json`（干净/15 脏文件 `269ms`/`200ms`）、`ac handoff save` `196ms`、`ac backup` `188ms`，均远低于 `recovery.ts` `2000ms` 预算。
+  - *合成 100,000–150,000 文件基线（2026-12-29，Linux `tmpfs` 隔离临时仓，`PERF-SCALE-01` R4 收口后）*：100k 干净树 `ac prime --changed` `323ms`/`328ms`（去重双次 `git status` 后与 `--path` `330ms` 持平，较修复前 `412–420ms` 下降 ~22%）、`verifier` 快照 `232ms`；100k + 2,000 脏文件 `ac prime --changed` `441ms`（`UNKNOWN` 优雅降级）、`verifier` 快照 `578ms`（64 KiB 钉扎 fd 流式哈希较修复前 `1098ms` 提速 47%）；150k 深路径索引（合并 `ls-files -v --stage -z` `22.17 MiB`）`verifier` 零 `ENOBUFS` 通过；15,000 条分支 reflog `79.5ms`（`available`，`16 MiB` + `350ms` 子预算片）；干净树 `2 MiB` lockfile 正常通过（上限 `32 MiB`）。**边界说明**：上述 100k+ 数据为 Linux `tmpfs` 合成仓下界，尚未覆盖 macOS APFS / Windows NTFS / WSL2 `/mnt/c` / NFS 等慢速 FS 实测；未提交脏文件仍维持 `4 MiB` 单文件 / `32 MiB` 累计 fail-closed 上限（不将明文 `diff` 临时落盘）；含 `skip-worktree` 的 sparse-checkout 仓在 `ac verify` 下保持 fail-closed。
 - **已有生态**：`.gitignore`、LFS、大二进制、生成文件、build artifact、monorepo 依赖清理，以及现有 CI/pre-commit/CODEOWNERS 协作。
 
 **建议**：提供目录/子项目 scope 与性能基准；大型项目 onboarding 必须包含“扫描耗时/内存/超时”验收和合并/清理策略。

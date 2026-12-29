@@ -26,7 +26,8 @@ export const RECOVERY_PROBE_MAX_FILES = 256;
 export const RECOVERY_PROBE_MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const RECOVERY_PROBE_MAX_TOTAL_BYTES = 16 * 1024 * 1024;
 export const RECOVERY_PROBE_MAX_DIRTY_PATH_SAMPLE = 12;
-export const RECOVERY_PROBE_REFLOG_MAX_BUFFER = 1024 * 1024;
+export const RECOVERY_PROBE_REFLOG_MAX_BUFFER = 16 * 1024 * 1024;
+export const RECOVERY_PROBE_REFLOG_BUDGET_MS = 350;
 export const RECOVERY_PROBE_STATUS_MAX_BUFFER = 4 * 1024 * 1024;
 export const RECOVERY_PROBE_DEFAULT_TIMEOUT_MS = 2000;
 export const RECOVERY_HOOK_TIMEOUT_MS = 1500;
@@ -42,13 +43,26 @@ export type RecoveryStaleReason =
   | "content_fingerprint_changed"
   | "capsule_git_drift";
 
+export interface DirtyStatusRawSample {
+  readonly ok: boolean;
+  readonly raw: Buffer | null;
+  readonly failure?: string;
+}
+
 export interface RecoveryProbeOptions {
   /** Default 2000ms for `ac prime`; hooks pass 1500ms. Never blocks beyond this. */
   readonly timeoutMs?: number;
   /** Optional monotonic performance.now() deadline shared with upstream scope resolution. */
   readonly deadlineMs?: number;
+  /** Optional sub-budget cap for `git log -g` reflog lineage probe (default 350ms). */
+  readonly reflogBudgetMs?: number;
   /** Checkpoint HEAD used for an on-demand ancestry probe (40/64-hex only). */
   readonly checkpointHeadSha?: string | null;
+  /**
+   * Optional read-only callback invoked with the single raw `git status --porcelain=v1 -z`
+   * sample so `ac prime --changed` can project L2 target paths without a second full-tree scan.
+   */
+  readonly onDirtyStatusSample?: (sample: DirtyStatusRawSample) => void;
 }
 
 export type BranchLineageStatus = "available" | "unavailable" | "not_applicable";
@@ -126,7 +140,9 @@ function runSanitizedGitBuffer(
   args: readonly string[],
   deadlineMs: number,
   maxBuffer: number,
-): { readonly stdout: Buffer } | { readonly failure: string; readonly timedOut?: boolean } {
+):
+  | { readonly stdout: Buffer }
+  | { readonly failure: string; readonly timedOut?: boolean; readonly bufferExceeded?: boolean } {
   const budget = remainingBudgetMs(deadlineMs);
   if (budget < MIN_SUBPROCESS_BUDGET_MS) {
     return { failure: "probe_timeout", timedOut: true };
@@ -136,6 +152,7 @@ function runSanitizedGitBuffer(
       cwd: worktreePath,
       env: buildSanitizedGitEnv(),
       timeout: budget,
+      killSignal: "SIGKILL",
       maxBuffer,
       shell: false,
       stdio: ["ignore", "pipe", "pipe"],
@@ -145,6 +162,9 @@ function runSanitizedGitBuffer(
     const code = (error as { code?: unknown }).code;
     if (code === "ETIMEDOUT") {
       return { failure: "probe_timeout", timedOut: true };
+    }
+    if (code === "ENOBUFS" || code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+      return { failure: "probe_buffer_exceeded", bufferExceeded: true };
     }
     const reason = error instanceof Error ? error.message : String(error);
     return { failure: sanitizeDegradedMessage(reason) };
@@ -299,6 +319,7 @@ function probeBranchReflogLineage(
   gitRef: string,
   commonGitDir: string | null,
   deadlineMs: number,
+  reflogBudgetMs: number,
 ): GitOutcome<{
   readonly birth: string | null;
   readonly count: number | null;
@@ -307,16 +328,23 @@ function probeBranchReflogLineage(
   if (!gitRef.startsWith("refs/heads/")) {
     return { value: { birth: null, count: null, status: "not_applicable" } };
   }
+  // Isolate reflog traversal inside a bounded sub-budget slice so slow filesystems never
+  // starve the subsequent `git status` and `git diff --staged` probes.
+  const reflogDeadlineMs = Math.min(deadlineMs, performance.now() + reflogBudgetMs);
   const res = runSanitizedGitBuffer(
     worktreePath,
     ["log", "-g", "--date=unix", "--format=%H|%gd|%gs", gitRef, "--"],
-    deadlineMs,
+    reflogDeadlineMs,
     RECOVERY_PROBE_REFLOG_MAX_BUFFER,
   );
   if ("failure" in res) {
     return {
       value: { birth: null, count: null, status: "unavailable" },
-      ...(res.timedOut ? { degradedReason: "git reflog timed out" } : {}),
+      ...(res.timedOut
+        ? { degradedReason: "git reflog timed out" }
+        : res.bufferExceeded
+          ? { degradedReason: "git reflog output exceeded buffer limit" }
+          : {}),
     };
   }
   const lines = res.stdout
@@ -376,7 +404,11 @@ interface DirtyStatusResult {
   readonly degradedReason?: string;
 }
 
-function probeDirtyStatus(worktreePath: string, deadlineMs: number): DirtyStatusResult {
+function probeDirtyStatus(
+  worktreePath: string,
+  deadlineMs: number,
+  onDirtyStatusSample?: (sample: DirtyStatusRawSample) => void,
+): DirtyStatusResult {
   const res = runSanitizedGitBuffer(
     worktreePath,
     ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
@@ -384,6 +416,7 @@ function probeDirtyStatus(worktreePath: string, deadlineMs: number): DirtyStatus
     RECOVERY_PROBE_STATUS_MAX_BUFFER,
   );
   if ("failure" in res) {
+    onDirtyStatusSample?.({ ok: false, raw: null, failure: res.failure });
     return {
       ok: false,
       dirtyCount: 0,
@@ -392,6 +425,7 @@ function probeDirtyStatus(worktreePath: string, deadlineMs: number): DirtyStatus
       degradedReason: `git status failed/timed out: ${res.failure}`,
     };
   }
+  onDirtyStatusSample?.({ ok: true, raw: res.stdout });
   const parsed = parsePorcelainZ(res.stdout);
   const statusByRawPath = new Map<string, string>();
   const renameOrigRawPaths = new Set<string>();
@@ -555,11 +589,13 @@ export function probeWorktreeRecoveryFingerprint(
     degradedParts.push("unsafe git ref characters");
   }
 
+  const reflogBudgetMs = options.reflogBudgetMs ?? RECOVERY_PROBE_REFLOG_BUDGET_MS;
   const reflogOutcome = probeBranchReflogLineage(
     worktreePath,
     liveGitRef,
     refOutcome.commonGitDir,
     deadlineMs,
+    reflogBudgetMs,
   );
   if (reflogOutcome.degradedReason) {
     degradedParts.push(reflogOutcome.degradedReason);
@@ -572,7 +608,7 @@ export function probeWorktreeRecoveryFingerprint(
     deadlineMs,
   );
 
-  const status = probeDirtyStatus(worktreePath, deadlineMs);
+  const status = probeDirtyStatus(worktreePath, deadlineMs, options.onDirtyStatusSample);
   if (status.degradedReason) {
     degradedParts.push(status.degradedReason);
   }
@@ -849,7 +885,12 @@ export function evaluateRecoverySnapshot(args: {
     .slice(0, 5)
     .map((p) => safePathToken(p))
     .join(", ");
-  const dirtyText = liveProbe.dirtyCount > 0 ? `dirty=${liveProbe.dirtyCount} [${topPaths}]` : "dirty=0";
+  const dirtyText = !statusOk
+    ? "dirty=unknown"
+    : liveProbe.dirtyCount > 0
+      ? `dirty=${liveProbe.dirtyCount} [${topPaths}]`
+      : "dirty=0";
+  const headText = !headOk ? "head=unknown" : `head=${shortSha(liveProbe.gitHeadSha)}`;
   const inProgressText =
     verifyDigest.inProgressIds.length > 0
       ? `in_progress=[${verifyDigest.inProgressIds.join(",")}]${verifyDigest.lastVerifyText}`
@@ -860,7 +901,7 @@ export function evaluateRecoverySnapshot(args: {
       : safeInline(liveProbe.gitRef, 60);
   const currentlyProvableParts = [
     `ref=${safeGitRef}`,
-    `head=${shortSha(liveProbe.gitHeadSha)}`,
+    headText,
     dirtyText,
     `fp=${shortSha(liveProbe.worktreeFingerprint)}`,
     inProgressText,

@@ -48,6 +48,7 @@ export type VerificationGateErrorCode =
   | "VERIFICATION_FAILED"
   | "VERIFICATION_ATTEMPTS_EXCEEDED"
   | "VERIFICATION_MUTATED_CONTENT"
+  | "VERIFICATION_SNAPSHOT_REJECTED"
   | "ISOLATED_WORKTREE_REQUIRES_CLEAN_TREE"
   | "GIT_INDEX_FLAGGED_PATHS"
   | "PROTECTED_PATH_DIRTY"
@@ -69,6 +70,7 @@ export const VERIFICATION_GATE_ERROR_CODES: ReadonlySet<VerificationGateErrorCod
   "VERIFICATION_FAILED",
   "VERIFICATION_ATTEMPTS_EXCEEDED",
   "VERIFICATION_MUTATED_CONTENT",
+  "VERIFICATION_SNAPSHOT_REJECTED",
   "ISOLATED_WORKTREE_REQUIRES_CLEAN_TREE",
   "GIT_INDEX_FLAGGED_PATHS",
   "PROTECTED_PATH_DIRTY",
@@ -502,6 +504,45 @@ export function normalizePosixRelPath(rawPath: string): string {
     .replaceAll("\\", "/")
     .replace(/^\.\//, "")
     .replace(/\/+$/, "");
+}
+
+/**
+ * Strictly validates a Git-reported relative path for snapshot integrity without
+ * lossy rewriting (rejecting backslashes, NUL bytes, traversal segments, and
+ * non-canonical forms so tampered files can never collapse into ENOENT/"DELETED").
+ */
+export function assertCanonicalSnapshotRelPath(
+  rawPath: string,
+  options: { readonly allowTrailingSlash?: boolean } = {},
+): string {
+  let candidate = rawPath;
+  if (options.allowTrailingSlash && candidate.endsWith("/") && !candidate.endsWith("//")) {
+    candidate = candidate.slice(0, -1);
+  }
+  if (
+    candidate.length === 0 ||
+    candidate.includes("\0") ||
+    candidate.includes("\\") ||
+    candidate.startsWith("/") ||
+    candidate.endsWith("/") ||
+    /^[A-Za-z]:/.test(candidate)
+  ) {
+    throw new VerificationGateError(
+      "VERIFICATION_SNAPSHOT_REJECTED",
+      "Refusing worktree snapshot: non-canonical or unsafe relative path reported by Git.",
+      { snapshotFailureReason: "UNSAFE_SNAPSHOT_PATH" },
+    );
+  }
+  for (const segment of candidate.split("/")) {
+    if (segment.length === 0 || segment === "." || segment === "..") {
+      throw new VerificationGateError(
+        "VERIFICATION_SNAPSHOT_REJECTED",
+        "Refusing worktree snapshot: non-canonical or traversal path segment reported by Git.",
+        { snapshotFailureReason: "UNSAFE_SNAPSHOT_PATH" },
+      );
+    }
+  }
+  return candidate;
 }
 
 const PROTECTED_EXACT_REL_PATHS = new Set([".agentcarry/project.toml"]);

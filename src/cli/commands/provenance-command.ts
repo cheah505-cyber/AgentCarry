@@ -4,7 +4,12 @@ import {
   generateProvenanceTrailer,
   inspectProvenanceLog,
 } from "../../core/index.js";
-import { rejectEmptyStringFlags, type CliIo } from "../shared.js";
+import {
+  emitInvalidArgsError,
+  rejectEmptyStringFlags,
+  sanitizeCliErrorMessage,
+  type CliIo,
+} from "../shared.js";
 
 const PROVENANCE_HELP_TEXT = `Usage:
   ac provenance trailer [--task <task_id>] [--value-only] [--cwd <dir>] [--home <dir>] [--json]
@@ -38,9 +43,8 @@ export function handleProvenanceCommand(args: readonly string[], io: CliIo): num
           help: { type: "boolean", short: "h", default: false },
         },
       });
-    } catch (error) {
-      io.stderr(`Invalid arguments for "ac provenance trailer": ${(error as Error).message}\n`);
-      return 2;
+    } catch {
+      return emitInvalidArgsError("ac provenance trailer", io);
     }
 
     if (parsed.values.help) {
@@ -66,13 +70,14 @@ export function handleProvenanceCommand(args: readonly string[], io: CliIo): num
         io.stdout(`${result.trailerBlock}\n`);
         if (!result.verified && result.reason) {
           io.stderr(
-            `Note: task ${result.taskId} is unverified (${result.reason}). Recommended flow: ${result.recommendedWorkflow}\n`,
+            `Note: task ${result.taskId} is unverified (${sanitizeCliErrorMessage(result.reason)}). Recommended flow: ${result.recommendedWorkflow}\n`,
           );
         }
       }
       return result.verified ? 0 : 2;
     } catch (error) {
-      io.stderr(`ac provenance trailer failed: ${(error as Error).message}\n`);
+      const msg = error instanceof Error ? error.message : String(error);
+      io.stderr(`ac provenance trailer failed: ${sanitizeCliErrorMessage(msg)}\n`);
       return 1;
     }
   }
@@ -92,9 +97,8 @@ export function handleProvenanceCommand(args: readonly string[], io: CliIo): num
           help: { type: "boolean", short: "h", default: false },
         },
       });
-    } catch (error) {
-      io.stderr(`Invalid arguments for "ac provenance log": ${(error as Error).message}\n`);
-      return 2;
+    } catch {
+      return emitInvalidArgsError("ac provenance log", io);
     }
 
     if (parsed.values.help) {
@@ -108,12 +112,12 @@ export function handleProvenanceCommand(args: readonly string[], io: CliIo): num
     let limit: number | undefined;
     if (typeof parsed.values.limit === "string") {
       if (!/^\d+$/.test(parsed.values.limit)) {
-        io.stderr(`Invalid --limit "${parsed.values.limit}" (must be an integer in 1..200)\n`);
+        io.stderr("Invalid --limit value (must be an integer in 1..200)\n");
         return 2;
       }
       limit = Number(parsed.values.limit);
       if (!Number.isSafeInteger(limit) || limit < 1 || limit > 200) {
-        io.stderr(`Invalid --limit "${parsed.values.limit}" (must be an integer in 1..200)\n`);
+        io.stderr("Invalid --limit value (must be an integer in 1..200)\n");
         return 2;
       }
     }
@@ -146,11 +150,14 @@ export function handleProvenanceCommand(args: readonly string[], io: CliIo): num
       }
       return 0;
     } catch (error) {
-      io.stderr(`ac provenance log failed: ${(error as Error).message}\n`);
+      const msg = error instanceof Error ? error.message : String(error);
+      io.stderr(`ac provenance log failed: ${sanitizeCliErrorMessage(msg)}\n`);
       return 1;
     }
   }
 
-  io.stderr(`Unknown provenance subcommand "${sub}". Run "ac provenance --help" for usage.\n`);
+  io.stderr(
+    `Unknown provenance subcommand "${sanitizeCliErrorMessage(sub)}". Run "ac provenance --help" for usage.\n`,
+  );
   return 2;
 }

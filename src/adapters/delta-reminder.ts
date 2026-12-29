@@ -281,119 +281,36 @@ export function compilePrimeWithDeltaFingerprint(
       : [];
   const boundedPaths = normalizedPaths.slice(0, MAX_TARGET_PATHS_MCP);
 
+  let project: NonNullable<ReturnType<AgentCarryStore["getProject"]>>;
+  let scope: NonNullable<ReturnType<AgentCarryStore["getScope"]>>;
+  let tasks: ReturnType<AgentCarryStore["listTasks"]>;
+  let activeHandoff: ReturnType<AgentCarryStore["getActiveHandoff"]> | null;
+  let activeL1Memories: ReturnType<AgentCarryStore["listActiveL1Memories"]>;
+  let activeScopedL2: ReturnType<AgentCarryStore["listActiveScopedL2Memories"]>;
+  let recoveryCheckpoint: RecoveryCheckpointRecord | null;
+  let latestScopeCapsule: ReturnType<AgentCarryStore["getLatestScopeCapsule"]> | null;
+
   const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
   try {
     db.exec("BEGIN DEFERRED;");
     try {
       const store = new AgentCarryStore(db);
-      const project = store.getProject(bound.projectId);
-      if (!project) {
+      const foundProject = store.getProject(bound.projectId);
+      if (!foundProject) {
         throw new EntityNotFoundError("project", bound.projectId);
       }
-      const scope = store.getScope(bound.projectId, bound.scopeId);
-      if (!scope) {
+      const foundScope = store.getScope(bound.projectId, bound.scopeId);
+      if (!foundScope) {
         throw new EntityNotFoundError("scope", bound.scopeId);
       }
-      const tasks = store.listTasks(bound.projectId, bound.scopeId);
-      const activeHandoff = store.getActiveHandoff(bound.projectId, bound.scopeId) ?? null;
-      const activeL1Memories = store.listActiveL1Memories(bound.projectId);
-      const activeScopedL2 = store.listActiveScopedL2Memories(bound.projectId);
-      const staticRoutes = discoverStaticRoutePointers(bound.worktreePath);
-
-      // M2 Step 1b: strictly read-only recovery snapshot so live STALE drift always
-      // flips this fingerprint (static quiet state stays `changed: false`).
-      const recoveryCheckpoint: RecoveryCheckpointRecord | null =
-        store.getRecoveryCheckpoint(bound.projectId, bound.scopeId) ?? null;
-      const latestScopeCapsule =
-        store.getLatestScopeCapsule(bound.projectId, bound.scopeId) ?? null;
-      const liveProbe = probeWorktreeRecoveryFingerprint(bound.worktreePath, scope.gitRef, {
-        ...(recoveryCheckpoint !== null ? { checkpointHeadSha: recoveryCheckpoint.gitHeadSha } : {}),
-      });
-      const recoverySnapshot = evaluateRecoverySnapshot({
-        scope,
-        tasks,
-        activeHandoff,
-        checkpoint: recoveryCheckpoint,
-        latestScopeCapsule,
-        liveProbe,
-      });
-
-      const compiled = compilePrimeContext({
-        project,
-        scope,
-        tasks,
-        activeHandoff,
-        l1Memories: activeL1Memories,
-        scopedL2Memories: activeScopedL2,
-        activeScopedL2Count: activeScopedL2.length,
-        targetPaths: boundedPaths,
-        ...(options.focusTaskId !== undefined ? { focusTaskId: options.focusTaskId } : {}),
-        ...(options.includeL2DiscoveryHint !== undefined
-          ? { includeL2DiscoveryHint: options.includeL2DiscoveryHint }
-          : {}),
-        staticRoutes,
-        recoverySnapshot,
-        tokenBudget: options.tokenBudget ?? bound.tokenBudget,
-      });
-
-      const pathsProvided = options.paths !== undefined;
-      const isDefaultLegacyMode =
-        !pathsProvided &&
-        options.tokenBudget === undefined &&
-        options.focusTaskId === undefined &&
-        options.includeL2DiscoveryHint !== false &&
-        activeScopedL2.length === 0;
-      const activeScopedL2ById = new Map(activeScopedL2.map((m) => [m.entryId, m]));
-      const prunedScopedL2 = compiled.prunedItems
-        .filter((item) => item.section === "scoped_l2_rule")
-        .map((item) => ({
-          id: item.itemId,
-          rev: activeScopedL2ById.get(item.itemId)?.revision ?? 0,
-        }));
-      const currentFingerprint = buildStateDigest({
-        projectId: project.projectId,
-        projectRevision: project.revision,
-        scopeId: scope.scopeId,
-        scopeRevision: scope.revision,
-        tasks,
-        activeHandoff,
-        activeL1Memories,
-        staticRoutes,
-        ...(!isDefaultLegacyMode
-          ? {
-              pathsProvided,
-              deliveredScopedL2: compiled.deliveredScopedL2,
-              prunedScopedL2Count: prunedScopedL2.length,
-              prunedScopedL2,
-              activeScopedL2Count: compiled.activeScopedL2Count,
-              unmatchedL2HintShown: compiled.unmatchedL2HintShown,
-              ...(options.focusTaskId !== undefined
-                ? { focusTaskId: options.focusTaskId }
-                : {}),
-              pruningNoticeStyle: compiled.pruningNoticeStyle,
-              effectiveTokenBudget: compiled.tokenBudget,
-            }
-          : {}),
-        recoveryFreshness: recoverySnapshot.freshness,
-        recoveryLiveFingerprint: recoverySnapshot.liveFingerprint,
-        recoveryContentDigest: createHash("sha256")
-          .update(
-            JSON.stringify({
-              freshness: recoverySnapshot.freshness,
-              unknownReason: recoverySnapshot.unknownReason ?? null,
-              staleReasons: recoverySnapshot.staleReasons,
-              previouslyStated: recoverySnapshot.previouslyStated,
-              currentlyProvable: recoverySnapshot.currentlyProvable,
-              unknown: recoverySnapshot.unknown,
-            }),
-            "utf8",
-          )
-          .digest("hex"),
-      });
-
-      const lastKnown = options.lastKnownFingerprint?.trim() || null;
-      const changed = lastKnown === null || lastKnown !== currentFingerprint;
-      return { changed, currentFingerprint, compiled };
+      project = foundProject;
+      scope = foundScope;
+      tasks = store.listTasks(bound.projectId, bound.scopeId);
+      activeHandoff = store.getActiveHandoff(bound.projectId, bound.scopeId) ?? null;
+      activeL1Memories = store.listActiveL1Memories(bound.projectId);
+      activeScopedL2 = store.listActiveScopedL2Memories(bound.projectId);
+      recoveryCheckpoint = store.getRecoveryCheckpoint(bound.projectId, bound.scopeId) ?? null;
+      latestScopeCapsule = store.getLatestScopeCapsule(bound.projectId, bound.scopeId) ?? null;
     } finally {
       try {
         db.exec("ROLLBACK;");
@@ -404,4 +321,95 @@ export function compilePrimeWithDeltaFingerprint(
   } finally {
     db.close();
   }
+
+  // Run read-only filesystem and Git recovery probes outside SQLite read transactions.
+  const staticRoutes = discoverStaticRoutePointers(bound.worktreePath);
+  const liveProbe = probeWorktreeRecoveryFingerprint(bound.worktreePath, scope.gitRef, {
+    ...(recoveryCheckpoint !== null ? { checkpointHeadSha: recoveryCheckpoint.gitHeadSha } : {}),
+  });
+  const recoverySnapshot = evaluateRecoverySnapshot({
+    scope,
+    tasks,
+    activeHandoff,
+    checkpoint: recoveryCheckpoint,
+    latestScopeCapsule,
+    liveProbe,
+  });
+
+  const compiled = compilePrimeContext({
+    project,
+    scope,
+    tasks,
+    activeHandoff,
+    l1Memories: activeL1Memories,
+    scopedL2Memories: activeScopedL2,
+    activeScopedL2Count: activeScopedL2.length,
+    targetPaths: boundedPaths,
+    ...(options.focusTaskId !== undefined ? { focusTaskId: options.focusTaskId } : {}),
+    ...(options.includeL2DiscoveryHint !== undefined
+      ? { includeL2DiscoveryHint: options.includeL2DiscoveryHint }
+      : {}),
+    staticRoutes,
+    recoverySnapshot,
+    tokenBudget: options.tokenBudget ?? bound.tokenBudget,
+  });
+
+  const pathsProvided = options.paths !== undefined;
+  const isDefaultLegacyMode =
+    !pathsProvided &&
+    options.tokenBudget === undefined &&
+    options.focusTaskId === undefined &&
+    options.includeL2DiscoveryHint !== false &&
+    activeScopedL2.length === 0;
+  const activeScopedL2ById = new Map(activeScopedL2.map((m) => [m.entryId, m]));
+  const prunedScopedL2 = compiled.prunedItems
+    .filter((item) => item.section === "scoped_l2_rule")
+    .map((item) => ({
+      id: item.itemId,
+      rev: activeScopedL2ById.get(item.itemId)?.revision ?? 0,
+    }));
+  const currentFingerprint = buildStateDigest({
+    projectId: project.projectId,
+    projectRevision: project.revision,
+    scopeId: scope.scopeId,
+    scopeRevision: scope.revision,
+    tasks,
+    activeHandoff,
+    activeL1Memories,
+    staticRoutes,
+    ...(!isDefaultLegacyMode
+      ? {
+          pathsProvided,
+          deliveredScopedL2: compiled.deliveredScopedL2,
+          prunedScopedL2Count: prunedScopedL2.length,
+          prunedScopedL2,
+          activeScopedL2Count: compiled.activeScopedL2Count,
+          unmatchedL2HintShown: compiled.unmatchedL2HintShown,
+          ...(options.focusTaskId !== undefined
+            ? { focusTaskId: options.focusTaskId }
+            : {}),
+          pruningNoticeStyle: compiled.pruningNoticeStyle,
+          effectiveTokenBudget: compiled.tokenBudget,
+        }
+      : {}),
+    recoveryFreshness: recoverySnapshot.freshness,
+    recoveryLiveFingerprint: recoverySnapshot.liveFingerprint,
+    recoveryContentDigest: createHash("sha256")
+      .update(
+        JSON.stringify({
+          freshness: recoverySnapshot.freshness,
+          unknownReason: recoverySnapshot.unknownReason ?? null,
+          staleReasons: recoverySnapshot.staleReasons,
+          previouslyStated: recoverySnapshot.previouslyStated,
+          currentlyProvable: recoverySnapshot.currentlyProvable,
+          unknown: recoverySnapshot.unknown,
+        }),
+        "utf8",
+      )
+      .digest("hex"),
+  });
+
+  const lastKnown = options.lastKnownFingerprint?.trim() || null;
+  const changed = lastKnown === null || lastKnown !== currentFingerprint;
+  return { changed, currentFingerprint, compiled };
 }

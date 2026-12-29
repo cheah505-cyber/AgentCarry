@@ -25,10 +25,12 @@ import {
   computeBestGlobMatchSpecificity,
   normalizeTargetRelPath,
 } from "../memory/path-glob.js";
-import { collectChangedWorktreePaths } from "../scope/git-scope.js";
+import { selectChangedWorktreePathsFromStatus } from "../scope/git-scope.js";
 import {
+  RECOVERY_PROBE_DEFAULT_TIMEOUT_MS,
   evaluateRecoverySnapshot,
   probeWorktreeRecoveryFingerprint,
+  type DirtyStatusRawSample,
   type PrimeRecoverySnapshot,
 } from "./recovery.js";
 import { resolveBoundScope, type BoundScopeResolution } from "../scope/init.js";
@@ -1341,8 +1343,10 @@ export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult 
   let truncatedPathCount = 0;
   let skippedPathCount = 0;
   let changedPathsDegradedReason: string | undefined;
+  const hasExplicitPaths = Boolean(options.paths && options.paths.length > 0);
+  const useChangedFromProbe = !hasExplicitPaths && Boolean(options.changedPaths);
 
-  if (options.paths && options.paths.length > 0) {
+  if (hasExplicitPaths && options.paths) {
     const deduped = [
       ...new Set(options.paths.map((p, idx) => normalizeTargetRelPath(p, idx))),
     ].sort(compareCodePoint);
@@ -1352,33 +1356,37 @@ export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult 
     } else {
       targetPaths = deduped;
     }
-  } else if (options.changedPaths) {
-    const changed = collectChangedWorktreePaths(bound.worktreePath, maxPaths);
-    targetPaths = changed.paths;
-    truncatedPathCount = changed.truncatedCount;
-    skippedPathCount = changed.skippedCount ?? 0;
-    changedPathsDegradedReason = changed.degradedReason;
   }
+
+  let project: ProjectRecord;
+  let scope: ScopeRecord;
+  let tasks: readonly TaskRecord[];
+  let activeHandoff: HandoffRecord | null;
+  let l1Memories: readonly MemoryEntryRecord[];
+  let activeScopedL2: readonly MemoryEntryRecord[];
+  let pendingApprovalCount = 0;
+  let recoveryCheckpoint: ReturnType<AgentCarryStore["getRecoveryCheckpoint"]> | null;
+  let latestScopeCapsule: ReturnType<AgentCarryStore["getLatestScopeCapsule"]> | null;
 
   const db = openNodeSqliteAdapter(bound.dbPath, { readOnly: true });
   try {
     db.exec("BEGIN DEFERRED;");
     try {
       const store = new AgentCarryStore(db);
-      const project = store.getProject(bound.projectId);
-      if (!project) {
+      const foundProject = store.getProject(bound.projectId);
+      if (!foundProject) {
         throw new EntityNotFoundError("project", bound.projectId);
       }
-      const scope = store.getScope(bound.projectId, bound.scopeId);
-      if (!scope) {
+      const foundScope = store.getScope(bound.projectId, bound.scopeId);
+      if (!foundScope) {
         throw new EntityNotFoundError("scope", bound.scopeId);
       }
-      const tasks = store.listTasks(bound.projectId, bound.scopeId);
-      const activeHandoff = store.getActiveHandoff(bound.projectId, bound.scopeId) ?? null;
-      const l1Memories = store.listActiveL1Memories(bound.projectId);
-      const activeScopedL2 = store.listActiveScopedL2Memories(bound.projectId);
-      const staticRoutes = discoverStaticRoutePointers(bound.worktreePath);
-      let pendingApprovalCount = 0;
+      project = foundProject;
+      scope = foundScope;
+      tasks = store.listTasks(bound.projectId, bound.scopeId);
+      activeHandoff = store.getActiveHandoff(bound.projectId, bound.scopeId) ?? null;
+      l1Memories = store.listActiveL1Memories(bound.projectId);
+      activeScopedL2 = store.listActiveScopedL2Memories(bound.projectId);
       try {
         pendingApprovalCount = store
           .listApprovalRequests(bound.projectId, { all: false })
@@ -1386,47 +1394,8 @@ export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult 
       } catch {
         pendingApprovalCount = 0; // Pre-v9 databases lack approval_requests table.
       }
-
-      // M2 Step 1b: strictly read-only recovery snapshot (zero writes, zero migrations).
-      const recoveryCheckpoint = store.getRecoveryCheckpoint(bound.projectId, bound.scopeId) ?? null;
-      const latestScopeCapsule = store.getLatestScopeCapsule(bound.projectId, bound.scopeId) ?? null;
-      const liveProbe = probeWorktreeRecoveryFingerprint(bound.worktreePath, scope.gitRef, {
-        ...(recoveryCheckpoint !== null ? { checkpointHeadSha: recoveryCheckpoint.gitHeadSha } : {}),
-      });
-      const recoverySnapshot = evaluateRecoverySnapshot({
-        scope,
-        tasks,
-        activeHandoff,
-        checkpoint: recoveryCheckpoint,
-        latestScopeCapsule,
-        liveProbe,
-      });
-
-      return compilePrimeContext({
-        project,
-        scope,
-        tasks,
-        activeHandoff,
-        l1Memories,
-        scopedL2Memories: activeScopedL2,
-        activeScopedL2Count: activeScopedL2.length,
-        targetPaths,
-        ...(options.focusTaskId !== undefined ? { focusTaskId: options.focusTaskId } : {}),
-        ...(options.includeL2DiscoveryHint !== undefined
-          ? { includeL2DiscoveryHint: options.includeL2DiscoveryHint }
-          : {}),
-        ...(options.scopedL2TokenBudget !== undefined
-          ? { scopedL2TokenBudget: options.scopedL2TokenBudget }
-          : {}),
-        ...(truncatedPathCount > 0 ? { truncatedPathCount } : {}),
-        ...(skippedPathCount > 0 ? { skippedPathCount } : {}),
-        ...(changedPathsDegradedReason !== undefined ? { changedPathsDegradedReason } : {}),
-        staticRoutes,
-        recoverySnapshot,
-        pendingApprovalCount,
-        ...(options.extraRedlines !== undefined ? { extraRedlines: options.extraRedlines } : {}),
-        tokenBudget: options.tokenBudget ?? bound.tokenBudget,
-      });
+      recoveryCheckpoint = store.getRecoveryCheckpoint(bound.projectId, bound.scopeId) ?? null;
+      latestScopeCapsule = store.getLatestScopeCapsule(bound.projectId, bound.scopeId) ?? null;
     } finally {
       try {
         db.exec("ROLLBACK;");
@@ -1437,6 +1406,71 @@ export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult 
   } finally {
     db.close();
   }
+
+  // Run read-only filesystem and Git probes outside the SQLite read transaction so slow
+  // filesystems never hold WAL read snapshots across subprocesses.
+  const staticRoutes = discoverStaticRoutePointers(bound.worktreePath);
+  const probeDeadlineMs = performance.now() + RECOVERY_PROBE_DEFAULT_TIMEOUT_MS;
+  const dirtyStatusHolder: { sample: DirtyStatusRawSample | null } = { sample: null };
+  const liveProbe = probeWorktreeRecoveryFingerprint(bound.worktreePath, scope.gitRef, {
+    deadlineMs: probeDeadlineMs,
+    ...(recoveryCheckpoint !== null ? { checkpointHeadSha: recoveryCheckpoint.gitHeadSha } : {}),
+    ...(useChangedFromProbe
+      ? {
+          onDirtyStatusSample: (sample) => {
+            dirtyStatusHolder.sample = sample;
+          },
+        }
+      : {}),
+  });
+
+  if (useChangedFromProbe) {
+    const sample = dirtyStatusHolder.sample;
+    if (sample !== null && sample.ok && sample.raw !== null) {
+      const changed = selectChangedWorktreePathsFromStatus(sample.raw, maxPaths);
+      targetPaths = changed.paths;
+      truncatedPathCount = changed.truncatedCount;
+      skippedPathCount = changed.skippedCount ?? 0;
+    } else {
+      const reason = sample?.failure ?? "probe_timeout";
+      changedPathsDegradedReason = `git status --porcelain failed/timed out: ${reason.slice(0, 120)}`;
+    }
+  }
+
+  const recoverySnapshot = evaluateRecoverySnapshot({
+    scope,
+    tasks,
+    activeHandoff,
+    checkpoint: recoveryCheckpoint,
+    latestScopeCapsule,
+    liveProbe,
+  });
+
+  return compilePrimeContext({
+    project,
+    scope,
+    tasks,
+    activeHandoff,
+    l1Memories,
+    scopedL2Memories: activeScopedL2,
+    activeScopedL2Count: activeScopedL2.length,
+    targetPaths,
+    ...(options.focusTaskId !== undefined ? { focusTaskId: options.focusTaskId } : {}),
+    ...(options.includeL2DiscoveryHint !== undefined
+      ? { includeL2DiscoveryHint: options.includeL2DiscoveryHint }
+      : {}),
+    ...(options.scopedL2TokenBudget !== undefined
+      ? { scopedL2TokenBudget: options.scopedL2TokenBudget }
+      : {}),
+    ...(truncatedPathCount > 0 ? { truncatedPathCount } : {}),
+    ...(skippedPathCount > 0 ? { skippedPathCount } : {}),
+    ...(changedPathsDegradedReason !== undefined ? { changedPathsDegradedReason } : {}),
+    staticRoutes,
+    recoverySnapshot,
+    pendingApprovalCount,
+    ...(options.extraRedlines !== undefined ? { extraRedlines: options.extraRedlines } : {}),
+    tokenBudget: options.tokenBudget ?? bound.tokenBudget,
+  });
 }
 
 function renderScopedL2RulesPageText(args: {

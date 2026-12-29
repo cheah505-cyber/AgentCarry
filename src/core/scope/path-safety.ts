@@ -276,6 +276,85 @@ export interface RegularFileReadResult {
   readonly mode: number;
 }
 
+export interface RegularFileHashResult {
+  readonly contentSha256: string;
+  readonly dev: number;
+  readonly ino: number;
+  readonly size: number;
+  readonly mode: number;
+}
+
+function hashBoundedBytesFromFd(
+  fd: number,
+  filePath: string,
+  maxBytes: number,
+  options: { readonly allowEmpty?: boolean; readonly scratch?: Buffer } = {},
+): RegularFileHashResult {
+  const statBefore = fstatSync(fd);
+  if (!statBefore.isFile()) {
+    throw new UnsafeFileError("INVALID_FILE_TYPE", `Expected a regular file at "${filePath}"`);
+  }
+  if (!options.allowEmpty && statBefore.size === 0) {
+    throw new UnsafeFileError("EMPTY_FILE", `File is empty: "${filePath}"`);
+  }
+  if (statBefore.size > maxBytes) {
+    throw new UnsafeFileError(
+      "FILE_TOO_LARGE",
+      `File "${filePath}" exceeds ${maxBytes} bytes (size=${statBefore.size})`,
+    );
+  }
+
+  const scratch =
+    options.scratch && options.scratch.length > 0
+      ? options.scratch
+      : Buffer.allocUnsafe(64 * 1024);
+  const hash = createHash("sha256");
+  let totalRead = 0;
+
+  while (true) {
+    const remainingAllowed = maxBytes - totalRead + 1;
+    const toRead = Math.min(scratch.length, remainingAllowed);
+    const bytesRead = readSync(fd, scratch, 0, toRead, null);
+    if (bytesRead === 0) {
+      break;
+    }
+    totalRead += bytesRead;
+    if (totalRead > maxBytes) {
+      throw new UnsafeFileError(
+        "FILE_TOO_LARGE",
+        `File "${filePath}" exceeded ${maxBytes} bytes while reading`,
+      );
+    }
+    hash.update(scratch.subarray(0, bytesRead));
+  }
+
+  if (!options.allowEmpty && totalRead === 0) {
+    throw new UnsafeFileError("EMPTY_FILE", `File is empty: "${filePath}"`);
+  }
+
+  const statAfter = fstatSync(fd);
+  if (
+    !statAfter.isFile() ||
+    statAfter.dev !== statBefore.dev ||
+    statAfter.ino !== statBefore.ino ||
+    statAfter.size !== totalRead ||
+    statAfter.mtimeMs !== statBefore.mtimeMs
+  ) {
+    throw new UnsafeFileError(
+      "FILE_MUTATED_DURING_READ",
+      `File "${filePath}" changed while hashing`,
+    );
+  }
+
+  return {
+    contentSha256: hash.digest("hex"),
+    dev: Number(statBefore.dev),
+    ino: Number(statBefore.ino),
+    size: totalRead,
+    mode: statBefore.mode & 0o777,
+  };
+}
+
 function readBoundedBytesFromFd(
   fd: number,
   filePath: string,
@@ -431,6 +510,80 @@ export function readSmallRegularBytesUnderRoot(
       );
     }
     return readBoundedBytesFromFd(fd, expectedPath, maxBytes, options);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function hashRegularFileUnderRoot(
+  authorizedRootPath: string,
+  relativeTarget: string,
+  maxBytes: number,
+  options: {
+    readonly allowEmpty?: boolean;
+    readonly scratch?: Buffer;
+    /** Optional hook used strictly by white-box TOCTOU tests between pre-check and open. */
+    readonly onBeforeOpenForTest?: () => void;
+  } = {},
+): RegularFileHashResult {
+  if (!isAbsolute(authorizedRootPath)) {
+    throw new PathEscapeError(`Authorized root must be absolute: "${authorizedRootPath}"`);
+  }
+  const segments = splitSafeRelativeTarget(relativeTarget);
+  const dirSegments = segments.slice(0, -1);
+  const fileName = segments[segments.length - 1]!;
+  const expectedPath = join(authorizedRootPath, ...segments);
+
+  if (options.onBeforeOpenForTest) {
+    options.onBeforeOpenForTest();
+  }
+
+  if (supportsProcSelfFd()) {
+    const { dirFd } = openPinnedDirectoryOnLinux(authorizedRootPath, dirSegments);
+    try {
+      const fd = openNonBlockingNoFollow(`/proc/self/fd/${dirFd}/${fileName}`);
+      try {
+        const openedCanonicalPath = realpathSync.native(`/proc/self/fd/${fd}`);
+        if (
+          openedCanonicalPath !== expectedPath ||
+          !isPathInsideRoot(openedCanonicalPath, authorizedRootPath)
+        ) {
+          throw new PathEscapeError(
+            `Opened descriptor resolved to "${openedCanonicalPath}", escaping "${expectedPath}"`,
+          );
+        }
+        return hashBoundedBytesFromFd(fd, expectedPath, maxBytes, options);
+      } finally {
+        closeSync(fd);
+      }
+    } finally {
+      closeSync(dirFd);
+    }
+  }
+
+  // Portable fallback for non-Linux platforms without `/proc/self/fd`.
+  if (lstatSync(authorizedRootPath).isSymbolicLink()) {
+    throw new PathEscapeError(
+      `Refusing to read through symlinked authorized root "${authorizedRootPath}"`,
+    );
+  }
+  assertNoSymlinkSegments(authorizedRootPath, relativeTarget);
+  const fd = openNonBlockingNoFollow(expectedPath);
+  try {
+    const fdStat = fstatSync(fd);
+    if (lstatSync(authorizedRootPath).isSymbolicLink()) {
+      throw new PathEscapeError(
+        `Authorized root "${authorizedRootPath}" was swapped to a symlink during open`,
+      );
+    }
+    assertNoSymlinkSegments(authorizedRootPath, relativeTarget);
+    const pathStat = lstatSync(expectedPath);
+    if (pathStat.dev !== fdStat.dev || pathStat.ino !== fdStat.ino) {
+      throw new PathEscapeError(
+        `Path "${expectedPath}" changed inode during open (possible ancestor swap)`,
+      );
+    }
+    return hashBoundedBytesFromFd(fd, expectedPath, maxBytes, options);
   } finally {
     closeSync(fd);
   }

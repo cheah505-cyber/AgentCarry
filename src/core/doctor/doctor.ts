@@ -46,7 +46,7 @@ export interface WorkspaceRepoStatus {
   readonly name: string;
   readonly path: string;
   readonly branch: string;
-  readonly dirtyCount: number;
+  readonly dirtyCount: number | null;
   readonly ahead: number | null;
   readonly behind: number | null;
   readonly hasUpstream: boolean;
@@ -122,13 +122,22 @@ function readRepoFileSafe(repoRoot: string, relPath: string): string | null {
   }
 }
 
-function runReadOnlyGit(cwd: string, args: readonly string[]): string | null {
+const GIT_DOCTOR_SMALL_MAX_BUFFER = 64 * 1024;
+const GIT_DOCTOR_STATUS_MAX_BUFFER = 32 * 1024 * 1024;
+
+function runReadOnlyGit(
+  cwd: string,
+  args: readonly string[],
+  maxBuffer = GIT_DOCTOR_SMALL_MAX_BUFFER,
+): string | null {
   try {
-    return execFileSync("git", ["-c", "core.fsmonitor=false", ...args], {
+    return execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "gc.auto=0", ...args], {
       cwd,
       encoding: "utf8",
       env: buildSanitizedGitEnv(),
       timeout: GIT_DOCTOR_TIMEOUT_MS,
+      killSignal: "SIGKILL",
+      maxBuffer,
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
   } catch {
@@ -188,21 +197,27 @@ function probeWorkspaceRepos(
       continue;
     }
     const branch =
-      runReadOnlyGit(candidate, ["rev-parse", "--abbrev-ref", "HEAD"]) ?? "DETACHED";
-    const statusRaw = runReadOnlyGit(candidate, ["status", "--porcelain=v1"]);
+      runReadOnlyGit(candidate, ["rev-parse", "--abbrev-ref", "HEAD"]) ?? "UNKNOWN";
+    const statusRaw = runReadOnlyGit(
+      candidate,
+      ["status", "--porcelain=v1"],
+      GIT_DOCTOR_STATUS_MAX_BUFFER,
+    );
     if (statusRaw === null) {
       findings.push({
         ruleId: "WS-01",
-        severity: "warn",
+        severity: "error",
         title: `Workspace repo "${entry.name}" git status probe failed`,
         detail: `Could not read git status for "${candidate}" (dirty state unknown).`,
         path: candidate,
       });
     }
-    const dirtyCount =
-      statusRaw && statusRaw.length > 0
-        ? statusRaw.split(/\r?\n/).filter((l) => l.length > 0).length
-        : 0;
+    const dirtyCount: number | null =
+      statusRaw === null
+        ? null
+        : statusRaw.length > 0
+          ? statusRaw.split(/\r?\n/).filter((l) => l.length > 0).length
+          : 0;
     const revCounts = runReadOnlyGit(candidate, [
       "rev-list",
       "--left-right",
@@ -278,7 +293,7 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
   const workspaceRepos = workspaceDir ? probeWorkspaceRepos(workspaceDir, findings) : [];
   if (workspaceDir) {
     for (const repo of workspaceRepos) {
-      if (repo.dirtyCount > 0) {
+      if (repo.dirtyCount !== null && repo.dirtyCount > 0) {
         findings.push({
           ruleId: "WS-01",
           severity: "warn",
@@ -288,7 +303,15 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
           remediation: `Inspect "git -C ${repo.path} status -sb" before switching projects.`,
         });
       }
-      if (!repo.hasUpstream) {
+      if (repo.branch === "UNKNOWN") {
+        findings.push({
+          ruleId: "WS-02",
+          severity: "warn",
+          title: `Workspace repo "${repo.name}" branch probe failed`,
+          detail: `Could not determine current branch or upstream sync state for "${repo.path}".`,
+          path: repo.path,
+        });
+      } else if (!repo.hasUpstream) {
         findings.push({
           ruleId: "WS-02",
           severity: "info",

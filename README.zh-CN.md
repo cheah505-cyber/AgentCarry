@@ -74,7 +74,7 @@ flowchart LR
 ## 环境要求
 
 - **Node.js `>= 24.0.0`**（选用稳定的内置 `node:sqlite` 与在线备份能力，无需 C++ 编译工具链）
-- **Git**
+- **Git `>= 2.31`**（`rev-parse --path-format=absolute` 所需）
 - **平台实测状态**：**`v1.5.0`** 已在 GitHub Actions CI 覆盖 **Linux / macOS / Windows** 全三平台通过（Node 24，3/3 PASS），并完成 Step 7 真模型 `four-cell --strict` PASS（**48** 次真实模型实测，`0/16` 回归；Windows 按设计跳过 POSIX 专用 PTY 用例）。
 
 ---

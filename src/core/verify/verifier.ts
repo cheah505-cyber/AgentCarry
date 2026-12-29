@@ -1,10 +1,11 @@
+import { isUtf8 } from "node:buffer";
 import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readlinkSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { buildSanitizedGitEnv, parsePorcelainZ as parseSharedPorcelainZ } from "../scope/git-scope.js";
+import { buildSanitizedGitEnv } from "../scope/git-scope.js";
 import { getManifestRelativePath, readExistingManifest } from "../scope/manifest.js";
 import {
   OUTPUT_REDACTED_FALLBACK,
@@ -12,12 +13,14 @@ import {
   scanTextForSecrets,
 } from "../../security/index.js";
 import {
+  PathEscapeError,
   UnsafeFileError,
   assertNoSymlinkSegments,
-  readSmallRegularBytesUnderRoot,
+  hashRegularFileUnderRoot,
 } from "../scope/path-safety.js";
 import {
   VerificationGateError,
+  assertCanonicalSnapshotRelPath,
   findUnexpectedDirtyProtectedPaths,
   normalizePosixRelPath,
   validateAcceptanceCommand,
@@ -26,6 +29,12 @@ import {
 } from "./policy.js";
 
 const GIT_SNAPSHOT_TIMEOUT_MS = 10_000;
+const SNAPSHOT_WORK_DEADLINE_MS = 20_000;
+const GIT_SMALL_MAX_BUFFER = 64 * 1024;
+const GIT_STATUS_MAX_BUFFER = 32 * 1024 * 1024;
+const GIT_DIFF_BINARY_MAX_BUFFER = 64 * 1024 * 1024;
+const GIT_LS_FILES_MAX_BUFFER = 128 * 1024 * 1024;
+const MAX_FLAGGED_INDEX_SAMPLE = 16;
 const DEFAULT_VERIFY_TIMEOUT_MS = 120_000;
 const MAX_VERIFY_OUTPUT_BYTES = 4 * 1024 * 1024;
 const MAX_OUTPUT_SNIPPET_BYTES = 1024;
@@ -33,13 +42,16 @@ const MAX_VERIFY_DISPLAY_LINES = 60;
 const MAX_VERIFY_DISPLAY_BYTES = 4096;
 const OUTPUT_TRUNCATION_MARKER = "\n...(truncated)\n";
 const MIN_SECTION_BODY_BYTES = 16;
-const MAX_CONFIG_HASH_BYTES = 1024 * 1024;
+const MAX_CONFIG_HASH_BYTES = 32 * 1024 * 1024;
 const MAX_SINGLE_FINGERPRINT_FILE_BYTES = 4 * 1024 * 1024;
 const MAX_TOTAL_FINGERPRINT_BYTES = 32 * 1024 * 1024;
 const MAX_SUBMODULE_RECURSION_DEPTH = 8;
 const MAX_INPUT_CLOSURE_DIR_DEPTH = 16;
 const MAX_INPUT_CLOSURE_FILES = 2048;
 const RUNTIME_PROBE_TIMEOUT_MS = 3_000;
+const SNAPSHOT_SCRATCH_BYTES = 64 * 1024;
+
+const VALID_INDEX_MODES: ReadonlySet<string> = new Set(["100644", "100755", "120000", "160000"]);
 
 /** Non-Node & multi-ecosystem lockfiles automatically hashed when present ([VERIFY-02]). */
 const ECOSYSTEM_LOCKFILE_PATHS: readonly string[] = [
@@ -110,33 +122,60 @@ function sha256Text(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex");
 }
 
-function runGitBuffer(worktreePath: string, args: readonly string[]): Buffer {
-  return execFileSync("git", ["-c", "core.fsmonitor=false", ...args], {
+interface SnapshotWorkBudget {
+  remainingBytes: number;
+  readonly scratch: Buffer;
+  readonly deadlineMs: number;
+}
+
+function assertSnapshotDeadline(budget: SnapshotWorkBudget): void {
+  if (performance.now() >= budget.deadlineMs) {
+    throw new VerificationGateError(
+      "VERIFICATION_SNAPSHOT_REJECTED",
+      "Refusing worktree snapshot: snapshot computation exceeded time budget.",
+      { snapshotFailureReason: "SNAPSHOT_DEADLINE_EXCEEDED" },
+    );
+  }
+}
+
+function runGitBuffer(
+  worktreePath: string,
+  args: readonly string[],
+  maxBuffer = GIT_SMALL_MAX_BUFFER,
+): Buffer {
+  return execFileSync("git", ["-c", "core.fsmonitor=false", "-c", "gc.auto=0", ...args], {
     cwd: worktreePath,
     env: buildSanitizedGitEnv(),
     timeout: GIT_SNAPSHOT_TIMEOUT_MS,
-    maxBuffer: 16 * 1024 * 1024,
+    killSignal: "SIGKILL",
+    maxBuffer,
     stdio: ["ignore", "pipe", "pipe"],
   });
 }
 
 function tryRunGitUtf8(worktreePath: string, args: readonly string[]): string | null {
   try {
-    return runGitBuffer(worktreePath, args).toString("utf8").replace(/\r?\n$/, "");
+    return runGitBuffer(worktreePath, args, GIT_SMALL_MAX_BUFFER)
+      .toString("utf8")
+      .replace(/\r?\n$/, "");
   } catch {
     return null;
   }
 }
 
-function readOptionalConfigDigest(worktreePath: string, relativePath: string): string {
+function readOptionalConfigDigest(
+  worktreePath: string,
+  relativePath: string,
+  scratch?: Buffer,
+): string {
   try {
-    const read = readSmallRegularBytesUnderRoot(
+    const hashed = hashRegularFileUnderRoot(
       worktreePath,
       relativePath,
       MAX_CONFIG_HASH_BYTES,
-      { allowEmpty: true },
+      { allowEmpty: true, ...(scratch ? { scratch } : {}) },
     );
-    return read.contentSha256;
+    return hashed.contentSha256;
   } catch (error) {
     if ((error as NodeJS.ErrnoException)?.code === "ENOENT") {
       return "ABSENT";
@@ -145,50 +184,256 @@ function readOptionalConfigDigest(worktreePath: string, relativePath: string): s
   }
 }
 
-/**
- * Detects tracked files hidden from `git status` via `git update-index --assume-unchanged`
- * (lowercase tag in `git ls-files -v`) or `--skip-worktree` (`S` tag) and fails closed.
- */
-function assertNoHiddenGitIndexFlags(worktreePath: string): void {
-  const raw = runGitBuffer(worktreePath, ["ls-files", "-v", "-z"]);
-  if (raw.length === 0) {
-    return;
-  }
-  const flagged: string[] = [];
-  for (const token of raw.toString("utf8").split("\0")) {
-    if (token.length < 3 || token[1] !== " ") {
-      continue;
-    }
-    const tag = token[0]!;
-    // Uppercase H/M/R/C/K are normal; lowercase letters denote assume-unchanged, 'S' denotes skip-worktree.
-    if (tag === "S" || (tag >= "a" && tag <= "z")) {
-      flagged.push(`${tag}:${token.slice(2)}`);
-    }
-  }
-  if (flagged.length > 0) {
+function decodeStrictUtf8SnapshotPath(
+  pathBytes: Buffer,
+  options: { readonly allowTrailingSlash?: boolean } = {},
+): string {
+  if (pathBytes.length === 0 || !isUtf8(pathBytes)) {
     throw new VerificationGateError(
-      "GIT_INDEX_FLAGGED_PATHS",
-      `Refusing snapshot: Git index has ${flagged.length} assume-unchanged or skip-worktree flagged path(s). Clear hidden index flags before retrying.`,
-      { flaggedPathCount: flagged.length, flaggedPaths: flagged },
+      "VERIFICATION_SNAPSHOT_REJECTED",
+      "Refusing worktree snapshot: non-UTF-8 or empty path reported by Git.",
+      { snapshotFailureReason: "NON_UTF8_PATH" },
     );
   }
+  return assertCanonicalSnapshotRelPath(pathBytes.toString("utf8"), options);
+}
+
+function isLowerHexAscii(buf: Buffer, start: number, end: number): boolean {
+  for (let i = start; i < end; i += 1) {
+    const b = buf[i]!;
+    const isDigit = b >= 0x30 && b <= 0x39;
+    const isHexLower = b >= 0x61 && b <= 0x66;
+    if (!isDigit && !isHexLower) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export interface ParsedGitIndexInspection {
+  readonly flaggedPathCount: number;
+  readonly flaggedPathsSample: readonly string[];
+  readonly gitlinks: readonly { readonly path: string; readonly gitlinkSha: string }[];
+}
+
+/**
+ * Parses `git ls-files -v --stage -z` directly over the raw NUL-delimited Buffer
+ * without allocating O(N) path strings on clean entries. Fails closed on truncated
+ * output, malformed headers, unknown tags, or unmerged gitlink conflicts.
+ */
+export function parseLsFilesVerboseStageZ(raw: Buffer): ParsedGitIndexInspection {
+  if (raw.length === 0) {
+    return { flaggedPathCount: 0, flaggedPathsSample: [], gitlinks: [] };
+  }
+  if (raw[raw.length - 1] !== 0x00) {
+    throw new VerificationGateError(
+      "VERIFICATION_SNAPSHOT_REJECTED",
+      "Refusing snapshot: truncated NUL-delimited Git index listing.",
+      { snapshotFailureReason: "TRUNCATED_INDEX_OUTPUT" },
+    );
+  }
+
+  let flaggedPathCount = 0;
+  const flaggedPathsSample: string[] = [];
+  const gitlinksByPath = new Map<string, string>();
+
+  let pos = 0;
+  while (pos < raw.length) {
+    const end = raw.indexOf(0x00, pos);
+    if (end === -1 || end === pos) {
+      throw new VerificationGateError(
+        "VERIFICATION_SNAPSHOT_REJECTED",
+        "Refusing snapshot: malformed or empty record in Git index listing.",
+        { snapshotFailureReason: "MALFORMED_INDEX_RECORD" },
+      );
+    }
+
+    const tabIdx = raw.indexOf(0x09, pos);
+    if (tabIdx <= pos || tabIdx >= end - 1) {
+      throw new VerificationGateError(
+        "VERIFICATION_SNAPSHOT_REJECTED",
+        "Refusing snapshot: missing tab delimiter or path in Git index listing.",
+        { snapshotFailureReason: "MALFORMED_INDEX_RECORD" },
+      );
+    }
+
+    // Format: <tag> <6-digit-mode> <40|64-hex-oid> <stage>\t<raw-path>\0
+    const tagByte = raw[pos]!;
+    const isValidTag =
+      tagByte === 0x48 || // H
+      tagByte === 0x4d || // M
+      tagByte === 0x53 || // S
+      tagByte === 0x68 || // h
+      tagByte === 0x6d || // m
+      tagByte === 0x73; // s
+    if (!isValidTag || tabIdx < pos + 11 || raw[pos + 1] !== 0x20 || raw[pos + 8] !== 0x20) {
+      throw new VerificationGateError(
+        "VERIFICATION_SNAPSHOT_REJECTED",
+        "Refusing snapshot: unrecognized tag or header format in Git index listing.",
+        { snapshotFailureReason: "MALFORMED_INDEX_RECORD" },
+      );
+    }
+
+    const modeStr = raw.subarray(pos + 2, pos + 8).toString("ascii");
+    if (!VALID_INDEX_MODES.has(modeStr)) {
+      throw new VerificationGateError(
+        "VERIFICATION_SNAPSHOT_REJECTED",
+        "Refusing snapshot: unrecognized file mode in Git index listing.",
+        { snapshotFailureReason: "MALFORMED_INDEX_RECORD" },
+      );
+    }
+
+    const sp3 = raw.indexOf(0x20, pos + 9);
+    const oidLen = sp3 - (pos + 9);
+    if (
+      sp3 <= pos + 9 ||
+      sp3 >= tabIdx ||
+      (oidLen !== 40 && oidLen !== 64) ||
+      !isLowerHexAscii(raw, pos + 9, sp3) ||
+      tabIdx !== sp3 + 2
+    ) {
+      throw new VerificationGateError(
+        "VERIFICATION_SNAPSHOT_REJECTED",
+        "Refusing snapshot: invalid object ID or stage column in Git index listing.",
+        { snapshotFailureReason: "MALFORMED_INDEX_RECORD" },
+      );
+    }
+
+    const stageByte = raw[sp3 + 1]!;
+    if (stageByte < 0x30 || stageByte > 0x33) {
+      throw new VerificationGateError(
+        "VERIFICATION_SNAPSHOT_REJECTED",
+        "Refusing snapshot: invalid merge stage value in Git index listing.",
+        { snapshotFailureReason: "MALFORMED_INDEX_RECORD" },
+      );
+    }
+
+    const isHiddenFlag = tagByte === 0x53 || (tagByte >= 0x61 && tagByte <= 0x7a);
+    if (isHiddenFlag) {
+      flaggedPathCount += 1;
+      if (flaggedPathsSample.length < MAX_FLAGGED_INDEX_SAMPLE) {
+        const pathBytes = raw.subarray(tabIdx + 1, end);
+        const safePath = isUtf8(pathBytes) ? pathBytes.toString("utf8") : "[non-utf8-path]";
+        flaggedPathsSample.push(`${String.fromCharCode(tagByte)}:${safePath}`);
+      }
+    }
+
+    if (modeStr === "160000") {
+      if (stageByte !== 0x30) {
+        throw new VerificationGateError(
+          "VERIFICATION_SNAPSHOT_REJECTED",
+          "Refusing snapshot: unmerged Git submodule/gitlink conflict detected in index. Resolve the conflict before retrying.",
+          { snapshotFailureReason: "UNMERGED_GITLINK" },
+        );
+      }
+      const relPath = decodeStrictUtf8SnapshotPath(raw.subarray(tabIdx + 1, end));
+      const gitlinkSha = raw.subarray(pos + 9, sp3).toString("ascii");
+      if (gitlinksByPath.has(relPath)) {
+        throw new VerificationGateError(
+          "VERIFICATION_SNAPSHOT_REJECTED",
+          "Refusing snapshot: duplicate gitlink entry detected in Git index.",
+          { snapshotFailureReason: "DUPLICATE_GITLINK" },
+        );
+      }
+      gitlinksByPath.set(relPath, gitlinkSha);
+    }
+
+    pos = end + 1;
+  }
+
+  const gitlinks = [...gitlinksByPath.entries()]
+    .map(([path, gitlinkSha]) => ({ path, gitlinkSha }))
+    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
+
+  return {
+    flaggedPathCount,
+    flaggedPathsSample,
+    gitlinks,
+  };
+}
+
+/**
+ * Inspects the Git index in a single pass (`git ls-files -v --stage -z`), failing closed
+ * on hidden index flags (`assume-unchanged` / `skip-worktree`) or unmerged gitlinks, and
+ * returning sorted tracked gitlinks.
+ */
+function inspectGitIndexAndGitlinks(
+  worktreePath: string,
+): Array<{ readonly path: string; readonly gitlinkSha: string }> {
+  const raw = runGitBuffer(
+    worktreePath,
+    ["ls-files", "-v", "--stage", "-z"],
+    GIT_LS_FILES_MAX_BUFFER,
+  );
+  const parsed = parseLsFilesVerboseStageZ(raw);
+  if (parsed.flaggedPathCount > 0) {
+    throw new VerificationGateError(
+      "GIT_INDEX_FLAGGED_PATHS",
+      `Refusing snapshot: Git index has ${parsed.flaggedPathCount} assume-unchanged or skip-worktree flagged path(s). Clear hidden index flags before retrying.`,
+      { flaggedPathCount: parsed.flaggedPathCount, flaggedPaths: parsed.flaggedPathsSample },
+    );
+  }
+  return [...parsed.gitlinks];
 }
 
 function parsePorcelainZ(raw: Buffer): Array<{ readonly status: string; readonly path: string }> {
-  return parseSharedPorcelainZ(raw)
-    .map((entry) => ({
-      status: entry.status,
-      path: normalizePosixRelPath(entry.path),
-    }))
-    .filter((entry) => entry.path.length > 0);
+  if (raw.length === 0) {
+    return [];
+  }
+  if (raw[raw.length - 1] !== 0x00) {
+    throw new VerificationGateError(
+      "VERIFICATION_SNAPSHOT_REJECTED",
+      "Refusing snapshot: truncated NUL-delimited git status output.",
+      { snapshotFailureReason: "TRUNCATED_STATUS_OUTPUT" },
+    );
+  }
+
+  const results: Array<{ readonly status: string; readonly path: string }> = [];
+  let pos = 0;
+  while (pos < raw.length) {
+    const end = raw.indexOf(0x00, pos);
+    if (end === -1 || end - pos < 4 || raw[pos + 2] !== 0x20) {
+      throw new VerificationGateError(
+        "VERIFICATION_SNAPSHOT_REJECTED",
+        "Refusing snapshot: malformed record in git status porcelain output.",
+        { snapshotFailureReason: "MALFORMED_STATUS_RECORD" },
+      );
+    }
+    const status = raw.subarray(pos, pos + 2).toString("ascii");
+    const primary = decodeStrictUtf8SnapshotPath(raw.subarray(pos + 3, end), {
+      allowTrailingSlash: true,
+    });
+    results.push({ status, path: primary });
+    pos = end + 1;
+
+    if (status[0] === "R" || status[0] === "C" || status[1] === "R" || status[1] === "C") {
+      const origEnd = raw.indexOf(0x00, pos);
+      if (origEnd === -1 || origEnd === pos) {
+        throw new VerificationGateError(
+          "VERIFICATION_SNAPSHOT_REJECTED",
+          "Refusing snapshot: missing rename/copy source path in git status porcelain output.",
+          { snapshotFailureReason: "MALFORMED_STATUS_RECORD" },
+        );
+      }
+      const orig = decodeStrictUtf8SnapshotPath(raw.subarray(pos, origEnd), {
+        allowTrailingSlash: true,
+      });
+      pos = origEnd + 1;
+      if (orig !== primary) {
+        results.push({ status: `${status}:orig`, path: orig });
+      }
+    }
+  }
+  return results;
 }
 
 function fingerprintWorktreePath(
   worktreePath: string,
   relPath: string,
   status: string,
-  budget: { remainingBytes: number },
+  budget: SnapshotWorkBudget,
 ): DirtyFileFingerprint {
+  assertSnapshotDeadline(budget);
   const absPath = join(worktreePath, relPath);
   let stat;
   try {
@@ -201,8 +446,8 @@ function fingerprintWorktreePath(
   }
 
   if (stat.isSymbolicLink()) {
-    const target = readlinkSync(absPath, "utf8");
-    return { path: relPath, status, kind: "symlink", digest: sha256Text(target) };
+    const rawTarget = readlinkSync(absPath, { encoding: "buffer" });
+    return { path: relPath, status, kind: "symlink", digest: sha256Buffer(rawTarget) };
   }
   if (stat.isDirectory()) {
     return { path: relPath, status, kind: "dir", digest: "DIR" };
@@ -215,46 +460,19 @@ function fingerprintWorktreePath(
         `Cumulative dirty file size exceeds ${MAX_TOTAL_FINGERPRINT_BYTES} bytes at "${relPath}"`,
       );
     }
-    // Uses kernel-pinned O_NOFOLLOW | O_NONBLOCK bounded reads to prevent FIFO hangs & OOM.
-    const read = readSmallRegularBytesUnderRoot(worktreePath, relPath, maxForThisFile, {
+    // Uses kernel-pinned O_NOFOLLOW | O_NONBLOCK streaming 64 KiB hashing to prevent FIFO hangs & OOM.
+    const hashed = hashRegularFileUnderRoot(worktreePath, relPath, maxForThisFile, {
       allowEmpty: true,
+      scratch: budget.scratch,
     });
-    budget.remainingBytes -= read.size;
-    return { path: relPath, status, kind: "file", digest: read.contentSha256 };
+    budget.remainingBytes -= hashed.size;
+    return { path: relPath, status, kind: "file", digest: hashed.contentSha256 };
   }
   // Fail closed on FIFOs, sockets, or device nodes sitting in dirty paths.
   throw new UnsafeFileError(
     "INVALID_FILE_TYPE",
     `Unsupported non-regular file in worktree snapshot: "${relPath}"`,
   );
-}
-
-function listTrackedGitlinks(
-  worktreePath: string,
-): Array<{ readonly path: string; readonly gitlinkSha: string }> {
-  const raw = runGitBuffer(worktreePath, ["ls-files", "--stage", "-z"]);
-  if (raw.length === 0) {
-    return [];
-  }
-  const byPath = new Map<string, string>();
-  for (const record of raw.toString("utf8").split("\0")) {
-    if (!record.startsWith("160000 ")) {
-      continue;
-    }
-    const tabIdx = record.indexOf("\t");
-    if (tabIdx <= 7) {
-      continue;
-    }
-    const metaParts = record.slice(0, tabIdx).split(" ");
-    const gitlinkSha = metaParts[1] ?? "";
-    const relPath = normalizePosixRelPath(record.slice(tabIdx + 1));
-    if (relPath.length > 0 && gitlinkSha.length > 0) {
-      byPath.set(relPath, gitlinkSha);
-    }
-  }
-  return [...byPath.entries()]
-    .map(([path, gitlinkSha]) => ({ path, gitlinkSha }))
-    .sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
 }
 
 function resolveSubmoduleGitRef(submodulePath: string, headSha: string): string {
@@ -265,14 +483,18 @@ function resolveSubmoduleGitRef(submodulePath: string, headSha: string): string 
   return `detached:${headSha}`;
 }
 
-function readEcosystemLockDigests(worktreePath: string): Record<string, string> {
+function readEcosystemLockDigests(
+  worktreePath: string,
+  budget: SnapshotWorkBudget,
+): Record<string, string> {
   const digests: Record<string, string> = {};
   for (const relPath of ECOSYSTEM_LOCKFILE_PATHS) {
+    assertSnapshotDeadline(budget);
     const absPath = join(worktreePath, relPath);
     if (!existsSync(absPath)) {
       continue;
     }
-    const digest = readOptionalConfigDigest(worktreePath, relPath);
+    const digest = readOptionalConfigDigest(worktreePath, relPath, budget.scratch);
     if (digest !== "ABSENT") {
       digests[relPath] = digest;
     }
@@ -283,12 +505,13 @@ function readEcosystemLockDigests(worktreePath: string): Record<string, string> 
 function fingerprintDirectoryClosure(
   worktreePath: string,
   relDir: string,
-  budget: { remainingBytes: number },
+  budget: SnapshotWorkBudget,
 ): string {
   const entries: Array<{ readonly path: string; readonly kind: "file" | "symlink"; readonly digest: string }> = [];
   let fileCount = 0;
 
   function walk(currentRel: string, depth: number): void {
+    assertSnapshotDeadline(budget);
     if (depth > MAX_INPUT_CLOSURE_DIR_DEPTH) {
       throw new UnsafeFileError(
         "INVALID_FILE_TYPE",
@@ -298,6 +521,7 @@ function fingerprintDirectoryClosure(
     const currentAbs = assertNoSymlinkSegments(worktreePath, currentRel);
     const names = readdirSync(currentAbs).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
     for (const name of names) {
+      assertSnapshotDeadline(budget);
       if (name === ".git") {
         continue;
       }
@@ -312,7 +536,11 @@ function fingerprintDirectoryClosure(
             `Input closure directory "${relDir}" exceeds ${MAX_INPUT_CLOSURE_FILES} files`,
           );
         }
-        entries.push({ path: childRel, kind: "symlink", digest: sha256Text(readlinkSync(childAbs, "utf8")) });
+        entries.push({
+          path: childRel,
+          kind: "symlink",
+          digest: sha256Buffer(readlinkSync(childAbs, { encoding: "buffer" })),
+        });
       } else if (stat.isDirectory()) {
         walk(childRel, depth + 1);
       } else if (stat.isFile()) {
@@ -330,11 +558,12 @@ function fingerprintDirectoryClosure(
             `Cumulative snapshot size exceeds ${MAX_TOTAL_FINGERPRINT_BYTES} bytes at "${childRel}"`,
           );
         }
-        const read = readSmallRegularBytesUnderRoot(worktreePath, childRel, maxForThisFile, {
+        const hashed = hashRegularFileUnderRoot(worktreePath, childRel, maxForThisFile, {
           allowEmpty: true,
+          scratch: budget.scratch,
         });
-        budget.remainingBytes -= read.size;
-        entries.push({ path: childRel, kind: "file", digest: read.contentSha256 });
+        budget.remainingBytes -= hashed.size;
+        entries.push({ path: childRel, kind: "file", digest: hashed.contentSha256 });
       } else {
         throw new UnsafeFileError(
           "INVALID_FILE_TYPE",
@@ -351,10 +580,11 @@ function fingerprintDirectoryClosure(
 function fingerprintManifestInputClosure(
   worktreePath: string,
   inputPaths: readonly string[],
-  budget: { remainingBytes: number },
+  budget: SnapshotWorkBudget,
 ): InputClosureEntry[] {
   const results: InputClosureEntry[] = [];
   for (const relPath of inputPaths) {
+    assertSnapshotDeadline(budget);
     const absPath = assertNoSymlinkSegments(worktreePath, relPath);
     let stat;
     try {
@@ -381,11 +611,12 @@ function fingerprintManifestInputClosure(
         );
       }
       // Only SHA-256 digest is stored — raw file contents (e.g. .env) never leave the hash function.
-      const read = readSmallRegularBytesUnderRoot(worktreePath, relPath, maxForThisFile, {
+      const hashed = hashRegularFileUnderRoot(worktreePath, relPath, maxForThisFile, {
         allowEmpty: true,
+        scratch: budget.scratch,
       });
-      budget.remainingBytes -= read.size;
-      results.push({ path: relPath, kind: "file", digest: read.contentSha256 });
+      budget.remainingBytes -= hashed.size;
+      results.push({ path: relPath, kind: "file", digest: hashed.contentSha256 });
     } else {
       throw new UnsafeFileError(
         "INVALID_FILE_TYPE",
@@ -429,8 +660,9 @@ function computeWorktreeContentSnapshotInternal(
   worktreePath: string,
   gitRef: string,
   depth: number,
-  budget: { remainingBytes: number },
+  budget: SnapshotWorkBudget,
 ): WorktreeContentSnapshot {
+  assertSnapshotDeadline(budget);
   if (depth > MAX_SUBMODULE_RECURSION_DEPTH) {
     throw new UnsafeFileError(
       "INVALID_FILE_TYPE",
@@ -438,15 +670,14 @@ function computeWorktreeContentSnapshotInternal(
     );
   }
 
-  assertNoHiddenGitIndexFlags(worktreePath);
+  const gitlinks = inspectGitIndexAndGitlinks(worktreePath);
 
   const gitHeadSha = readLiveGitHeadSha(worktreePath);
-  const porcelainRaw = runGitBuffer(worktreePath, [
-    "status",
-    "--porcelain=v1",
-    "-z",
-    "--untracked-files=all",
-  ]);
+  const porcelainRaw = runGitBuffer(
+    worktreePath,
+    ["status", "--porcelain=v1", "-z", "--untracked-files=all"],
+    GIT_STATUS_MAX_BUFFER,
+  );
   const parsed = parsePorcelainZ(porcelainRaw);
 
   const dirtyEntries = parsed
@@ -463,9 +694,9 @@ function computeWorktreeContentSnapshotInternal(
     a < b ? -1 : a > b ? 1 : 0,
   );
 
-  const gitlinks = listTrackedGitlinks(worktreePath);
   const submoduleEntries: SubmoduleSnapshotEntry[] = [];
   for (const link of gitlinks) {
+    assertSnapshotDeadline(budget);
     const subAbsPath = assertNoSymlinkSegments(worktreePath, link.path);
     const subGitMarker = join(subAbsPath, ".git");
     if (!existsSync(subAbsPath) || !existsSync(subGitMarker)) {
@@ -490,19 +721,34 @@ function computeWorktreeContentSnapshotInternal(
     });
   }
 
+  assertSnapshotDeadline(budget);
   const stagedDiffSha256 = sha256Buffer(
-    runGitBuffer(worktreePath, ["diff", "--no-ext-diff", "--no-color", "--binary", "--staged"]),
+    runGitBuffer(
+      worktreePath,
+      ["diff", "--no-ext-diff", "--no-color", "--binary", "--staged"],
+      GIT_DIFF_BINARY_MAX_BUFFER,
+    ),
   );
+  assertSnapshotDeadline(budget);
   const worktreeDiffSha256 = sha256Buffer(
-    runGitBuffer(worktreePath, ["diff", "--no-ext-diff", "--no-color", "--binary"]),
+    runGitBuffer(
+      worktreePath,
+      ["diff", "--no-ext-diff", "--no-color", "--binary"],
+      GIT_DIFF_BINARY_MAX_BUFFER,
+    ),
   );
-  const manifestDigest = readOptionalConfigDigest(worktreePath, getManifestRelativePath());
-  const packageJsonDigest = readOptionalConfigDigest(worktreePath, "package.json");
+  const manifestDigest = readOptionalConfigDigest(
+    worktreePath,
+    getManifestRelativePath(),
+    budget.scratch,
+  );
+  const packageJsonDigest = readOptionalConfigDigest(worktreePath, "package.json", budget.scratch);
   const nodeModulesLockDigest = readOptionalConfigDigest(
     worktreePath,
     "node_modules/.package-lock.json",
+    budget.scratch,
   );
-  const ecosystemLockDigests = readEcosystemLockDigests(worktreePath);
+  const ecosystemLockDigests = readEcosystemLockDigests(worktreePath, budget);
 
   let inputClosureEntries: InputClosureEntry[] = [];
   let runtimeDigests: Record<string, string> = {};
@@ -561,6 +807,51 @@ function computeWorktreeContentSnapshotInternal(
   };
 }
 
+function wrapSnapshotError(error: unknown): never {
+  if (error instanceof VerificationGateError) {
+    throw error;
+  }
+  if (error instanceof UnsafeFileError) {
+    const safeReason =
+      error.code === "FILE_TOO_LARGE"
+        ? "Refusing worktree snapshot: file or cumulative dirty content exceeded safety size budget. Commit or stage large binary artifacts or run on a clean tree."
+        : error.code === "FILE_MUTATED_DURING_READ"
+          ? "Refusing worktree snapshot: file changed concurrently while hashing."
+          : "Refusing worktree snapshot: unsupported or unsafe file encountered in worktree.";
+    throw new VerificationGateError("VERIFICATION_SNAPSHOT_REJECTED", safeReason, {
+      snapshotFailureReason: error.code,
+    });
+  }
+  if (error instanceof PathEscapeError) {
+    throw new VerificationGateError(
+      "VERIFICATION_SNAPSHOT_REJECTED",
+      "Refusing worktree snapshot: path safety boundary rejected a symlink or root escape.",
+      { snapshotFailureReason: error.code },
+    );
+  }
+  const errObj = error as { code?: unknown; killed?: unknown; signal?: unknown } | undefined;
+  const code = typeof errObj?.code === "string" ? errObj.code : "";
+  if (code === "ENOBUFS" || code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+    throw new VerificationGateError(
+      "VERIFICATION_SNAPSHOT_REJECTED",
+      "Refusing worktree snapshot: Git output exceeded snapshot buffer safety limit.",
+      { snapshotFailureReason: "GIT_BUFFER_EXCEEDED" },
+    );
+  }
+  if (code === "ETIMEDOUT" || errObj?.killed === true) {
+    throw new VerificationGateError(
+      "VERIFICATION_SNAPSHOT_REJECTED",
+      "Refusing worktree snapshot: Git snapshot command timed out.",
+      { snapshotFailureReason: "GIT_SNAPSHOT_TIMEOUT" },
+    );
+  }
+  throw new VerificationGateError(
+    "VERIFICATION_SNAPSHOT_REJECTED",
+    "Refusing worktree snapshot: Git snapshot inspection failed.",
+    { snapshotFailureReason: code || "SNAPSHOT_FAILED" },
+  );
+}
+
 /**
  * Computes a deterministic fingerprint of the live Git HEAD, ref, staged/unstaged diffs,
  * every non-ignored dirty/untracked file, and recursive Git submodule content trees in
@@ -571,8 +862,16 @@ export function computeWorktreeContentSnapshot(
   worktreePath: string,
   gitRef: string,
 ): WorktreeContentSnapshot {
-  const budget = { remainingBytes: MAX_TOTAL_FINGERPRINT_BYTES };
-  return computeWorktreeContentSnapshotInternal(worktreePath, gitRef, 0, budget);
+  const budget: SnapshotWorkBudget = {
+    remainingBytes: MAX_TOTAL_FINGERPRINT_BYTES,
+    scratch: Buffer.allocUnsafe(SNAPSHOT_SCRATCH_BYTES),
+    deadlineMs: performance.now() + SNAPSHOT_WORK_DEADLINE_MS,
+  };
+  try {
+    return computeWorktreeContentSnapshotInternal(worktreePath, gitRef, 0, budget);
+  } catch (error) {
+    wrapSnapshotError(error);
+  }
 }
 
 /**
@@ -677,13 +976,11 @@ export function findUnexpectedCommittedProtectedPaths(args: {
   if (baseline === "UNBORN") {
     let rawTree: Buffer;
     try {
-      rawTree = runGitBuffer(args.worktreePath, [
-        "ls-tree",
-        "-r",
-        "--name-only",
-        "-z",
-        args.currentGitHeadSha,
-      ]);
+      rawTree = runGitBuffer(
+        args.worktreePath,
+        ["ls-tree", "-r", "--name-only", "-z", args.currentGitHeadSha],
+        GIT_STATUS_MAX_BUFFER,
+      );
     } catch {
       throw new VerificationGateError(
         "PROTECTED_PATH_COMMITTED",
@@ -713,14 +1010,11 @@ export function findUnexpectedCommittedProtectedPaths(args: {
 
   let rawDiff: Buffer;
   try {
-    rawDiff = runGitBuffer(args.worktreePath, [
-      "diff",
-      "--name-only",
-      "--no-renames",
-      "-z",
-      baseline,
-      args.currentGitHeadSha,
-    ]);
+    rawDiff = runGitBuffer(
+      args.worktreePath,
+      ["diff", "--name-only", "--no-renames", "-z", baseline, args.currentGitHeadSha],
+      GIT_STATUS_MAX_BUFFER,
+    );
   } catch {
     throw new VerificationGateError(
       "PROTECTED_PATH_COMMITTED",

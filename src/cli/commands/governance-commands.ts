@@ -6,7 +6,14 @@ import {
   importRulesToMemory,
   runDoctor,
 } from "../../core/index.js";
-import { buildCliActor, parsePositiveIntFlag, rejectEmptyStringFlags, type CliIo } from "../shared.js";
+import {
+  buildCliActor,
+  emitInvalidArgsError,
+  parsePositiveIntFlag,
+  rejectEmptyStringFlags,
+  sanitizeCliErrorMessage,
+  type CliIo,
+} from "../shared.js";
 
 const DOCTOR_HELP_TEXT = `Usage: ac doctor [options]
 
@@ -117,10 +124,8 @@ export function handleDoctorCommand(args: readonly string[], io: CliIo): number 
       allowPositionals: false,
       strict: true,
     });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    io.stderr(`Invalid arguments for "ac doctor": ${message}\n`);
-    return 2;
+  } catch {
+    return emitInvalidArgsError("ac doctor", io);
   }
 
   if (parsed.values.help) {
@@ -178,7 +183,7 @@ export function handleDoctorCommand(args: readonly string[], io: CliIo): number 
     return 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    io.stderr(`${message}\n`);
+    io.stderr(`${sanitizeCliErrorMessage(message)}\n`);
     return error instanceof InvalidClaudeMemoryDirError ? 2 : 1;
   }
 }
@@ -200,10 +205,8 @@ export function handleDistillCommand(args: readonly string[], io: CliIo): number
       allowPositionals: false,
       strict: true,
     });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    io.stderr(`Invalid arguments for "ac distill": ${message}\n`);
-    return 2;
+  } catch {
+    return emitInvalidArgsError("ac distill", io);
   }
 
   if (parsed.values.help) {
@@ -259,7 +262,7 @@ export function handleDistillCommand(args: readonly string[], io: CliIo): number
     return 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    io.stderr(`${message}\n`);
+    io.stderr(`${sanitizeCliErrorMessage(message)}\n`);
     return 1;
   }
 }
@@ -282,10 +285,8 @@ export function handleImportCommand(args: readonly string[], io: CliIo): number 
       allowPositionals: false,
       strict: true,
     });
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    io.stderr(`Invalid arguments for "ac import": ${message}\n`);
-    return 2;
+  } catch {
+    return emitInvalidArgsError("ac import", io);
   }
 
   if (parsed.values.help) {
@@ -341,7 +342,7 @@ export function handleImportCommand(args: readonly string[], io: CliIo): number 
     return 0;
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
-    io.stderr(`${message}\n`);
+    io.stderr(`${sanitizeCliErrorMessage(message)}\n`);
     return 1;
   }
 }

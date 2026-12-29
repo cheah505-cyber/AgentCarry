@@ -354,6 +354,44 @@ export interface ChangedWorktreePathsResult {
 }
 
 /**
+ * Pure selector projecting raw `git status --porcelain=v1 -z` bytes into normalized,
+ * deduplicated, sorted target paths bounded by `maxPaths`.
+ */
+export function selectChangedWorktreePathsFromStatus(
+  raw: Buffer,
+  maxPaths = 64,
+): ChangedWorktreePathsResult {
+  if (raw.length === 0) {
+    return { paths: [], truncatedCount: 0 };
+  }
+  const parsed = parsePorcelainZ(raw);
+  const unique = new Set<string>();
+  let skippedCount = 0;
+  for (let i = 0; i < parsed.length; i += 1) {
+    const item = parsed[i]!;
+    try {
+      const normalized = normalizeTargetRelPath(item.path, i);
+      unique.add(normalized);
+    } catch {
+      skippedCount += 1;
+    }
+  }
+  const sorted = [...unique].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+  if (sorted.length > maxPaths) {
+    return {
+      paths: sorted.slice(0, maxPaths),
+      truncatedCount: sorted.length - maxPaths,
+      ...(skippedCount > 0 ? { skippedCount } : {}),
+    };
+  }
+  return {
+    paths: sorted,
+    truncatedCount: 0,
+    ...(skippedCount > 0 ? { skippedCount } : {}),
+  };
+}
+
+/**
  * Read-only collection of modified/untracked/renamed paths via
  * `git status --porcelain=v1 -z --untracked-files=all` (SG-01 compliant).
  * Validates each path individually (skipping overlong/unsupported paths instead of failing
@@ -366,43 +404,26 @@ export function collectChangedWorktreePaths(
   try {
     const raw = execFileSync(
       "git",
-      ["-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--untracked-files=all"],
+      [
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "gc.auto=0",
+        "status",
+        "--porcelain=v1",
+        "-z",
+        "--untracked-files=all",
+      ],
       {
         cwd: worktreePath,
         env: buildSanitizedGitEnv(),
         timeout: GIT_TIMEOUT_MS,
+        killSignal: "SIGKILL",
         maxBuffer: 4 * 1024 * 1024,
         stdio: ["ignore", "pipe", "pipe"],
       },
     );
-    if (raw.length === 0) {
-      return { paths: [], truncatedCount: 0 };
-    }
-    const parsed = parsePorcelainZ(raw);
-    const unique = new Set<string>();
-    let skippedCount = 0;
-    for (let i = 0; i < parsed.length; i += 1) {
-      const item = parsed[i]!;
-      try {
-        const normalized = normalizeTargetRelPath(item.path, i);
-        unique.add(normalized);
-      } catch {
-        skippedCount += 1;
-      }
-    }
-    const sorted = [...unique].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
-    if (sorted.length > maxPaths) {
-      return {
-        paths: sorted.slice(0, maxPaths),
-        truncatedCount: sorted.length - maxPaths,
-        ...(skippedCount > 0 ? { skippedCount } : {}),
-      };
-    }
-    return {
-      paths: sorted,
-      truncatedCount: 0,
-      ...(skippedCount > 0 ? { skippedCount } : {}),
-    };
+    return selectChangedWorktreePathsFromStatus(raw, maxPaths);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     return {

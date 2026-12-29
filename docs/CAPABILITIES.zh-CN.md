@@ -34,7 +34,7 @@
   - **反篡改验收机制**：
     - 可通过 `ac verify <id> --isolated-worktree` 在独立临时 Git worktree 中运行验收（该模式隔离检出目录，不提供操作系统级沙箱）；
     - `VERIFICATION_MUTATED_CONTENT` 在测试运行期间检测到仓库内容被修改时直接判失败；
-    - 拦截隐藏 Git 索引标志（`skip-worktree` / `assume-unchanged`）防止对快照隐藏改动，并支持 `--seed` 确定性复播记录。
+    - 拦截隐藏 Git 索引标志（`skip-worktree` / `assume-unchanged`）及未解决的 gitlink 合并冲突以防止对快照隐藏改动（含 `skip-worktree` 标志的 sparse-checkout 工作树在 `ac verify` 下当前严格 fail-closed），并支持 `--seed` 确定性复播记录。
   - **脱敏失败诊断与安全输出投影（`ac verify`）**：在截断前对完整 `stdout`/`stderr` 流执行安全投影——整块脱敏 PEM 私钥与高置信度密钥、剥离终端转义/Bidi/不可见字符并做 fail-closed 二次复扫——同时以首尾平衡窗口保留关键根因（落库 ≤1024 UTF-8 字节；CLI 失败摘录 ≤60 行 / ≤4096 字节且 `stderr` 不饿死 `stdout`）。`ac verify --json` 默认省略原始 `stdout`/`stderr`（需原始流可显式加 `--show-output`）。
   - **结单复核与拒绝审计**：请求结单时（`ac task done` / `carry_task_done`），AgentCarry 重新核对工作树快照、基线到 `HEAD` 的已提交受保护路径差异与命令摘要。证据缺失、受保护文件变脏（`PROTECTED_PATH_DIRTY`）、未授权已提交受保护路径（`PROTECTED_PATH_COMMITTED`）或证据过期（`VERIFICATION_EVIDENCE_STALE`）均阻止结单；验收门禁拒绝会记录审计事件，记录失败时明确报告。
   - **Git 提交溯源（`ac provenance trailer` / `ac provenance log`）**：`ac provenance trailer` 生成标准 RFC 822 提交 trailer（`AgentCarry-Task` / `AgentCarry-Verify`），`ac provenance log` 将其与本机验收证据核对。该功能用于辅助追溯，不构成提交内容的密码学真实性证明。

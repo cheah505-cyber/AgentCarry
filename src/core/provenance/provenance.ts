@@ -266,7 +266,16 @@ export function generateProvenanceTrailer(
       );
     }
 
-    const liveSnapshot = computeWorktreeContentSnapshot(bound.worktreePath, bound.gitRef);
+    let liveSnapshot: ReturnType<typeof computeWorktreeContentSnapshot>;
+    try {
+      liveSnapshot = computeWorktreeContentSnapshot(bound.worktreePath, bound.gitRef);
+    } catch {
+      return buildResult(
+        false,
+        "unverified",
+        "Unable to verify live worktree snapshot (snapshot rejected or unavailable)",
+      );
+    }
     const effectiveDirtyAllowedProtectedPaths = [
       ...new Set(
         [...task.allowedProtectedPaths, ...ev.allowDirtyProtectedPaths]

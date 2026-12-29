@@ -74,7 +74,7 @@ flowchart LR
 ## Requirements
 
 - **Node.js `>= 24.0.0`** (selected for stable built-in `node:sqlite` & online backup; no native C++ build toolchain)
-- **Git**
+- **Git `>= 2.31`** (required for `rev-parse --path-format=absolute`)
 - **Platform status**: **`v1.5.0`** verified in GitHub Actions CI across **Linux, macOS, and Windows** (Node 24; 3/3 PASS), plus Step 7 real-model `four-cell --strict` PASS (**48** runs, `0/16` regressions; Windows skips POSIX-only PTY tests).
 
 ---
