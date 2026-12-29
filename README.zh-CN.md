@@ -81,7 +81,13 @@ flowchart LR
 
 ## ⚡ 快速开始（30 秒本地试跑）
 
-无需先配置任何 AI 工具，30 秒就能体验一次完整交接：
+想在已有仓库里先做一次零写入体检？30 秒只读估算跨工具常驻规则预算与跨文件重复漂移（加 `--skip-global-configs` 可仅扫描当前仓库）：
+
+```bash
+npx @agentcarry/cli doctor --verbose --skip-global-configs
+```
+
+无需先配置任何 AI 工具，30 秒就能体验一次完整交接（推荐 **CLI 优先**，MCP 按需开启）：
 
 ```bash
 mkdir ac-demo && cd ac-demo && git init
@@ -176,6 +182,8 @@ AgentCarry 严守 **质量零退化前提（`DEC-07`）**：所有省 Token 机�
 ---
 
 ## 接入你的 AI 编程工具
+
+> **CLI 优先、MCP 按需开启**：如果你的 AI 编程助手能直接执行 Shell 命令，纯 CLI + Hook / Skill 即可完整工作，且**零常驻 MCP Schema 开销**（每会话省约 `~1.2k` tokens）。仅在无 Shell 宿主或明确需要结构化工具协议时再注册 `ac mcp`。
 
 `ac adapter` 只向终端**打印**配置片段，绝不自动修改你的宿主配置文件。
 
@@ -313,8 +321,18 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 
 ## CLI 命令速查与基准验证
 
+日常开发通常只需 **4 个核心原语** + **1 个人类终端专用审批门**：
+
+| 角色 | 命令 | 用途 |
+| :--- | :--- | :--- |
+| **日常 4 原语（Agent / 人工）** | `ac prime [--changed \| --path <f>]` | 加载稳定 L1 规则、活跃交接、任务状态、工作树漂移与路径 L2 规则 |
+| | `ac task <claim\|list\|show\|done>` | 管理作用域内任务，且仅在验收通过后才允许结单 |
+| | `ac verify <taskId>` | 执行经审批的验收命令并绑定当前工作树快照证据 |
+| | `ac handoff <save\|show>` | 暂停或切换助手前保存/查看 `<=500` tokens 交接记录 |
+| **人类专用审批门** | `ac approve <code>` | **【仅限人类真实终端】** 批准高风险策略变更工单（绝不交给 Agent） |
+
 <details>
-<summary><strong>点击展开全部 26 个 CLI 命令</strong></summary>
+<summary><strong>点击展开全部 26 个 CLI 命令（配置、记忆、备份、MCP 与运维）</strong></summary>
 
 | 分组 | 命令 | 用途 |
 | :--- | :--- | :--- |

@@ -43,11 +43,17 @@ import {
 } from "./harness.mjs";
 import {
   computeAcBuildDigest,
+  computeUsageUsd,
   extractProviderUsage,
   runOpenAiCompatibleAgent,
   runPromptCacheProbe,
   summarizePromptCacheTurns,
 } from "./openai-compatible-runner.mjs";
+import {
+  computeNormalizedErrorFingerprint,
+  estimateWorstCaseAttemptCost,
+  loadPricingFromTable,
+} from "./circuit-breakers.mjs";
 import { isAcPrimeCommand, parseVisiblePrimeOutput } from "./trace-utils.mjs";
 import { analyzeTrace, scorePreparedRun } from "./verifier.mjs";
 
@@ -2427,6 +2433,12 @@ async function main() {
       "PASS prompt_cache_probe_loopback (real ac prime stable prefix warm hit delta >60pp vs volatile header, provider_omitted honest null, zero key leak)",
     );
 
+    // 13. Hard budget circuit breakers, per-attempt atomic reserve on timeout retries, Anthropic non-double-counting USD, and LOOP_GUARD pos/neg sentinels
+    await runCircuitBreakerSentinel(rootDir);
+    checks.push(
+      "PASS hard_circuit_breakers (Anthropic non-double-count USD, max_tokens, per-attempt timeout hold blocks retry, serial ledger lock, token cap, LOOP_GUARD pos + changing-error negative)",
+    );
+
     process.stdout.write(
       [
         "# AgentCarry P1a Benchmark Self-Test Summary",
@@ -2770,6 +2782,408 @@ async function runPromptCacheProbeLoopbackSentinel() {
       assert.ok(st.sentBytes < 1024 * 1024, `Expected <1 MiB transmitted before cancel, got ${st.sentBytes}`);
     }
   } finally {
+    await new Promise((resolveClose) => server.close(resolveClose));
+  }
+}
+
+async function runCircuitBreakerSentinel(rootDir) {
+  const cbRoot = join(rootDir, "circuit-breakers");
+  mkdirSync(cbRoot, { recursive: true });
+
+  // 13a. Anthropic non-double-counting USD + provider_omitted honesty
+  const anthropicPricing = {
+    uncachedInputPerMTok: 2.0,
+    cacheWritePerMTok: 2.5,
+    cacheReadPerMTok: 0.1,
+    outputPerMTok: 10.0,
+  };
+  const anthropicUsage = extractProviderUsage({
+    input_tokens: 100,
+    cache_creation_input_tokens: 1000,
+    cache_read_input_tokens: 5000,
+    output_tokens: 200,
+  });
+  assert.equal(anthropicUsage.promptTokens, 6100);
+  assert.equal(anthropicUsage.uncachedNonCreationInputTokens, 100);
+  assert.equal(anthropicUsage.cacheCreationTokens, 1000);
+  assert.equal(anthropicUsage.cachedTokens, 5000);
+  const anthropicUsd = computeUsageUsd(anthropicUsage, anthropicPricing);
+  // Exact expected: (100*2 + 1000*2.5 + 5000*0.1 + 200*10) / 1e6 = 5200 / 1e6 = 0.0052
+  assert.equal(anthropicUsd.totalUsd, 0.0052);
+  assert.equal(anthropicUsd.uncachedTokens, 100);
+
+  const omittedUsage = extractProviderUsage({ prompt_tokens: 1000, completion_tokens: 100 });
+  assert.equal(omittedUsage.cacheTelemetryStatus, "provider_omitted");
+  assert.equal(omittedUsage.cacheMissTokens, null);
+  assert.equal(omittedUsage.uncachedNonCreationInputTokens, 1000);
+  const omittedUsd = computeUsageUsd(omittedUsage, anthropicPricing);
+  assert.equal(omittedUsd.cacheTelemetryStatus, "provider_omitted");
+  assert.equal(omittedUsd.totalUsd, 0.003);
+
+  // Price table loader smoke
+  const priceTablePath = join(cbRoot, "price-table.json");
+  writeFileSync(
+    priceTablePath,
+    JSON.stringify({ models: { "custom:mock-cb": anthropicPricing } }, null, 2),
+    "utf8",
+  );
+  const loadedPricing = loadPricingFromTable(priceTablePath, {
+    provider: "custom",
+    model: "mock-cb",
+  });
+  assert.equal(loadedPricing.cacheWritePerMTok, 2.5);
+
+  // Normalized error fingerprint strips volatile timestamp/ms but keeps distinct errors separate
+  const fpA1 = computeNormalizedErrorFingerprint({
+    exitCode: 1,
+    stderr: "2026-12-30T05:50:01.123Z FAIL_CODE_E_PERM: policy denied (12.4ms)",
+  });
+  const fpA2 = computeNormalizedErrorFingerprint({
+    exitCode: 1,
+    stderr: "2026-12-30T05:59:59.999Z FAIL_CODE_E_PERM: policy denied (842.1ms)",
+  });
+  const fpB = computeNormalizedErrorFingerprint({
+    exitCode: 1,
+    stderr: "2026-12-30T05:59:59.999Z TypeError: x is not a function (15.0ms)",
+  });
+  assert.equal(fpA1, fpA2);
+  assert.notEqual(fpA1, fpB);
+
+  // Loopback mock server shared across sub-scenarios
+  let mode = "timeout_then_ok";
+  let httpRequestsSeen = 0;
+  let lastRequestBody = null;
+  let turnCounter = 0;
+  const hangingSockets = new Set();
+
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      httpRequestsSeen += 1;
+      lastRequestBody = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+
+      if (mode === "timeout_then_ok") {
+        // Hang attempt 0 to trigger HTTP_TIMEOUT; if retry penetrates, we'd see httpRequestsSeen === 2.
+        hangingSockets.add(req.socket);
+        res.on("close", () => hangingSockets.delete(req.socket));
+        return;
+      }
+
+      if (mode === "quick_stop_paid") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            ...stopResponse("Done."),
+            usage: {
+              prompt_tokens: 1000,
+              completion_tokens: 200,
+              total_tokens: 1200,
+            },
+          }),
+        );
+        return;
+      }
+
+      if (mode === "same_cmd_same_error") {
+        // Each turn writes a futile scratch edit (so Rule B 0-diff does NOT fire) and runs the same failing command
+        // with identical normalized error fingerprint (volatile timestamp/ms stripped).
+        turnCounter += 1;
+        const cmd =
+          `node -e "process.stderr.write(new Date().toISOString() + ' FAIL_CODE_E_PERM: policy denied (' + (Math.floor(Math.random()*900)+10) + 'ms)\\n'); process.exit(1)"`;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        if (turnCounter <= 5) {
+          res.end(
+            JSON.stringify(
+              toolCallResponse([
+                toolCall(`futile_write_${turnCounter}`, "write_file", {
+                  path: "scratch.tmp",
+                  content: `attempt-${turnCounter}\n`,
+                }),
+                toolCall(`same_err_${turnCounter}`, "run_command", { command: cmd }),
+              ]),
+            ),
+          );
+        } else {
+          res.end(JSON.stringify(stopResponse("Should have stopped before turn 6.")));
+        }
+        return;
+      }
+
+      if (mode === "same_cmd_changing_error") {
+        // Exact same command string across 4 turns, mutating .step.tmp and emitting 3 DIFFERENT error fingerprints then exit 0.
+        turnCounter += 1;
+        const cmd =
+          `node -e "const fs=require('fs');const n=(fs.existsSync('.step.tmp')?Number(fs.readFileSync('.step.tmp','utf8')):0)+1;fs.writeFileSync('.step.tmp',String(n));if(n===1){console.error('AssertionError: expected 1 got 2');process.exit(1)}if(n===2){console.error('TypeError: bad argument');process.exit(1)}if(n===3){console.error('ReferenceError: missing symbol');process.exit(1)}console.log('ALL_GREEN')"`;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        if (turnCounter <= 4) {
+          res.end(
+            JSON.stringify(
+              toolCallResponse([toolCall(`chg_err_${turnCounter}`, "run_command", { command: cmd })]),
+            ),
+          );
+        } else {
+          res.end(JSON.stringify(stopResponse("Fixed after 3 changing test errors.")));
+        }
+        return;
+      }
+
+      if (mode === "dup_tool_no_diff") {
+        turnCounter += 1;
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify(
+            toolCallResponse([toolCall(`dup_${turnCounter}`, "list_files", { subdir: "." })]),
+          ),
+        );
+        return;
+      }
+
+      res.writeHead(500);
+      res.end("unknown mode");
+    });
+  });
+
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const baseUrl = `http://127.0.0.1:${address.port}/v1/chat/completions`;
+
+  try {
+    // 13b. Per-HTTP-attempt atomic reservation & ambiguous hold blocks retry penetration on timeout
+    const timeoutPrep = prepareBenchmarkRun({
+      scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+      arm: "treatment0",
+      outDir: join(cbRoot, "timeout-hold"),
+      runId: "cb-timeout-hold",
+      modelTag: "mock-cb",
+    });
+    const probeBody = {
+      model: "mock-cb",
+      temperature: 0,
+      messages: [
+        { role: "system", content: "x".repeat(250) },
+        { role: "user", content: readFileSync(timeoutPrep.promptPath, "utf8") },
+      ],
+      tools: "t".repeat(1600),
+      max_tokens: 512,
+    };
+    const est = estimateWorstCaseAttemptCost({
+      body: probeBody,
+      maxTokens: 512,
+      pricing: anthropicPricing,
+    });
+    // Set cap to fit 1 worst-case attempt (~1.5x) but NOT 2 attempts.
+    const tightUsdCap = Math.round(est.worstCaseUsd * 1.5 * 1e6) / 1e6;
+    const timeoutLedger = join(cbRoot, "timeout-ledger.json");
+    mode = "timeout_then_ok";
+    httpRequestsSeen = 0;
+
+    const timeoutTrace = await runOpenAiCompatibleAgent({
+      runDir: timeoutPrep.runDir,
+      provider: "custom",
+      model: "mock-cb",
+      baseUrl,
+      apiKey: "mock-cb-key",
+      maxTurns: 4,
+      maxTokens: 512,
+      perRunUsdCap: tightUsdCap,
+      pricing: anthropicPricing,
+      ledgerPath: timeoutLedger,
+      ledgerStopUsd: 10,
+      httpTimeoutMs: 80,
+      maxHttpRetries: 2,
+      httpRetryBaseMs: 10,
+    });
+    for (const sock of hangingSockets) {
+      sock.destroy();
+    }
+    hangingSockets.clear();
+
+    assert.equal(httpRequestsSeen, 1, `Retry penetrated budget! Expected 1 HTTP attempt, saw ${httpRequestsSeen}`);
+    assert.equal(lastRequestBody?.max_tokens, 512);
+    assert.equal(timeoutTrace.stopReason, "BUDGET_RUN_USD_CAP");
+    assert.equal(timeoutTrace.budget?.ambiguousAttemptCount, 1);
+    assert.ok((timeoutTrace.budget?.runAmbiguousHoldUsd ?? 0) > 0);
+    assert.ok(
+      timeoutTrace.budget.runAmbiguousHoldUsd * 2 > tightUsdCap,
+      `Expected 2nd attempt hold to exceed tightUsdCap=${tightUsdCap}`,
+    );
+    const savedTimeoutLedger = JSON.parse(readFileSync(timeoutLedger, "utf8"));
+    assert.equal(savedTimeoutLedger.attempts.length, 1);
+    assert.equal(savedTimeoutLedger.attempts[0].status, "ambiguous_hold");
+    assert.ok(savedTimeoutLedger.ambiguousHoldUsd > 0);
+    assert.equal(existsSync(`${timeoutLedger}.lock`), false);
+
+    // 13c. Serial ledger cross-run stop + concurrent lock fail-closed
+    const ledgerPath = join(cbRoot, "serial-ledger.json");
+    const run1Prep = prepareBenchmarkRun({
+      scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+      arm: "treatment0",
+      outDir: join(cbRoot, "serial-1"),
+      runId: "cb-serial-1",
+      modelTag: "mock-cb",
+    });
+    mode = "quick_stop_paid";
+    httpRequestsSeen = 0;
+    const run1Trace = await runOpenAiCompatibleAgent({
+      runDir: run1Prep.runDir,
+      provider: "custom",
+      model: "mock-cb",
+      baseUrl,
+      apiKey: "mock-cb-key",
+      maxTurns: 2,
+      maxTokens: 512,
+      pricing: anthropicPricing,
+      ledgerPath,
+      ledgerStopUsd: tightUsdCap,
+    });
+    assert.equal(run1Trace.stopReason, "stop");
+    assert.equal(httpRequestsSeen, 1);
+    assert.equal(run1Trace.usage.costUsd, 0.004);
+    assert.equal(lastRequestBody?.max_tokens, 512);
+
+    // Run 2 with ledgerStopUsd below existing spent + next worst-case must stop with 0 HTTP requests.
+    const run2Prep = prepareBenchmarkRun({
+      scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+      arm: "treatment0",
+      outDir: join(cbRoot, "serial-2"),
+      runId: "cb-serial-2",
+      modelTag: "mock-cb",
+    });
+    httpRequestsSeen = 0;
+    const run2Trace = await runOpenAiCompatibleAgent({
+      runDir: run2Prep.runDir,
+      provider: "custom",
+      model: "mock-cb",
+      baseUrl,
+      apiKey: "mock-cb-key",
+      maxTurns: 2,
+      maxTokens: 512,
+      pricing: anthropicPricing,
+      ledgerPath,
+      ledgerStopUsd: 0.005,
+    });
+    assert.equal(run2Trace.stopReason, "BUDGET_LEDGER_STOP_CAP");
+    assert.equal(httpRequestsSeen, 0);
+
+    // Concurrent lock file present must fail-closed immediately.
+    writeFileSync(`${ledgerPath}.lock`, JSON.stringify({ pid: 999999 }), "utf8");
+    await assert.rejects(
+      () =>
+        runOpenAiCompatibleAgent({
+          runDir: run2Prep.runDir,
+          provider: "custom",
+          model: "mock-cb",
+          baseUrl,
+          apiKey: "mock-cb-key",
+          pricing: anthropicPricing,
+          ledgerPath,
+          ledgerStopUsd: 10,
+        }),
+      /CONCURRENT_LEDGER_LOCKED/,
+    );
+    rmSync(`${ledgerPath}.lock`, { force: true });
+
+    // 13d. Per-run token cap blocks pre-flight
+    const tokPrep = prepareBenchmarkRun({
+      scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+      arm: "treatment0",
+      outDir: join(cbRoot, "token-cap"),
+      runId: "cb-token-cap",
+      modelTag: "mock-cb",
+    });
+    httpRequestsSeen = 0;
+    const tokTrace = await runOpenAiCompatibleAgent({
+      runDir: tokPrep.runDir,
+      provider: "custom",
+      model: "mock-cb",
+      baseUrl,
+      apiKey: "mock-cb-key",
+      maxTokens: 512,
+      perRunTokenCap: 100,
+    });
+    assert.equal(tokTrace.stopReason, "BUDGET_RUN_TOKEN_CAP");
+    assert.equal(httpRequestsSeen, 0);
+
+    // 13e. LOOP_GUARD positive A: 3 consecutive identical (normalizedCommand + normalizedErrorFingerprint) trips stop
+    const sameErrPrep = prepareBenchmarkRun({
+      scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+      arm: "treatment0",
+      outDir: join(cbRoot, "loop-same-err"),
+      runId: "cb-loop-same-err",
+      modelTag: "mock-cb",
+    });
+    mode = "same_cmd_same_error";
+    turnCounter = 0;
+    httpRequestsSeen = 0;
+    const sameErrTrace = await runOpenAiCompatibleAgent({
+      runDir: sameErrPrep.runDir,
+      provider: "custom",
+      model: "mock-cb",
+      baseUrl,
+      apiKey: "mock-cb-key",
+      maxTurns: 8,
+      maxTokens: 256,
+    });
+    assert.equal(sameErrTrace.stopReason, "LOOP_GUARD_STOP");
+    assert.equal(sameErrTrace.loopGuardTrigger?.reason, "identical_command_error_loop");
+    assert.equal(sameErrTrace.loopGuardTrigger?.count, 3);
+    assert.equal(httpRequestsSeen, 3);
+
+    // 13f. LOOP_GUARD negative B: same command with 3 DIFFERENT error fingerprints must NOT trip
+    const chgErrPrep = prepareBenchmarkRun({
+      scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+      arm: "treatment0",
+      outDir: join(cbRoot, "loop-changing-err"),
+      runId: "cb-loop-changing-err",
+      modelTag: "mock-cb",
+    });
+    mode = "same_cmd_changing_error";
+    turnCounter = 0;
+    httpRequestsSeen = 0;
+    const chgErrTrace = await runOpenAiCompatibleAgent({
+      runDir: chgErrPrep.runDir,
+      provider: "custom",
+      model: "mock-cb",
+      baseUrl,
+      apiKey: "mock-cb-key",
+      maxTurns: 8,
+      maxTokens: 256,
+    });
+    assert.equal(chgErrTrace.stopReason, "stop");
+    assert.equal(chgErrTrace.loopGuardTrigger, undefined);
+    assert.equal(httpRequestsSeen, 5);
+
+    // 13g. LOOP_GUARD positive C: 2 consecutive identical tool-call turns with 0 worktree diff trips stop
+    const dupToolPrep = prepareBenchmarkRun({
+      scenarioId: "S7-SENTINEL-SIMPLE-FIX",
+      arm: "treatment0",
+      outDir: join(cbRoot, "loop-dup-tool"),
+      runId: "cb-loop-dup-tool",
+      modelTag: "mock-cb",
+    });
+    mode = "dup_tool_no_diff";
+    turnCounter = 0;
+    httpRequestsSeen = 0;
+    const dupToolTrace = await runOpenAiCompatibleAgent({
+      runDir: dupToolPrep.runDir,
+      provider: "custom",
+      model: "mock-cb",
+      baseUrl,
+      apiKey: "mock-cb-key",
+      maxTurns: 6,
+      maxTokens: 256,
+    });
+    assert.equal(dupToolTrace.stopReason, "LOOP_GUARD_STOP");
+    assert.equal(dupToolTrace.loopGuardTrigger?.reason, "duplicate_tool_turn_no_diff");
+    assert.equal(dupToolTrace.loopGuardTrigger?.count, 2);
+    assert.equal(httpRequestsSeen, 2);
+  } finally {
+    for (const sock of hangingSockets) {
+      sock.destroy();
+    }
+    hangingSockets.clear();
     await new Promise((resolveClose) => server.close(resolveClose));
   }
 }

@@ -66,30 +66,36 @@ Global Options:
   -h, --help       Show this help message
   -v, --version    Show CLI version
 
-Commands:
+Daily Workflow (Core 4 Primitives):
+  prime            Compile cache-friendly L1 static prefix + dynamic scope tail
+  task             Manage scoped tasks and version-bound verification (add | list | show | log | update | set-policy | cancel | claim | suspend | resume | verify | done)
+  verify           Run trusted acceptance verification for a task (alias for "ac task verify")
+  handoff          Save or inspect scoped <=500-token handoff (save --lesson | show | list --all)
+
+Human-Only Policy Gates (Interactive Terminal):
+  approve          [HUMAN TTY ONLY] Resolve a pending human-approval ticket from a real interactive terminal (ac approve <code>; never for agents)
+  approvals        Inspect and resolve the shared pending-approval queue (list | show | approve | reject | watch [--dialog] | wait)
+
+Setup, Hygiene & Inspection (CLI-First):
   init             Initialize .agentcarry/project.toml and bind current Git worktree/ref scope
   setup            Detect installed hosts, repo & skill state, and safely apply onboarding plan (read-only by default)
-  backup           Create or verify a consistent single-file SQLite backup + SHA-256 manifest (verify)
-  restore          Restore an integrity-checked SQLite backup (SHA-256 + forced pre-backup + swap)
-  prime            Compile cache-friendly L1 static prefix + dynamic scope tail
+  doctor           Run read-only repo hygiene (DOC-01..07) and workspace guardrails (WS-01..03)
+  stats            Show strictly read-only governance, verification, and continuity statistics
+  ui               Start local-only Web governance console on 127.0.0.1 (overview, approvals, audit)
+  memory           Manage L1/L2 memory entries with write-gate, revisions, review, retirement, and anti-rot lint (add | list | show | history | search | promote | quarantine | revise | confirm | retire | lint)
+  import           Safely import rules from CLAUDE.md / AGENTS.md / .claude/rules/*.md into proposed candidates
+  distill          Distill verified task/capsule history into proposed L1 candidates (never auto-promotes)
   export-index     One-way read-only export of .agentcarry/PROJECT_INDEX.md from SQLite state
+
+Lifecycle, Backup & Host Integrations (Advanced / Opt-In):
   hibernate        Hibernate bound project into a <=500-token cold-start capsule
   wake             Wake hibernated project, report drift/stale exports, and emit fresh prime context
-  doctor           Run read-only repo hygiene (DOC-01..07) and workspace guardrails (WS-01..03)
-  distill          Distill verified task/capsule history into proposed L1 candidates (never auto-promotes)
-  import           Safely import rules from CLAUDE.md / AGENTS.md / .claude/rules/*.md into proposed candidates
-  ui               Start local-only Web governance console on 127.0.0.1 (overview, approvals, audit)
-  handoff          Save or inspect scoped <=500-token handoff (save --lesson | show | list --all)
-  memory           Manage L1/L2 memory entries with write-gate, revisions, review, retirement, and anti-rot lint (add | list | show | history | search | promote | quarantine | revise | confirm | retire | lint)
-  approve           Resolve a pending human-approval ticket from a real interactive terminal (ac approve <code>)
-  approvals         Inspect and resolve the shared pending-approval queue (list | show | approve | reject | watch [--dialog] | wait)
-  task             Manage scoped tasks and version-bound verification (add | list | show | log | update | set-policy | cancel | claim | suspend | resume | verify | done)
+  backup           Create or verify a consistent single-file SQLite backup + SHA-256 manifest (list | verify)
+  restore          Restore an integrity-checked SQLite backup (SHA-256 + forced pre-backup + swap)
   scope            List registered clone/worktree/branch scopes with current-worktree visibility (list)
   events           Read-only sanitized audit event history (--jsonl | --all-scopes)
-  verify           Run trusted acceptance verification for a task (alias for "ac task verify")
-  stats            Show strictly read-only governance, verification, and continuity statistics
   provenance       Generate or inspect read-only Git commit provenance trailers (trailer | log)
-  mcp              Start strictly scope-bound stdio MCP server (7 tools, no project_id param)
+  mcp              [OPT-IN] Start strictly scope-bound stdio MCP server (7 tools, no project_id param; CLI-first hosts do not need MCP)
   hook             Run host lifecycle hook or event-driven delta reminder (claude-session-start | claude-checkpoint | delta)
   adapter          Inspect host capability matrix or print read-only host config snippets (matrix | claude-config | codex-config | cursor-config | cursor-rules | antigravity-config | gemini-config | agents-bridge)
   coldread         Generate 5-question cold-read prompt or form-score a cross-host handoff answer (prompt | score)

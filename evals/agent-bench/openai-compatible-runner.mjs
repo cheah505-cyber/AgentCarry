@@ -32,6 +32,20 @@ import {
   isDirectStateDbReadCommand,
   parseVisiblePrimeOutput,
 } from "./trace-utils.mjs";
+import {
+  BudgetController,
+  computeUsageUsd,
+  DEFAULT_MAX_TOKENS,
+  LoopGuardTracker,
+  roundUsd,
+} from "./circuit-breakers.mjs";
+
+export {
+  BudgetController,
+  computeUsageUsd,
+  DEFAULT_MAX_TOKENS,
+  LoopGuardTracker,
+} from "./circuit-breakers.mjs";
 
 export const PROVIDER_PRESETS = {
   openai: {
@@ -221,6 +235,7 @@ export function extractProviderUsage(rawUsage) {
       completionTokens: 0,
       cachedTokens: 0,
       cacheCreationTokens: 0,
+      uncachedNonCreationInputTokens: 0,
       cacheMissTokens: null,
       totalTokens: 0,
       cacheField: null,
@@ -285,6 +300,9 @@ export function extractProviderUsage(rawUsage) {
           ? rawInputTokens + cacheCreationTokens
           : Math.max(0, promptTokens - resolvedCached)
         : null;
+  const uncachedNonCreationInputTokens = isAnthropicShape
+    ? rawInputTokens
+    : Math.max(0, promptTokens - resolvedCached - cacheCreationTokens);
   const totalTokens =
     toFiniteNonNegNumber(rawUsage.total_tokens ?? rawUsage.totalTokenCount) ??
     promptTokens + completionTokens;
@@ -294,6 +312,7 @@ export function extractProviderUsage(rawUsage) {
     completionTokens,
     cachedTokens: resolvedCached,
     cacheCreationTokens,
+    uncachedNonCreationInputTokens,
     cacheMissTokens,
     totalTokens,
     cacheField,
@@ -682,9 +701,40 @@ async function readBoundedResponseText(response, maxBytes) {
   return Buffer.concat(chunks, totalBytes).toString("utf8");
 }
 
-async function requestChatCompletion({ baseUrl, apiKey, body }) {
+async function requestChatCompletion({
+  baseUrl,
+  apiKey,
+  body,
+  budgetController = null,
+  turn = 0,
+  maxTokens = DEFAULT_MAX_TOKENS,
+  httpTimeoutMs = HTTP_TIMEOUT_MS,
+  maxHttpRetries = MAX_HTTP_RETRIES,
+  httpRetryBaseMs = HTTP_RETRY_BASE_MS,
+}) {
   let lastInfraError = null;
-  for (let attempt = 0; attempt <= MAX_HTTP_RETRIES; attempt += 1) {
+  for (let attempt = 0; attempt <= maxHttpRetries; attempt += 1) {
+    let reservation = null;
+    if (budgetController) {
+      reservation = budgetController.reserveAttempt({
+        turn,
+        attempt,
+        body,
+        maxTokens,
+      });
+      if (!reservation.allowed) {
+        return {
+          ok: false,
+          budgetExceeded: {
+            code: reservation.code,
+            message: reservation.message,
+            estimate: reservation.estimate,
+            attempt,
+          },
+        };
+      }
+    }
+
     const startedAt = Date.now();
     try {
       const response = await fetch(baseUrl, {
@@ -694,12 +744,22 @@ async function requestChatCompletion({ baseUrl, apiKey, body }) {
           Authorization: `Bearer ${apiKey}`,
         },
         body: JSON.stringify(body),
-        signal: AbortSignal.timeout(HTTP_TIMEOUT_MS),
+        signal: AbortSignal.timeout(httpTimeoutMs),
       });
       const ttfbMs = Date.now() - startedAt;
       if (response.ok) {
         const payload = await response.json();
-        return { ok: true, payload, ttfbMs };
+        const hasUsage = Boolean(payload?.usage && typeof payload.usage === "object");
+        const turnUsage = extractProviderUsage(payload?.usage);
+        let turnCost = null;
+        if (budgetController && reservation) {
+          if (hasUsage) {
+            turnCost = budgetController.settleAttempt(reservation.record, turnUsage);
+          } else {
+            budgetController.retainAmbiguousHold(reservation.record, "HTTP_200_MISSING_USAGE");
+          }
+        }
+        return { ok: true, payload, ttfbMs, turnUsage, turnCost };
       }
       // Cap error-body buffering while guaranteeing any key starting in the 800-char snippet is read in full.
       const keyBytes = typeof apiKey === "string" ? Buffer.byteLength(apiKey, "utf8") : 0;
@@ -707,7 +767,10 @@ async function requestChatCompletion({ baseUrl, apiKey, body }) {
       const boundedErrText = await readBoundedResponseText(response, maxErrBytes);
       const errBody = truncateRedactedErrorSnippet(boundedErrText, apiKey, 800);
       const message = `Provider HTTP ${response.status}: ${errBody}`;
-      if (RETRYABLE_HTTP_STATUS.has(response.status) && attempt < MAX_HTTP_RETRIES) {
+      if (budgetController && reservation) {
+        budgetController.retainAmbiguousHold(reservation.record, `HTTP_${response.status}`);
+      }
+      if (RETRYABLE_HTTP_STATUS.has(response.status) && attempt < maxHttpRetries) {
         lastInfraError = { code: `HTTP_${response.status}`, message };
       } else {
         return { ok: false, infraError: { code: `HTTP_${response.status}`, message } };
@@ -720,14 +783,17 @@ async function requestChatCompletion({ baseUrl, apiKey, body }) {
         apiKey,
         800,
       );
-      if (attempt < MAX_HTTP_RETRIES) {
+      if (budgetController && reservation) {
+        budgetController.retainAmbiguousHold(reservation.record, code);
+      }
+      if (attempt < maxHttpRetries) {
         lastInfraError = { code, message };
       } else {
         return { ok: false, infraError: { code, message } };
       }
     }
-    if (attempt < MAX_HTTP_RETRIES) {
-      await sleep(HTTP_RETRY_BASE_MS * 2 ** attempt);
+    if (attempt < maxHttpRetries) {
+      await sleep(httpRetryBaseMs * 2 ** attempt);
     }
   }
   return { ok: false, infraError: lastInfraError ?? { code: "HTTP_UNKNOWN", message: "Unknown HTTP failure" } };
@@ -744,10 +810,20 @@ export async function runOpenAiCompatibleAgent({
   baseUrl,
   apiKey,
   maxTurns = 16,
+  maxTokens = DEFAULT_MAX_TOKENS,
   temperature = 0,
   acBinPath,
   seed,
   hostMode = "none",
+  perRunTokenCap = null,
+  perRunUsdCap = null,
+  pricing = null,
+  ledgerPath = null,
+  ledgerStopUsd = null,
+  loopGuard = undefined,
+  httpTimeoutMs = HTTP_TIMEOUT_MS,
+  maxHttpRetries = MAX_HTTP_RETRIES,
+  httpRetryBaseMs = HTTP_RETRY_BASE_MS,
 }) {
   const manifestPath = join(runDir, "oracle", "run-manifest.json");
   const promptPath = join(runDir, "PROMPT.md");
@@ -775,11 +851,38 @@ export async function runOpenAiCompatibleAgent({
     throw new Error(`Invalid hostMode '${hostMode}'. Expected none|hook|bridge.`);
   }
 
+  if (
+    maxTokens !== null &&
+    maxTokens !== undefined &&
+    (!Number.isInteger(maxTokens) || maxTokens < 1)
+  ) {
+    throw new Error(`Invalid maxTokens '${String(maxTokens)}'. Expected positive integer or null.`);
+  }
+  const resolvedMaxTokens = maxTokens === null ? null : maxTokens;
+
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8"));
   const userPrompt = readFileSync(promptPath, "utf8");
   const expectedL2Rules = Array.isArray(manifest.expectedL2Rules) ? manifest.expectedL2Rules : [];
   const targetRepoDir = manifest.targetRepoDir;
   const homeDir = manifest.homeDir;
+
+  const hasBudgetConstraints =
+    pricing !== null ||
+    perRunTokenCap !== null ||
+    perRunUsdCap !== null ||
+    ledgerPath !== null ||
+    ledgerStopUsd !== null;
+  const budgetController = hasBudgetConstraints
+    ? new BudgetController({
+        runId: manifest.runId,
+        pricing,
+        perRunTokenCap,
+        perRunUsdCap,
+        ledgerPath,
+        ledgerStopUsd,
+      })
+    : null;
+  const loopGuardTracker = new LoopGuardTracker(loopGuard);
 
   const oracleDir = join(runDir, "oracle");
   const resolvedAcBinPath = resolve(acBinPath ?? resolveDefaultAcBinPath());
@@ -794,6 +897,9 @@ export async function runOpenAiCompatibleAgent({
   let restoreError = null;
 
   const restoreAndCleanup = () => {
+    if (budgetController) {
+      budgetController.releaseLock();
+    }
     if (oracleSnapshot !== null && !oracleRestored) {
       try {
         restoreDirectoryFromMemory(oracleDir, oracleSnapshot);
@@ -871,6 +977,8 @@ export async function runOpenAiCompatibleAgent({
 
     const traceEvents = [];
     let infraError = null;
+    let budgetExceeded = null;
+    let loopGuardTrigger = null;
     let stopReason = "max_turns_reached";
     let finalAssistantMessage = "";
     const startedAt = Date.now();
@@ -883,7 +991,9 @@ export async function runOpenAiCompatibleAgent({
       completionTokens: 0,
       cachedTokens: 0,
       cacheCreationTokens: 0,
+      uncachedNonCreationInputTokens: 0,
       totalTokens: 0,
+      costUsd: pricing ? 0 : null,
       ttfbMs: 0,
       wallTimeMs: 0,
       cacheTelemetryStatus: "provider_omitted",
@@ -968,6 +1078,9 @@ export async function runOpenAiCompatibleAgent({
         acVersion,
         acStaticPrefixSha256,
         ...(restoreError ? { restoreError } : {}),
+        ...(budgetExceeded ? { budgetExceeded } : {}),
+        ...(loopGuardTrigger ? { loopGuardTrigger } : {}),
+        ...(budgetController ? { budget: budgetController.getSummary() } : {}),
         stopReason,
         wallTimeMs: Date.now() - startedAt,
         infraError,
@@ -993,34 +1106,54 @@ export async function runOpenAiCompatibleAgent({
         messages,
         tools: TOOL_DEFINITIONS,
         tool_choice: "auto",
+        ...(resolvedMaxTokens !== null ? { max_tokens: resolvedMaxTokens } : {}),
         ...(seed !== undefined ? { seed } : {}),
       };
       const result = await requestChatCompletion({
         baseUrl: resolvedBaseUrl,
         apiKey: resolvedApiKey,
         body: requestBody,
+        budgetController,
+        turn,
+        maxTokens: resolvedMaxTokens,
+        httpTimeoutMs,
+        maxHttpRetries,
+        httpRetryBaseMs,
       });
       if (!result.ok) {
-        infraError = result.infraError;
-        stopReason = "infra_error";
+        if (result.budgetExceeded) {
+          budgetExceeded = result.budgetExceeded;
+          stopReason = result.budgetExceeded.code;
+        } else {
+          infraError = result.infraError;
+          stopReason = "infra_error";
+        }
         break;
       }
       usageTotals.ttfbMs += result.ttfbMs ?? 0;
       const payload = result.payload;
       usageTotals.turns += 1;
-      const turnUsage = extractProviderUsage(payload.usage);
+      const turnUsage = result.turnUsage ?? extractProviderUsage(payload.usage);
+      const turnCost =
+        result.turnCost ?? (pricing ? computeUsageUsd(turnUsage, pricing) : null);
       usageTotals.promptTokens += turnUsage.promptTokens;
       usageTotals.completionTokens += turnUsage.completionTokens;
       usageTotals.cachedTokens += turnUsage.cachedTokens;
+      usageTotals.uncachedNonCreationInputTokens += turnUsage.uncachedNonCreationInputTokens;
       usageTotals.totalTokens += turnUsage.totalTokens;
+      if (turnCost) {
+        usageTotals.costUsd = roundUsd((usageTotals.costUsd ?? 0) + turnCost.totalUsd);
+      }
       usageTotals.turnUsage.push({
         turn,
         promptTokens: turnUsage.promptTokens,
         completionTokens: turnUsage.completionTokens,
         cachedTokens: turnUsage.cachedTokens,
         cacheCreationTokens: turnUsage.cacheCreationTokens,
+        uncachedNonCreationInputTokens: turnUsage.uncachedNonCreationInputTokens,
         cacheMissTokens: turnUsage.cacheMissTokens,
         totalTokens: turnUsage.totalTokens,
+        ...(turnCost ? { costUsd: turnCost.totalUsd } : {}),
         cacheField: turnUsage.cacheField,
         cacheTelemetryStatus: turnUsage.cacheTelemetryStatus,
         ttfbMs: result.ttfbMs ?? 0,
@@ -1051,6 +1184,10 @@ export async function runOpenAiCompatibleAgent({
       }
 
       let abortedByInfra = false;
+      let abortedByLoopGuard = false;
+      const turnToolCallRecords = [];
+      let turnHadWorktreeMutation = false;
+
       for (let callIndex = 0; callIndex < toolCalls.length; callIndex += 1) {
         const call = toolCalls[callIndex];
         const fnName = call.function?.name ?? "";
@@ -1060,6 +1197,8 @@ export async function runOpenAiCompatibleAgent({
         } catch {
           parsedArgs = {};
         }
+        turnToolCallRecords.push({ name: fnName, args: parsedArgs });
+        const eventsBefore = traceEvents.length;
         let output;
         try {
           output = executeSandboxedTool(fnName, parsedArgs, {
@@ -1086,9 +1225,74 @@ export async function runOpenAiCompatibleAgent({
           tool_call_id: call.id,
           content: output,
         });
+
+        for (let idx = eventsBefore; idx < traceEvents.length; idx += 1) {
+          const ev = traceEvents[idx];
+          if (
+            ev.kind === "file_write" ||
+            (ev.kind === "command" && Array.isArray(ev.mutatedFiles) && ev.mutatedFiles.length > 0)
+          ) {
+            turnHadWorktreeMutation = true;
+          }
+          if (ev.kind === "command") {
+            let cmdStdout = "";
+            let cmdStderr = "";
+            try {
+              const parsedOut = JSON.parse(output);
+              cmdStdout = parsedOut?.stdout ?? "";
+              cmdStderr = parsedOut?.stderr ?? "";
+            } catch {
+              // Ignore non-JSON tool output.
+            }
+            const cmdTrigger = loopGuardTracker.observeCommandResult({
+              command: ev.command,
+              exitCode: ev.exitCode,
+              signal: ev.signal,
+              timedOut: ev.timedOut,
+              stdout: cmdStdout,
+              stderr: cmdStderr,
+            });
+            if (cmdTrigger) {
+              loopGuardTrigger = cmdTrigger;
+              stopReason = "LOOP_GUARD_STOP";
+              traceEvents.push({
+                ts: new Date().toISOString(),
+                turn,
+                callIndex,
+                toolCallId: call.id ?? null,
+                kind: "loop_guard_stop",
+                ...cmdTrigger,
+              });
+              abortedByLoopGuard = true;
+              break;
+            }
+          }
+        }
+        if (abortedByLoopGuard) break;
       }
+
+      if (!abortedByInfra && !abortedByLoopGuard) {
+        const turnTrigger = loopGuardTracker.observeTurnToolCalls({
+          turnToolCalls: turnToolCallRecords,
+          hadWorktreeMutation: turnHadWorktreeMutation,
+        });
+        if (turnTrigger) {
+          loopGuardTrigger = turnTrigger;
+          stopReason = "LOOP_GUARD_STOP";
+          traceEvents.push({
+            ts: new Date().toISOString(),
+            turn,
+            callIndex: -1,
+            toolCallId: null,
+            kind: "loop_guard_stop",
+            ...turnTrigger,
+          });
+          abortedByLoopGuard = true;
+        }
+      }
+
       persistTrace();
-      if (abortedByInfra) break;
+      if (abortedByInfra || abortedByLoopGuard) break;
     }
 
     // Restore oracle before persisting final trace so any restoreError is recorded faithfully

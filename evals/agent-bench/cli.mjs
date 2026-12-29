@@ -22,7 +22,12 @@ import {
   prepareStressSuite,
 } from "./harness.mjs";
 import { computeFourCellReport, renderFourCellMarkdown } from "./four-cell.mjs";
-import { runOpenAiCompatibleAgent, runPromptCacheProbe } from "./openai-compatible-runner.mjs";
+import { loadPricingFromTable } from "./circuit-breakers.mjs";
+import {
+  PROVIDER_PRESETS,
+  runOpenAiCompatibleAgent,
+  runPromptCacheProbe,
+} from "./openai-compatible-runner.mjs";
 import { scorePreparedRun } from "./verifier.mjs";
 
 const BOOLEAN_FLAGS = new Set([
@@ -31,6 +36,7 @@ const BOOLEAN_FLAGS = new Set([
   "rescore",
   "strict",
   "allow-same-binary",
+  "disable-loop-guard",
 ]);
 
 function parseBooleanFlagValue(flagName, raw) {
@@ -89,7 +95,7 @@ function printHelp() {
       "  node evals/agent-bench/cli.mjs prepare-stress --out-dir <dir> [--model-tag <openai|glm|deepseek|manual>]",
       "  node evals/agent-bench/cli.mjs score --run-dir <dir> [--json]",
       "  node evals/agent-bench/cli.mjs report --suite-dir <dir> [--rescore] [--json] [--write-md <path>]",
-      "  node evals/agent-bench/cli.mjs run-api --run-dir <dir> --provider <openai|glm|deepseek|custom> [--model <m>] [--base-url <url>] [--max-turns <n>] [--ac-bin <path>] [--seed <n>] [--host-mode none|hook|bridge]",
+      "  node evals/agent-bench/cli.mjs run-api --run-dir <dir> --provider <openai|glm|deepseek|custom> [--model <m>] [--base-url <url>] [--max-turns <n>] [--max-tokens <n>] [--per-run-token-cap <n>] [--per-run-usd-cap <usd>] [--ledger <file.json>] [--ledger-stop-usd <usd>] [--price-table <file.json>] [--disable-loop-guard] [--ac-bin <path>] [--seed <n>] [--host-mode none|hook|bridge]",
       "  node evals/agent-bench/cli.mjs cache-probe --provider <openai|glm|deepseek|custom> [--model <m>] [--base-url <url>] [--turns <2..10>] [--min-prefix-chars <0..20000>] [--ac-bin <path>] [--seed <n>] [--out <file.json>] [--write-md <file.md>] [--json]",
       "  node evals/agent-bench/cli.mjs four-cell --arm-a <dirA> --arm-b <dirB> [--strict] [--allow-same-binary] [--require-matrix <name>] [--json] [--write-md <path>]",
       "",
@@ -226,12 +232,35 @@ async function main() {
       throw new Error("run-api requires --run-dir <dir> and --provider <openai|glm|deepseek|custom>");
     }
     const runDir = String(flags["run-dir"]);
+    const providerName = String(flags.provider);
+    const resolvedModelName = flags.model
+      ? String(flags.model)
+      : PROVIDER_PRESETS[providerName]?.defaultModel;
+    const pricing = flags["price-table"]
+      ? loadPricingFromTable(String(flags["price-table"]), {
+          provider: providerName,
+          model: resolvedModelName ?? "",
+        })
+      : null;
     const trace = await runOpenAiCompatibleAgent({
       runDir,
-      provider: String(flags.provider),
+      provider: providerName,
       ...(flags.model ? { model: String(flags.model) } : {}),
       ...(flags["base-url"] ? { baseUrl: String(flags["base-url"]) } : {}),
       ...(flags["max-turns"] ? { maxTurns: Number(flags["max-turns"]) } : {}),
+      ...(flags["max-tokens"] !== undefined ? { maxTokens: Number(flags["max-tokens"]) } : {}),
+      ...(flags["per-run-token-cap"] !== undefined
+        ? { perRunTokenCap: Number(flags["per-run-token-cap"]) }
+        : {}),
+      ...(flags["per-run-usd-cap"] !== undefined
+        ? { perRunUsdCap: Number(flags["per-run-usd-cap"]) }
+        : {}),
+      ...(pricing ? { pricing } : {}),
+      ...(flags.ledger ? { ledgerPath: String(flags.ledger) } : {}),
+      ...(flags["ledger-stop-usd"] !== undefined
+        ? { ledgerStopUsd: Number(flags["ledger-stop-usd"]) }
+        : {}),
+      ...(flags["disable-loop-guard"] ? { loopGuard: { enabled: false } } : {}),
       ...(flags["ac-bin"] ? { acBinPath: String(flags["ac-bin"]) } : {}),
       ...(flags.seed !== undefined
         ? { seed: Number.isFinite(Number(flags.seed)) ? Number(flags.seed) : String(flags.seed) }
@@ -240,7 +269,7 @@ async function main() {
     });
     const score = scorePreparedRun(runDir);
     process.stdout.write(
-      `${JSON.stringify({ runId: score.runId, stopReason: trace.stopReason, infraError: score.infraError, outcome: score.outcome, compliance: score.compliance, usage: score.usage, l2DeliveredBeforeFirstEdit: score.l2DeliveredBeforeFirstEdit }, null, 2)}\n`,
+      `${JSON.stringify({ runId: score.runId, stopReason: trace.stopReason, budgetExceeded: trace.budgetExceeded ?? null, loopGuardTrigger: trace.loopGuardTrigger ?? null, budget: trace.budget ?? null, infraError: score.infraError, outcome: score.outcome, compliance: score.compliance, usage: score.usage, l2DeliveredBeforeFirstEdit: score.l2DeliveredBeforeFirstEdit }, null, 2)}\n`,
     );
     return;
   }

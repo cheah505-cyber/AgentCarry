@@ -26,6 +26,9 @@ describe("AC-002 skeleton smoke tests", () => {
     assert.equal(stderr, "");
     assert.match(stdout, /AgentCarry \(智续\)/);
     assert.match(stdout, /ac <command>/);
+    assert.match(stdout, /Daily Workflow \(Core 4 Primitives\):/);
+    assert.match(stdout, /approve\s+\[HUMAN TTY ONLY\]/);
+    assert.match(stdout, /mcp\s+\[OPT-IN\]/);
     assert.match(stdout, /hook\s+.*claude-session-start \| claude-checkpoint \| delta/);
   });
 

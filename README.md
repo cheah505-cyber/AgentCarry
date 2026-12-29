@@ -81,7 +81,13 @@ flowchart LR
 
 ## ⚡ Quick Start (30-Second Local Tryout)
 
-No AI tool setup needed to try your first handoff:
+Want a zero-write check in an existing repo first? Inspect cross-tool instruction budgets and duplicate-line drift read-only (add `--skip-global-configs` to scan only the repository):
+
+```bash
+npx @agentcarry/cli doctor --verbose --skip-global-configs
+```
+
+No AI tool setup needed to try your first handoff (CLI-first; MCP is opt-in):
 
 ```bash
 mkdir ac-demo && cd ac-demo && git init
@@ -176,6 +182,8 @@ AgentCarry follows a strict **Quality-First (`DEC-07`)** rule: token reductions 
 ---
 
 ## Connect Your AI Tools
+
+> **CLI-first, MCP opt-in**: If your coding agent can run shell commands, plain CLI + Hooks / Skill uses **0 always-loaded MCP schema tokens** (`~1.2k` tokens saved per session). Register `ac mcp` only when a host lacks shell access or you explicitly prefer structured MCP tools.
 
 `ac adapter` only **prints** configuration snippets to stdout and never modifies your host config files.
 
@@ -313,8 +321,18 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 
 ## CLI Reference & Benchmarks
 
+Most day-to-day workflows only need **4 core primitives** plus **1 human-only terminal gate**:
+
+| Role | Command | Purpose |
+| :--- | :--- | :--- |
+| **Daily Core (Agent / Human)** | `ac prime [--changed \| --path <f>]` | Load stable L1 rules, active handoff, open tasks, drift, and path-scoped L2 rules |
+| | `ac task <claim\|list\|show\|done>` | Track scoped tasks and close them only after passing verification |
+| | `ac verify <taskId>` | Run approved acceptance command bound to the current worktree snapshot |
+| | `ac handoff <save\|show>` | Save or inspect a `<=500`-token cross-host handoff before pausing or switching |
+| **Human TTY Gate** | `ac approve <code>` | **[Human-only in real terminal]** Approve privileged policy tickets (never handed to agents) |
+
 <details>
-<summary><strong>Click to expand all 26 CLI commands</strong></summary>
+<summary><strong>Click to expand all 26 CLI commands (setup, memory, backup, MCP & ops)</strong></summary>
 
 | Group | Command | Purpose |
 | :--- | :--- | :--- |
