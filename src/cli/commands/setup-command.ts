@@ -233,6 +233,11 @@ function formatInspectText(
         `Next step: resolve ${attentionCount} action(s) requiring attention (blocked=${blockedCount}, manual_merge_required=${manualMergeCount}) shown above, then run "ac prime --changed".`,
       );
     } else {
+      if (manualOnlyCount > 0) {
+        lines.push(
+          `Note: ${manualOnlyCount} optional host entry/entries are manual-only (see [manual_only] above).`,
+        );
+      }
       lines.push('Next step: run "ac prime --changed" to verify your scoped continuity brief.');
     }
   }
@@ -336,7 +341,12 @@ function formatApplyText(result: SetupApplyResult): string {
     }
     lines.push('Next step: run "ac prime --changed" to start your first scoped session.');
   } else {
-    lines.push("Some actions failed or were blocked; review the items above before retrying.");
+    const blockedCount = result.inspect.actions.filter((a) => a.status === "blocked").length;
+    const blockedPart = blockedCount > 0 ? ` (including ${blockedCount} blocked pre-check)` : "";
+    const manualPart = result.manualCount > 0 ? `, manual_required=${result.manualCount}` : "";
+    lines.push(
+      `Next step: resolve ${result.failedCount} failed/blocked action(s)${blockedPart}${manualPart} shown above before retrying.`,
+    );
   }
   return `${lines.join("\n")}\n`;
 }

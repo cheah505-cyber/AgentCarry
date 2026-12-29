@@ -11,7 +11,7 @@
  *    blocks path escape to `oracle/`, and parses both OpenAI and DeepSeek cache usage fields.
  */
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -2297,7 +2297,13 @@ async function main() {
       prompt_cache_miss_tokens: 200,
     });
     const uAnthropic = extractProviderUsage({
-      input_tokens: 800,
+      input_tokens: 100,
+      output_tokens: 40,
+      cache_read_input_tokens: 900,
+      cache_creation_input_tokens: 0,
+    });
+    const uAnthropicCreate = extractProviderUsage({
+      input_tokens: 200,
       output_tokens: 120,
       cache_read_input_tokens: 600,
       cache_creation_input_tokens: 200,
@@ -2306,6 +2312,12 @@ async function main() {
       prompt_tokens: 1000,
       completion_tokens: 50,
       cached_content_token_count: 750,
+    });
+    const uGeminiCamel = extractProviderUsage({
+      promptTokenCount: 1000,
+      candidatesTokenCount: 50,
+      totalTokenCount: 1050,
+      cachedContentTokenCount: 750,
     });
     const uOmitted = extractProviderUsage({
       prompt_tokens: 500,
@@ -2318,11 +2330,25 @@ async function main() {
     assert.equal(uDeepSeek.cachedTokens, 300);
     assert.equal(uDeepSeek.cacheMissTokens, 200);
     assert.equal(uDeepSeek.cacheField, "prompt_cache_hit_tokens");
-    assert.equal(uAnthropic.cachedTokens, 600);
-    assert.equal(uAnthropic.cacheCreationTokens, 200);
+    assert.equal(uAnthropic.promptTokens, 1000);
+    assert.equal(uAnthropic.cachedTokens, 900);
+    assert.equal(uAnthropic.cacheMissTokens, 100);
+    assert.equal(uAnthropic.totalTokens, 1040);
     assert.equal(uAnthropic.cacheField, "cache_read_input_tokens");
+    assert.equal(uAnthropicCreate.promptTokens, 1000);
+    assert.equal(uAnthropicCreate.cachedTokens, 600);
+    assert.equal(uAnthropicCreate.cacheCreationTokens, 200);
+    assert.equal(uAnthropicCreate.cacheMissTokens, 400);
+    const anthropicSummary = summarizePromptCacheTurns([{ turn: 1, ...uAnthropic }]);
+    assert.equal(anthropicSummary.cacheHitRatePct, 90);
+    assert.ok((anthropicSummary.cacheHitRatePct ?? 101) <= 100);
     assert.equal(uGemini.cachedTokens, 750);
     assert.equal(uGemini.cacheField, "cached_content_token_count");
+    assert.equal(uGeminiCamel.promptTokens, 1000);
+    assert.equal(uGeminiCamel.completionTokens, 50);
+    assert.equal(uGeminiCamel.cachedTokens, 750);
+    assert.equal(uGeminiCamel.totalTokens, 1050);
+    assert.equal(uGeminiCamel.cacheField, "cachedContentTokenCount");
     assert.equal(uOmitted.cachedTokens, 0);
     assert.equal(uOmitted.cacheField, null);
     assert.equal(uOmitted.cacheTelemetryStatus, "provider_omitted");
@@ -2434,6 +2460,12 @@ async function runPromptCacheProbeLoopbackSentinel() {
       const promptTokens = sysTokens + userTokens;
       const completionTokens = 8;
 
+      if (mode === "http_400_echo_secret") {
+        res.writeHead(400, { "Content-Type": "text/plain" });
+        res.end(`upstream rejected Bearer ${secretKey} for model`);
+        return;
+      }
+
       let usage;
       if (mode === "provider_omitted") {
         usage = {
@@ -2486,13 +2518,14 @@ async function runPromptCacheProbeLoopbackSentinel() {
     const baseUrl = `http://127.0.0.1:${addr.port}/v1/chat/completions`;
 
     // 1. Prefix-cache active mode: ac-stable-prefix gets high warm-turn hit rate; volatile-prefix-control gets 0%.
+    // Use minPrefixChars=8000 so the shared static prefix dominates regardless of OS TMPDIR path length.
     const report = await runPromptCacheProbe({
       provider: "custom",
       model: "loopback-cache-sim",
       baseUrl,
       apiKey: secretKey,
       turns: 4,
-      minPrefixChars: 1600,
+      minPrefixChars: 8000,
     });
     assert.equal(report.acPrefixStability.stableAcrossAllTurns, true);
     assert.equal(report.acPrefixStability.uniquePrefixHashes, 1);
@@ -2527,6 +2560,66 @@ async function runPromptCacheProbeLoopbackSentinel() {
     assert.equal(omittedReport.arms.acStablePrefix.summary.cacheHitRatePct, null);
     assert.equal(omittedReport.arms.acStablePrefix.summary.warmTurnCacheHitRatePct, null);
     assert.equal(omittedReport.comparison.deltaWarmCacheHitRatePct, null);
+
+    // 3. CLI `--provider custom` with `API_KEY` env var must succeed end-to-end without leaking the key.
+    mode = "prefix_cache";
+    seenSystemPrefixes.clear();
+    const cliPath = join(import.meta.dirname, "cli.mjs");
+    const cliRun = await new Promise((resolveCli, rejectCli) => {
+      const child = spawn(
+        process.execPath,
+        [
+          cliPath,
+          "cache-probe",
+          "--provider",
+          "custom",
+          "--base-url",
+          baseUrl,
+          "--model",
+          "loopback-custom-cli",
+          "--turns",
+          "2",
+          "--min-prefix-chars",
+          "8000",
+          "--json",
+        ],
+        {
+          env: { ...process.env, API_KEY: secretKey },
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+      let stdout = "";
+      let stderr = "";
+      child.stdout.on("data", (d) => {
+        stdout += d.toString("utf8");
+      });
+      child.stderr.on("data", (d) => {
+        stderr += d.toString("utf8");
+      });
+      child.on("error", rejectCli);
+      child.on("close", (code) => resolveCli({ code, stdout, stderr }));
+    });
+    assert.equal(cliRun.code, 0, `CLI custom provider failed: ${cliRun.stderr}`);
+    assert.equal(cliRun.stdout.includes(secretKey), false);
+    assert.equal(cliRun.stderr.includes(secretKey), false);
+    const cliReport = JSON.parse(cliRun.stdout);
+    assert.equal(cliReport.arms.acStablePrefix.infraError, null);
+    assert.ok((cliReport.arms.acStablePrefix.summary.warmTurnCacheHitRatePct ?? 0) > 60);
+
+    // 4. HTTP 400 error body echoing the API key must be redacted before entering infraError or report output.
+    mode = "http_400_echo_secret";
+    const errReport = await runPromptCacheProbe({
+      provider: "custom",
+      model: "loopback-echo-secret",
+      baseUrl,
+      apiKey: secretKey,
+      turns: 2,
+      minPrefixChars: 800,
+    });
+    assert.equal(errReport.arms.acStablePrefix.infraError?.code, "HTTP_400");
+    assert.equal(errReport.arms.acStablePrefix.infraError?.message.includes("[REDACTED]"), true);
+    assert.equal(JSON.stringify(errReport).includes(secretKey), false);
+    assert.equal(errReport.markdown.includes(secretKey), false);
   } finally {
     await new Promise((resolveClose) => server.close(resolveClose));
   }

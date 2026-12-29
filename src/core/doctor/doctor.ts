@@ -117,7 +117,8 @@ const MIN_GIT_MAJOR = 2;
 const MIN_GIT_MINOR = 31;
 
 export function parseGitVersionString(raw: string): string | null {
-  const match = /\b(\d+\.\d+(?:\.\d+)?)\b/.exec(raw);
+  const cleaned = sanitizeTerminalInline(raw);
+  const match = /\b(\d+\.\d+(?:\.\d+)?)\b/.exec(cleaned);
   return match ? match[1]! : null;
 }
 

@@ -856,12 +856,14 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
   });
 
   it("exposes doctor runtime/verbose rule inventory diagnostics and actionable setup plan summaries", () => {
-    // 1. Git version parser & >=2.31 support boundaries
+    // 1. Git version parser & >=2.31 support boundaries (including ANSI/Bidi-polluted stdout)
     assert.equal(core.parseGitVersionString("git version 2.47.1.windows.1"), "2.47.1");
     assert.equal(core.parseGitVersionString("git version 2.31.0"), "2.31.0");
     assert.equal(core.parseGitVersionString("git version 2.30.9"), "2.30.9");
+    assert.equal(core.parseGitVersionString("git version \u001b[31m2.30.9\u202e"), "2.30.9");
     assert.equal(core.parseGitVersionString("no version here"), null);
     assert.equal(core.isGitVersionSupported("2.30.9"), false);
+    assert.equal(core.isGitVersionSupported(core.parseGitVersionString("git version \u001b[31m2.30.9\u202e")), false);
     assert.equal(core.isGitVersionSupported("2.31.0"), true);
     assert.equal(core.isGitVersionSupported("2.47.1"), true);
     assert.equal(core.isGitVersionSupported("3.0.0"), true);
@@ -972,6 +974,13 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
         "--no-skill",
       ]);
       assert.equal(applyPartial.stdout.includes("Note: 2 action(s) require manual follow-up"), false);
+      assert.equal(
+        applyPartial.stdout.includes(
+          "Next step: resolve 1 failed/blocked action(s) (including 1 blocked pre-check), manual_required=2 shown above before retrying.",
+        ),
+        true,
+        applyPartial.stdout,
+      );
       const afterPreview = runCapture([
         "setup",
         "--cwd",
@@ -992,6 +1001,47 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
         ),
         true,
         afterPreview.stdout,
+      );
+
+      // 4. Pure manual_only preview (ready=0, blocked=0, manual_merge_required=0, manual_only=1) emits optional note
+      const cleanRepoDir = join(tmp, "clean-omp-repo");
+      const cleanHomeDir = join(tmp, "clean-omp-home");
+      mkdirSync(cleanRepoDir, { recursive: true });
+      mkdirSync(cleanHomeDir, { recursive: true });
+      initTempGitRepo(cleanRepoDir);
+      const ompApply = runCapture([
+        "setup",
+        "--apply",
+        "--cwd",
+        cleanRepoDir,
+        "--home",
+        cleanHomeDir,
+        "--host",
+        "omp",
+        "--no-skill",
+      ]);
+      assert.equal(ompApply.code, 0);
+      const ompPreview = runCapture([
+        "setup",
+        "--cwd",
+        cleanRepoDir,
+        "--home",
+        cleanHomeDir,
+        "--host",
+        "omp",
+        "--no-skill",
+      ]);
+      assert.equal(ompPreview.code, 0);
+      assert.match(ompPreview.stdout, /Setup Plan \(ready=0, configured=2, manual=1, blocked=0\):/);
+      assert.equal(
+        ompPreview.stdout.includes("Note: 1 optional host entry/entries are manual-only (see [manual_only] above)."),
+        true,
+        ompPreview.stdout,
+      );
+      assert.equal(
+        ompPreview.stdout.includes('Next step: run "ac prime --changed" to verify your scoped continuity brief.'),
+        true,
+        ompPreview.stdout,
       );
     } finally {
       rmSync(tmp, { recursive: true, force: true });

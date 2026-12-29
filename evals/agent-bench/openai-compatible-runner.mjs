@@ -227,17 +227,36 @@ export function extractProviderUsage(rawUsage) {
       cacheTelemetryStatus: "provider_omitted",
     };
   }
-  const promptTokens = toFiniteNonNegNumber(rawUsage.prompt_tokens ?? rawUsage.input_tokens) ?? 0;
-  const completionTokens =
-    toFiniteNonNegNumber(rawUsage.completion_tokens ?? rawUsage.output_tokens) ?? 0;
 
-  let cachedTokens = null;
-  let cacheField = null;
   const openaiCached = toFiniteNonNegNumber(rawUsage.prompt_tokens_details?.cached_tokens);
   const deepseekCached = toFiniteNonNegNumber(rawUsage.prompt_cache_hit_tokens);
   const anthropicCached = toFiniteNonNegNumber(rawUsage.cache_read_input_tokens);
-  const geminiCached = toFiniteNonNegNumber(rawUsage.cached_content_token_count);
+  const geminiSnakeCached = toFiniteNonNegNumber(rawUsage.cached_content_token_count);
+  const geminiCamelCached = toFiniteNonNegNumber(rawUsage.cachedContentTokenCount);
+  const cacheCreationTokens = toFiniteNonNegNumber(rawUsage.cache_creation_input_tokens) ?? 0;
 
+  // Anthropic Messages API counts only uncached non-creation input in `input_tokens`;
+  // total prompt input is `input_tokens + cache_read_input_tokens + cache_creation_input_tokens`.
+  const isAnthropicShape =
+    rawUsage.prompt_tokens === undefined &&
+    rawUsage.promptTokenCount === undefined &&
+    rawUsage.input_tokens !== undefined &&
+    (anthropicCached !== null || rawUsage.cache_creation_input_tokens !== undefined);
+
+  const rawInputTokens =
+    toFiniteNonNegNumber(
+      rawUsage.prompt_tokens ?? rawUsage.input_tokens ?? rawUsage.promptTokenCount,
+    ) ?? 0;
+  const promptTokens = isAnthropicShape
+    ? rawInputTokens + (anthropicCached ?? 0) + cacheCreationTokens
+    : rawInputTokens;
+  const completionTokens =
+    toFiniteNonNegNumber(
+      rawUsage.completion_tokens ?? rawUsage.output_tokens ?? rawUsage.candidatesTokenCount,
+    ) ?? 0;
+
+  let cachedTokens = null;
+  let cacheField = null;
   if (openaiCached !== null) {
     cachedTokens = openaiCached;
     cacheField = "prompt_tokens_details.cached_tokens";
@@ -247,12 +266,14 @@ export function extractProviderUsage(rawUsage) {
   } else if (anthropicCached !== null) {
     cachedTokens = anthropicCached;
     cacheField = "cache_read_input_tokens";
-  } else if (geminiCached !== null) {
-    cachedTokens = geminiCached;
+  } else if (geminiSnakeCached !== null) {
+    cachedTokens = geminiSnakeCached;
     cacheField = "cached_content_token_count";
+  } else if (geminiCamelCached !== null) {
+    cachedTokens = geminiCamelCached;
+    cacheField = "cachedContentTokenCount";
   }
 
-  const cacheCreationTokens = toFiniteNonNegNumber(rawUsage.cache_creation_input_tokens) ?? 0;
   const explicitMiss = toFiniteNonNegNumber(rawUsage.prompt_cache_miss_tokens);
   const cacheTelemetryStatus = cacheField !== null ? "reported" : "provider_omitted";
   const resolvedCached = cachedTokens ?? 0;
@@ -260,10 +281,13 @@ export function extractProviderUsage(rawUsage) {
     explicitMiss !== null
       ? explicitMiss
       : cacheTelemetryStatus === "reported"
-        ? Math.max(0, promptTokens - resolvedCached)
+        ? isAnthropicShape
+          ? rawInputTokens + cacheCreationTokens
+          : Math.max(0, promptTokens - resolvedCached)
         : null;
   const totalTokens =
-    toFiniteNonNegNumber(rawUsage.total_tokens) ?? promptTokens + completionTokens;
+    toFiniteNonNegNumber(rawUsage.total_tokens ?? rawUsage.totalTokenCount) ??
+    promptTokens + completionTokens;
 
   return {
     promptTokens,
@@ -588,6 +612,12 @@ async function sleep(ms) {
   await new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
 }
 
+function redactSecretText(text, secret) {
+  const raw = String(text ?? "");
+  if (!secret || typeof secret !== "string") return raw;
+  return raw.split(secret).join("[REDACTED]");
+}
+
 async function requestChatCompletion({ baseUrl, apiKey, body }) {
   let lastInfraError = null;
   for (let attempt = 0; attempt <= MAX_HTTP_RETRIES; attempt += 1) {
@@ -607,7 +637,8 @@ async function requestChatCompletion({ baseUrl, apiKey, body }) {
         const payload = await response.json();
         return { ok: true, payload, ttfbMs };
       }
-      const errBody = (await response.text()).slice(0, 800);
+      const rawErrText = (await response.text()).slice(0, 4096);
+      const errBody = redactSecretText(rawErrText, apiKey).slice(0, 800);
       const message = `Provider HTTP ${response.status}: ${errBody}`;
       if (RETRYABLE_HTTP_STATUS.has(response.status) && attempt < MAX_HTTP_RETRIES) {
         lastInfraError = { code: `HTTP_${response.status}`, message };
@@ -617,7 +648,7 @@ async function requestChatCompletion({ baseUrl, apiKey, body }) {
     } catch (error) {
       const isTimeout = error?.name === "TimeoutError" || error?.name === "AbortError";
       const code = isTimeout ? "HTTP_TIMEOUT" : "NETWORK_ERROR";
-      const message = error instanceof Error ? error.message : String(error);
+      const message = redactSecretText(error instanceof Error ? error.message : String(error), apiKey);
       if (attempt < MAX_HTTP_RETRIES) {
         lastInfraError = { code, message };
       } else {
@@ -656,7 +687,8 @@ export async function runOpenAiCompatibleAgent({
   const preset = PROVIDER_PRESETS[provider] ?? null;
   const resolvedBaseUrl = baseUrl ?? preset?.baseUrl;
   const resolvedModel = model ?? preset?.defaultModel;
-  const resolvedApiKey = apiKey ?? (preset ? process.env[preset.apiKeyEnv] : undefined);
+  const resolvedApiKey =
+    apiKey ?? (preset ? process.env[preset.apiKeyEnv] : (process.env.API_KEY ?? process.env.CUSTOM_API_KEY));
 
   if (!resolvedBaseUrl) {
     throw new Error(`Missing --base-url for provider '${provider}'`);
@@ -1116,7 +1148,8 @@ export async function runPromptCacheProbe({
   const preset = PROVIDER_PRESETS[provider] ?? null;
   const resolvedBaseUrl = baseUrl ?? preset?.baseUrl;
   const resolvedModel = model ?? preset?.defaultModel;
-  const resolvedApiKey = apiKey ?? (preset ? process.env[preset.apiKeyEnv] : undefined);
+  const resolvedApiKey =
+    apiKey ?? (preset ? process.env[preset.apiKeyEnv] : (process.env.API_KEY ?? process.env.CUSTOM_API_KEY));
 
   if (!resolvedBaseUrl) {
     throw new Error(`Missing --base-url for provider '${provider}'`);
