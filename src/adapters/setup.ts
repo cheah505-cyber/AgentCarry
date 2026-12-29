@@ -1475,7 +1475,7 @@ export function inspectSetup(rawOptions: SetupOptions = {}): SetupInspectResult 
         scope: "repo",
         targetPath,
         status: "blocked",
-        summary: "AGENTS.md is a symlink or unreadable; refusing to write.",
+        summary: "AGENTS.md is a symlink, exceeds the read limit, or is unreadable; refusing to write.",
       });
     } else {
       const snap = readRegularFileSnapshotUnderRoot(repoRoot, rel);

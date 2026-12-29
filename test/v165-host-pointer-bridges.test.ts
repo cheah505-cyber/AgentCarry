@@ -612,4 +612,105 @@ describe("Direction B2: idempotent managed pointer bridges for existing secondar
       assert.equal(au.nextContent, sample);
     }
   });
+
+  it("closes v1.6.6 audit Nit-1: compact JSON uninstall stays <= 128 KiB via compact fallback instead of pretty-print inflation", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "ac-v166-json-uninstall-"));
+    try {
+      const homeDir = join(tmp, "home");
+      const acHome = join(tmp, "ac-home");
+      const repoDir = join(tmp, "repo");
+      mkdirSync(homeDir, { recursive: true });
+      mkdirSync(acHome, { recursive: true });
+      mkdirSync(join(repoDir, ".claude"), { recursive: true });
+      mkdirSync(join(repoDir, ".cursor"), { recursive: true });
+      initTempGitRepo(repoDir);
+
+      const MAX_BYTES = 128 * 1024;
+      // Compact nested array payload (~44 KiB compact, >154 KiB if pretty-printed with 2-space indents).
+      const denseItems = Array.from({ length: 22_000 }, (_, i) => i % 10);
+
+      // 1. Compact .claude/settings.local.json with BOM + CRLF and exact managed SessionStart hook.
+      const claudePayload = {
+        userDense: denseItems,
+        hooks: {
+          SessionStart: [
+            {
+              matcher: "startup|resume|compact|clear|fork",
+              hooks: [{ type: "command", command: "ac hook claude-session-start" }],
+            },
+          ],
+        },
+      };
+      const compactClaudeRaw = `\uFEFF${JSON.stringify(claudePayload)}\r\n`;
+      assert.equal(Buffer.byteLength(compactClaudeRaw, "utf8") < MAX_BYTES, true);
+      assert.equal(Buffer.byteLength(`${JSON.stringify({ userDense: denseItems }, null, 2)}\r\n`, "utf8") > MAX_BYTES, true);
+      writeFileSync(join(repoDir, ".claude", "settings.local.json"), compactClaudeRaw, "utf8");
+
+      // 2. Compact .cursor/mcp.json with exact managed agentcarry server.
+      const mcpPayload = {
+        userDense: denseItems,
+        mcpServers: {
+          agentcarry: { command: "ac", args: ["mcp"] },
+          other: { command: "echo", args: ["ok"] },
+        },
+      };
+      const compactMcpRaw = `${JSON.stringify(mcpPayload)}\n`;
+      assert.equal(Buffer.byteLength(compactMcpRaw, "utf8") < MAX_BYTES, true);
+      writeFileSync(join(repoDir, ".cursor", "mcp.json"), compactMcpRaw, "utf8");
+
+      const uninstallRes = uninstallSetup({
+        cwd: repoDir,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        pathEnv: "",
+      });
+      assert.equal(uninstallRes.failedCount, 0);
+      assert.equal(
+        uninstallRes.outcomes.find((o) => o.id === "host-claude-hook")?.outcome,
+        "removed",
+      );
+      assert.equal(
+        uninstallRes.outcomes.find((o) => o.id === "host-cursor-mcp")?.outcome,
+        "removed",
+      );
+
+      // Both uninstalled files must stay <= 128 KiB, preserve BOM/CRLF & user payload, and remain readable by subsequent inspectSetup.
+      const afterClaudeRaw = readFileSync(join(repoDir, ".claude", "settings.local.json"), "utf8");
+      assert.equal(Buffer.byteLength(afterClaudeRaw, "utf8") <= MAX_BYTES, true);
+      assert.equal(afterClaudeRaw.startsWith("\uFEFF"), true);
+      assert.equal(afterClaudeRaw.endsWith("\r\n"), true);
+      const afterClaude = JSON.parse(afterClaudeRaw.slice(1)) as Record<string, unknown>;
+      assert.equal(afterClaude.hooks, undefined);
+      assert.deepEqual(afterClaude.userDense, denseItems);
+
+      const afterMcpRaw = readFileSync(join(repoDir, ".cursor", "mcp.json"), "utf8");
+      assert.equal(Buffer.byteLength(afterMcpRaw, "utf8") <= MAX_BYTES, true);
+      const afterMcp = JSON.parse(afterMcpRaw) as {
+        userDense: number[];
+        mcpServers: Record<string, unknown>;
+      };
+      assert.equal(afterMcp.mcpServers.agentcarry, undefined);
+      assert.deepEqual(afterMcp.mcpServers.other, { command: "echo", args: ["ok"] });
+      assert.deepEqual(afterMcp.userDense, denseItems);
+
+      // Subsequent inspectSetup must NOT classify either file as blocked (>128 KiB).
+      const reInspect = inspectSetup({
+        cwd: repoDir,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        profile: "repo",
+        pathEnv: "",
+      });
+      assert.notEqual(
+        reInspect.actions.find((a) => a.id === "host-claude-hook")?.status,
+        "blocked",
+      );
+      assert.notEqual(
+        reInspect.actions.find((a) => a.id === "host-cursor-mcp")?.status,
+        "blocked",
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

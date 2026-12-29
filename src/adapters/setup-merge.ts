@@ -905,11 +905,34 @@ export function parseStrictJsonObjectNoDuplicates(raw: string): Record<string, u
 function serializeJsonPreservingBomAndEol(
   value: Record<string, unknown>,
   originalRaw: string,
+  pretty = true,
 ): string {
   const hasBom = originalRaw.charCodeAt(0) === 0xfeff;
   const eol = detectDominantEol(originalRaw);
-  const body = formatBlockWithEol(`${JSON.stringify(value, null, 2)}\n`, eol);
+  const rawJson = pretty ? JSON.stringify(value, null, 2) : JSON.stringify(value);
+  const body = formatBlockWithEol(`${rawJson}\n`, eol);
   return hasBom ? `\uFEFF${body}` : body;
+}
+
+/**
+ * Serializes JSON for uninstall without inflating a compact `<128 KiB` input past
+ * `MAX_SETUP_MERGE_BYTES` (closes v1.6.6 audit Nit-1). Falls back to compact JSON
+ * preserving BOM/EOL when pretty-printing would exceed the limit, and returns `null`
+ * (fail closed -> manual_required) if even compact output would still exceed it.
+ */
+export function serializeJsonWithinSetupLimit(
+  value: Record<string, unknown>,
+  originalRaw: string,
+): string | null {
+  const prettyContent = serializeJsonPreservingBomAndEol(value, originalRaw, true);
+  if (Buffer.byteLength(prettyContent, "utf8") <= MAX_SETUP_MERGE_BYTES) {
+    return prettyContent;
+  }
+  const compactContent = serializeJsonPreservingBomAndEol(value, originalRaw, false);
+  if (Buffer.byteLength(compactContent, "utf8") <= MAX_SETUP_MERGE_BYTES) {
+    return compactContent;
+  }
+  return null;
 }
 
 /** Event names carrying AgentCarry checkpoint hooks (M2: SessionStart + 3 checkpoint events). */
@@ -1258,9 +1281,16 @@ export function inspectClaudeHookJsonUninstall(
   }
 
   const isEmpty = Object.keys(nextRoot).length === 0;
+  const nextContent = serializeJsonWithinSetupLimit(nextRoot, existingContent);
+  if (nextContent === null) {
+    return {
+      status: "manual_required",
+      reason: `Uninstalling AgentCarry hooks from .claude/settings.local.json would exceed the ${MAX_SETUP_MERGE_BYTES}-byte safety limit; remove manually.`,
+    };
+  }
   return {
     status: "ready_to_uninstall",
-    nextContent: serializeJsonPreservingBomAndEol(nextRoot, existingContent),
+    nextContent,
     removeFile: isEmpty,
     summary: "Remove AgentCarry SessionStart/checkpoint hooks from .claude/settings.local.json.",
   };
@@ -1411,9 +1441,16 @@ export function inspectMcpServersJsonUninstall(args: {
   }
 
   const isEmpty = Object.keys(nextRoot).length === 0;
+  const nextContent = serializeJsonWithinSetupLimit(nextRoot, args.existingContent);
+  if (nextContent === null) {
+    return {
+      status: "manual_required",
+      reason: `Uninstalling AgentCarry MCP server from ${args.fileLabel} would exceed the ${MAX_SETUP_MERGE_BYTES}-byte safety limit; remove manually.`,
+    };
+  }
   return {
     status: "ready_to_uninstall",
-    nextContent: serializeJsonPreservingBomAndEol(nextRoot, args.existingContent),
+    nextContent,
     removeFile: isEmpty,
     summary: `Remove AgentCarry MCP server from ${args.fileLabel}.`,
   };

@@ -19,6 +19,7 @@ import {
   parseStrictJsonValueNoDuplicates,
   readRegularFileSnapshotUnderRoot,
   replaceFileSafelyWithBackup,
+  serializeJsonWithinSetupLimit,
   validateSetupCommand,
   type SetupBackupRun,
 } from "./setup-merge.js";
@@ -1412,9 +1413,15 @@ export function applyNativeHostMcpRemove(args: {
         };
       }
       const nextRoot = { ...parsed, mcp: mcpObj };
-      const eol = snap.content.includes("\r\n") ? "\r\n" : "\n";
-      const hasBom = snap.content.charCodeAt(0) === 0xfeff;
-      const serialized = `${hasBom ? "\uFEFF" : ""}${`${JSON.stringify(nextRoot, null, 2)}\n`.replace(/\n/g, eol)}`;
+      const serialized = serializeJsonWithinSetupLimit(nextRoot, snap.content);
+      if (serialized === null) {
+        return {
+          ok: false,
+          failureKind: "manual",
+          detail:
+            "Uninstalling AgentCarry from opencode.json would exceed the 128 KiB safety limit; remove `agentcarry` manually.",
+        };
+      }
       replaceFileSafelyWithBackup({
         authorizedRootPath: canonicalHome,
         relativeTarget: relTarget,
