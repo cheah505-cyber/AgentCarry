@@ -20,7 +20,12 @@ import {
   resolveProjectDbPath,
   type BoundScopeResolution,
 } from "../scope/init.js";
-import { assertNoNestedManifestAmbiguity, readExistingManifest } from "../scope/manifest.js";
+import {
+  assertNoNestedManifestAmbiguity,
+  computeManifestClosurePolicyDigest,
+  readExistingManifest,
+} from "../scope/manifest.js";
+import { getAnchoredTaskPolicyClosureDigest } from "../verify/workflow.js";
 import {
   findUnexpectedDirtyProtectedPaths,
   normalizePosixRelPath,
@@ -264,6 +269,25 @@ export function generateProvenanceTrailer(
         "unverified",
         error instanceof Error ? error.message : String(error),
       );
+    }
+
+    const anchoredClosureDigest = getAnchoredTaskPolicyClosureDigest(
+      store,
+      bound.projectId,
+      bound.scopeId,
+      task.taskId,
+    );
+    if (anchoredClosureDigest !== null) {
+      const currentClosureDigest = computeManifestClosurePolicyDigest(
+        readExistingManifest(bound.worktreePath)?.manifest,
+      );
+      if (currentClosureDigest !== anchoredClosureDigest) {
+        return buildResult(
+          false,
+          "unverified",
+          "Manifest verify_input_paths or verify_runtime_probes drifted since human policy approval",
+        );
+      }
     }
 
     let liveSnapshot: ReturnType<typeof computeWorktreeContentSnapshot>;

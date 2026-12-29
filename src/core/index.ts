@@ -199,6 +199,7 @@ export {
   NestedManifestAmbiguityError,
   PROJECT_MANIFEST_NAME,
   assertNoNestedManifestAmbiguity,
+  computeManifestClosurePolicyDigest,
   createManifestExclusive,
   generateProjectId,
   getManifestRelativePath,
@@ -385,6 +386,7 @@ export {
 } from "./provenance/provenance.js";
 export {
   MAX_ACCEPTANCE_COMMAND_LENGTH,
+  LOCKFILE_BASENAMES,
   MAX_ALLOWED_PROTECTED_PATHS,
   MAX_ALLOWED_PROTECTED_PATH_LENGTH,
   MAX_FUTURE_CLOCK_SKEW_MS,

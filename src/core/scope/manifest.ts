@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 
@@ -141,6 +141,12 @@ export function validateVerifyInputPaths(paths: readonly string[]): string[] {
       );
     }
     const trimmed = raw.trim().replaceAll("\\", "/").replace(/^\.\//, "").replace(/\/+$/, "");
+    if (/[*?[\]{}]/.test(trimmed)) {
+      throw new ManifestError(
+        "INVALID_VERIFY_INPUT_PATHS",
+        `verify_input_paths only accepts exact repo-relative file or directory paths (glob characters are not supported): "${raw}"`,
+      );
+    }
     if (
       trimmed.length === 0 ||
       trimmed.length > MAX_VERIFY_INPUT_PATH_LENGTH ||
@@ -157,6 +163,25 @@ export function validateVerifyInputPaths(paths: readonly string[]): string[] {
     normalized.push(trimmed);
   }
   return [...new Set(normalized)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/**
+ * Computes a deterministic SHA-256 digest of a manifest's human-governed verification
+ * closure policy (`verify_input_paths` + `verify_runtime_probes`) so `--local-only`
+ * ignored manifests cannot have closure rules silently stripped before `ac verify`.
+ */
+export function computeManifestClosurePolicyDigest(
+  manifest: Pick<ProjectManifest, "verifyInputPaths" | "verifyRuntimeProbes"> | null | undefined,
+): string {
+  const verifyInputPaths = [...(manifest?.verifyInputPaths ?? [])].sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+  const verifyRuntimeProbes = [...(manifest?.verifyRuntimeProbes ?? [])].sort((a, b) =>
+    a < b ? -1 : a > b ? 1 : 0,
+  );
+  return createHash("sha256")
+    .update(JSON.stringify({ verifyInputPaths, verifyRuntimeProbes }), "utf8")
+    .digest("hex");
 }
 
 export function validateVerifyRuntimeProbes(probes: readonly string[]): string[] {

@@ -64,6 +64,8 @@ const MEMORY_CATEGORY_RANK: Readonly<Record<MemoryCategory, number>> = {
   module_map: 4,
 };
 
+const MAX_CHANGED_L2_MATCH_PATHS = 512;
+
 /**
  * Known static repo-level pointers discovered read-only (existence check only;
  * `.agentcarry/PROJECT_INDEX.md` is intentionally excluded so exporting it mid-session
@@ -1427,7 +1429,10 @@ export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult 
   if (useChangedFromProbe) {
     const sample = dirtyStatusHolder.sample;
     if (sample !== null && sample.ok && sample.raw !== null) {
-      const changed = selectChangedWorktreePathsFromStatus(sample.raw, maxPaths);
+      // Decouple L2 rule-matching candidate recall cap from legacy 64-path display cap so
+      // cross-package monorepo edits do not silently drop tail-alphabet package rules.
+      const l2CandidateCap = Math.max(maxPaths, MAX_CHANGED_L2_MATCH_PATHS);
+      const changed = selectChangedWorktreePathsFromStatus(sample.raw, l2CandidateCap);
       targetPaths = changed.paths;
       truncatedPathCount = changed.truncatedCount;
       skippedPathCount = changed.skippedCount ?? 0;

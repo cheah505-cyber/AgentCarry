@@ -626,14 +626,22 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
 
     if (parsed.values.json) {
       const includeOutput = parsed.values["show-output"] === true;
+      const absentMeta =
+        result.absentInputPaths.length > 0
+          ? {
+              absentInputCount: result.absentInputPaths.length,
+              absentInputPaths: result.absentInputPaths,
+            }
+          : {};
       const payload = includeOutput
-        ? { ...result, outputOmitted: false }
+        ? { ...result, ...absentMeta, outputOmitted: false }
         : {
             scope: result.scope,
             record: result.record,
             evidence: result.evidence,
             eventId: result.eventId,
             replayed: result.replayed,
+            ...absentMeta,
             outputOmitted: true,
           };
       io.stdout(`${JSON.stringify(payload, null, 2)}\n`);
@@ -656,6 +664,11 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
             : []),
           ...(ev.seed ? [`  Seed:    ${ev.seed}`] : []),
           ...(ev.isolatedWorktree ? ["  Isolated: true (detached worktree)"] : []),
+          ...(result.absentInputPaths.length > 0
+            ? [
+                `  Absent:  ${result.absentInputPaths.length} verify_input_paths entry/entries not found on disk (${result.absentInputPaths.slice(0, 5).join(", ")}${result.absentInputPaths.length > 5 ? ", ..." : ""})`,
+              ]
+            : []),
           ...(result.record.baselineGitHeadSha === null
             ? [
                 `  Baseline: (none — legacy task; committed protected-path audit inactive until: ac task set-policy ${sanitizeTerminalInline(result.record.taskId)} --acceptance "<cmd>" --refresh-baseline --human-approved-policy)`,

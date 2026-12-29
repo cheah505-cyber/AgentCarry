@@ -7,7 +7,7 @@ export const MAX_ACCEPTANCE_COMMAND_LENGTH = 512;
 export const MAX_VERIFY_SEED_LENGTH = 128;
 export const MAX_VERIFY_ATTEMPTS_LIMIT = 1000;
 export const MAX_FUTURE_CLOCK_SKEW_MS = 5 * 60 * 1000;
-export const MAX_ALLOWED_PROTECTED_PATHS = 32;
+export const MAX_ALLOWED_PROTECTED_PATHS = 128;
 export const MAX_ALLOWED_PROTECTED_PATH_LENGTH = 256;
 
 const SAFE_ENTITY_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/;
@@ -49,6 +49,7 @@ export type VerificationGateErrorCode =
   | "VERIFICATION_ATTEMPTS_EXCEEDED"
   | "VERIFICATION_MUTATED_CONTENT"
   | "VERIFICATION_SNAPSHOT_REJECTED"
+  | "VERIFY_CLOSURE_POLICY_DRIFT"
   | "ISOLATED_WORKTREE_REQUIRES_CLEAN_TREE"
   | "GIT_INDEX_FLAGGED_PATHS"
   | "PROTECTED_PATH_DIRTY"
@@ -71,6 +72,7 @@ export const VERIFICATION_GATE_ERROR_CODES: ReadonlySet<VerificationGateErrorCod
   "VERIFICATION_ATTEMPTS_EXCEEDED",
   "VERIFICATION_MUTATED_CONTENT",
   "VERIFICATION_SNAPSHOT_REJECTED",
+  "VERIFY_CLOSURE_POLICY_DRIFT",
   "ISOLATED_WORKTREE_REQUIRES_CLEAN_TREE",
   "GIT_INDEX_FLAGGED_PATHS",
   "PROTECTED_PATH_DIRTY",
@@ -547,19 +549,34 @@ export function assertCanonicalSnapshotRelPath(
 
 const PROTECTED_EXACT_REL_PATHS = new Set([".agentcarry/project.toml"]);
 
-/** Basenames protected at repository root AND inside nested workspace packages. */
-const PROTECTED_BASENAMES = new Set([
-  "package.json",
+/** Cross-ecosystem lockfile basenames eligible for larger streaming single-file snapshot hashing. */
+export const LOCKFILE_BASENAMES: ReadonlySet<string> = new Set([
   "package-lock.json",
   "pnpm-lock.yaml",
   "yarn.lock",
   "bun.lock",
   "bun.lockb",
   "deno.lock",
+  "cargo.lock",
+  "uv.lock",
+  "poetry.lock",
+  "go.sum",
+  "pipfile.lock",
+  "gemfile.lock",
+  "composer.lock",
+  "flake.lock",
+]);
+
+/** Basenames protected at repository root AND inside nested workspace packages. */
+const PROTECTED_BASENAMES = new Set([
+  ...LOCKFILE_BASENAMES,
+  "package.json",
+  "pnpm-workspace.yaml",
   "pyproject.toml",
   "pytest.ini",
   "cargo.toml",
   "go.mod",
+  "go.work",
   "gemfile",
   "makefile",
   "justfile",

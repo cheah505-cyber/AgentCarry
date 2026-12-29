@@ -4,7 +4,8 @@
 > 1. **已落地 P0 收口（`v1.5.0` → `v1.6.0`）**：完整威胁模型、L0–L3 放行表与不保证事项已写入 [SECURITY.md](../SECURITY.md)；`ac backup` / `ac backup verify` 与极简安全 `ac restore`（含 `.ac-restore.lock`、覆盖前强制前置备份、防漂移身份校验、交互 TTY `--force` 门禁）已交付（见 [docs/offline-backup-restore.md](offline-backup-restore.md)）；异步审批票据队列 + 本地 Web UI 审批 + Linux `zenity` 弹窗（M1）、确定性中断恢复与只读恢复快照（M2）、`ac setup --profile minimal|repo` 与 `ac init --local-only`（M4）、6/6 反向变异负面测试与密钥扫描扩展（M5）、以及可选 CLI 专属 `ac handoff save --expected-handoff-id` 乐观锁（`HANDOFF-CAS-01`，随 `v1.6.0` 交付，`4322a81`）均已通过 3-OS CI 与 CodeQL；三档分级宿主矩阵已写入双语 `README` 与 `docs/CAPABILITIES*.md`。
 > 2. **已收敛 `v1.6.1` 审批体验与受保护路径收口方向（2026-12-26）**：经双盲独立审查裁决（[2026-12-26-tty-approval-friction-decision-card.md](reviews/2026-12-26-tty-approval-friction-decision-card.md)），冻结 `v1.6.0`（Schema v10 不变），将结构化审批回执、独立只读 `ac approvals wait`、`ac ui` 多项目待批导航微调及 `PROTECTED_PATH_RES` 补盲归口 `APPROVAL-WAIT-01`（`v1.6.1`，零迁移）；否决 S3/S4-WebAuthn/S5/无 TTY 后台审批守护。
 > 3. **`superseded` 条款**：文末原“每一项产品化能力都必须遵循 `PROC-02`（七文档/文档门禁）”与默认 7 根级文档要求已于 2026-12-16 裁决降级为可选参考并 **`superseded`**（见 `docs/reviews/2026-12-16-ac-architecture-and-capability-roadmap-review-card.md` §6）。
-> 4. **未落地 / 后续跟进**：P1–P3 中的多人协作、Monorepo 目录级作用域、超大规模脏树/慢速 FS 性能压测、团队级外部审批身份与跨机同步（`AC-014` 挂起）仍按实测数据后置推进，不声称已具备相关保障。
+> 4. **Monorepo 阶段 2 收口（2026-12-29）**：经双盲独立审查裁决（[2026-12-29-monorepo-dir-scope-decision-card.md](reviews/2026-12-29-monorepo-dir-scope-decision-card.md)），采纳 **`M5` + `L1`/`L4` + `SP1`**（维持单 worktree×branch `scope_id`、Schema v10、6 键 manifest、MCP 7 工具与全工作树 `contentTreeDigest`，否决目录进 `scope_id` 的假隔离 `M1`、嵌套独立项目 `M2`、局部证据 `M4`、`L2`/`L3` 与 `SP2`/`SP3`），同期补齐 `verify_input_paths` 禁 glob、`--local-only` 闭包策略人类锚定、跨生态锁文件/工作区保护、>4 MiB 脏锁流式哈希、`restore` 逐表结构与连续迁移校验及 `prime --changed` 512 路径 L2 召回；持久化任务标签 `M3` 与显式全量物化隔离验收 `SP4` 延后待真实痛点样本。
+> 5. **未落地 / 后续跟进**：P2–P3 中的多人协作、团队级外部审批身份、跨机同步（`AC-014` 挂起）、慢速 FS（APFS/NTFS/WSL2/NFS）跨平台实测与 `oc-new` 原型成熟度仍按实测数据后置推进，不声称已具备相关保障。
 
 ## 优先级总览
 

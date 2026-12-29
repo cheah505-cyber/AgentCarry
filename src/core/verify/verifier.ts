@@ -19,6 +19,7 @@ import {
   hashRegularFileUnderRoot,
 } from "../scope/path-safety.js";
 import {
+  LOCKFILE_BASENAMES,
   VerificationGateError,
   assertCanonicalSnapshotRelPath,
   findUnexpectedDirtyProtectedPaths,
@@ -453,7 +454,11 @@ function fingerprintWorktreePath(
     return { path: relPath, status, kind: "dir", digest: "DIR" };
   }
   if (stat.isFile()) {
-    const maxForThisFile = Math.min(MAX_SINGLE_FINGERPRINT_FILE_BYTES, budget.remainingBytes);
+    const baseName = relPath.slice(relPath.lastIndexOf("/") + 1).toLowerCase();
+    const singleFileCap = LOCKFILE_BASENAMES.has(baseName)
+      ? MAX_CONFIG_HASH_BYTES
+      : MAX_SINGLE_FINGERPRINT_FILE_BYTES;
+    const maxForThisFile = Math.min(singleFileCap, budget.remainingBytes);
     if (maxForThisFile <= 0) {
       throw new UnsafeFileError(
         "FILE_TOO_LARGE",
@@ -814,7 +819,7 @@ function wrapSnapshotError(error: unknown): never {
   if (error instanceof UnsafeFileError) {
     const safeReason =
       error.code === "FILE_TOO_LARGE"
-        ? "Refusing worktree snapshot: file or cumulative dirty content exceeded safety size budget. Commit or stage large binary artifacts or run on a clean tree."
+        ? "Refusing worktree snapshot: file or cumulative dirty content exceeded safety size budget. Commit large artifacts cleanly or run on a clean tree."
         : error.code === "FILE_MUTATED_DURING_READ"
           ? "Refusing worktree snapshot: file changed concurrently while hashing."
           : "Refusing worktree snapshot: unsupported or unsafe file encountered in worktree.";
@@ -1396,6 +1401,7 @@ export interface ExecuteAcceptanceVerificationResult {
   readonly evidence: VerificationEvidence;
   readonly stdout: string;
   readonly stderr: string;
+  readonly absentInputPaths: readonly string[];
 }
 
 /**
@@ -1455,6 +1461,12 @@ export function executeAcceptanceVerification(
         "ISOLATED_WORKTREE_REQUIRES_CLEAN_TREE",
         `Isolated worktree verification requires a clean working tree (found ${preSnapshot.dirtyPaths.length} dirty path(s): ${preSnapshot.dirtyPaths.slice(0, 5).join(", ")}). Commit or stash changes first.`,
         { dirtyPaths: preSnapshot.dirtyPaths },
+      );
+    }
+    if (preSnapshot.inputClosureEntries.length > 0) {
+      throw new VerificationGateError(
+        "ISOLATED_WORKTREE_REQUIRES_CLEAN_TREE",
+        "Isolated worktree verification does not materialize gitignored verify_input_paths into the temporary checkout; run standard ac verify on the working tree instead.",
       );
     }
   }
@@ -1616,5 +1628,9 @@ export function executeAcceptanceVerification(
     ...(input.isolatedWorktree === true ? { isolatedWorktree: true } : {}),
   };
 
-  return { evidence, stdout, stderr };
+  const absentInputPaths = preSnapshot.inputClosureEntries
+    .filter((entry) => entry.kind === "absent")
+    .map((entry) => entry.path);
+
+  return { evidence, stdout, stderr, absentInputPaths };
 }

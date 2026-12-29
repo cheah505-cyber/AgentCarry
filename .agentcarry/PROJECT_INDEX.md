@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=af4bad46fa9372db1cc27b75f23e7760fa4ea9caa538f6358505762671ad7716 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=68d804f3eb5fb316c924193f2b70dbc79df6cc3263ab717981d9ad284a3f7a16 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -22,8 +22,8 @@
 - [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_127dbeb7-a580-4246-b3e0-3c84fd6e8986` (from: `cli:local`)
-- next_first_action: Choose next stage: (1) Stage 3 ADOPTION-RISK-P1-P3 (monorepo dir-scope & 100k+ file fingerprint perf), or (2) follow up on awesome-mcp-servers#25243 / community feedback.
+- handoff_id: `hoff_76bdfb9c-c38c-463f-89f0-0266d521e76c` (from: `cli:local`)
+- next_first_action: 1) Run GPT/Kimi dual-blind review on docs/reviews/2026-12-29-monorepo-dir-scope-review-card.md; 2) Before any release, run PROC-01 dual-blind code audit on 9e41803..77e9a21 (touches src/core/verify/* & CLI error surfaces).
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`

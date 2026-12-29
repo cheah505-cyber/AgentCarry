@@ -115,8 +115,77 @@ interface CanonicalSchemaExpectation {
   readonly requiredTables: readonly string[];
   readonly requiredTablesSet: ReadonlySet<string>;
   readonly projectScopedTables: readonly string[];
+  readonly tableStructures: ReadonlyMap<string, string>;
   readonly triggers: ReadonlyMap<string, { readonly tblName: string; readonly normalizedSql: string }>;
   readonly indexes: ReadonlyMap<string, { readonly tblName: string; readonly normalizedSql: string }>;
+}
+
+function buildTableStructureSignature(
+  queryAll: <T extends Record<string, unknown>>(sql: string) => readonly T[],
+  tableName: string,
+  createSql: string,
+): string {
+  const quoted = `"${tableName.replaceAll('"', '""')}"`;
+  const cols = queryAll<{
+    name?: unknown;
+    type?: unknown;
+    notnull?: unknown;
+    dflt_value?: unknown;
+    pk?: unknown;
+  }>(`PRAGMA table_info(${quoted});`).map((c) => [
+    String(c.name ?? ""),
+    String(c.type ?? "").toUpperCase(),
+    Number(c.notnull ?? 0),
+    c.dflt_value === null || c.dflt_value === undefined ? null : String(c.dflt_value),
+    Number(c.pk ?? 0),
+  ]);
+
+  const indexList = queryAll<{
+    name?: unknown;
+    unique?: unknown;
+    origin?: unknown;
+    partial?: unknown;
+  }>(`PRAGMA index_list(${quoted});`);
+  const inlineUniqueKeys: string[] = [];
+  for (const idx of indexList) {
+    if (String(idx.origin ?? "") !== "u" || Number(idx.unique ?? 0) !== 1) {
+      continue;
+    }
+    const idxName = String(idx.name ?? "");
+    const quotedIdx = `"${idxName.replaceAll('"', '""')}"`;
+    const idxCols = queryAll<{ seqno?: unknown; name?: unknown }>(`PRAGMA index_info(${quotedIdx});`)
+      .slice()
+      .sort((a, b) => Number(a.seqno ?? 0) - Number(b.seqno ?? 0))
+      .map((ic) => String(ic.name ?? ""));
+    inlineUniqueKeys.push(JSON.stringify({ cols: idxCols, partial: Number(idx.partial ?? 0) }));
+  }
+  inlineUniqueKeys.sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
+
+  const foreignKeys = queryAll<{
+    id?: unknown;
+    seq?: unknown;
+    table?: unknown;
+    from?: unknown;
+    to?: unknown;
+    on_update?: unknown;
+    on_delete?: unknown;
+  }>(`PRAGMA foreign_key_list(${quoted});`)
+    .slice()
+    .sort((a, b) => Number(a.id ?? 0) - Number(b.id ?? 0) || Number(a.seq ?? 0) - Number(b.seq ?? 0))
+    .map((fk) => [
+      String(fk.table ?? ""),
+      String(fk.from ?? ""),
+      String(fk.to ?? ""),
+      String(fk.on_update ?? "").toUpperCase(),
+      String(fk.on_delete ?? "").toUpperCase(),
+    ]);
+
+  return JSON.stringify({
+    cols,
+    inlineUniqueKeys,
+    foreignKeys,
+    ddl: normalizeSqlForComparison(createSql),
+  });
 }
 
 const canonicalSchemaCache = new Map<number, CanonicalSchemaExpectation>();
@@ -223,12 +292,17 @@ function getCanonicalSchemaExpectation(schemaVersion: number): CanonicalSchemaEx
 
     const requiredTables: string[] = [];
     const projectScopedTables: string[] = [];
+    const tableStructures = new Map<string, string>();
     const triggers = new Map<string, { readonly tblName: string; readonly normalizedSql: string }>();
     const indexes = new Map<string, { readonly tblName: string; readonly normalizedSql: string }>();
 
+    const memQueryAll = <T extends Record<string, unknown>>(sql: string): readonly T[] =>
+      mem.all<T>(sql);
+
     for (const row of rows) {
-      if (row.type === "table") {
+      if (row.type === "table" && typeof row.sql === "string") {
         requiredTables.push(row.name);
+        tableStructures.set(row.name, buildTableStructureSignature(memQueryAll, row.name, row.sql));
         const cols = mem.all<{ name: string }>(`PRAGMA table_info("${row.name.replaceAll('"', '""')}");`);
         if (cols.some((c) => c.name === "project_id")) {
           projectScopedTables.push(row.name);
@@ -250,6 +324,7 @@ function getCanonicalSchemaExpectation(schemaVersion: number): CanonicalSchemaEx
       requiredTables,
       requiredTablesSet: new Set(requiredTables),
       projectScopedTables,
+      tableStructures,
       triggers,
       indexes,
     };
@@ -773,6 +848,19 @@ function validateRestoreSnapshotStructure(
             `Restore snapshot contains unexpected table "${name}" not defined by canonical schema v${expectedSchemaVersion}.`,
           );
         }
+        const expectedStructure = canonical.tableStructures.get(name);
+        const actualStructure = buildTableStructureSignature(
+          <T extends Record<string, unknown>>(pragmaSql: string) =>
+            db!.prepare(pragmaSql).all() as T[],
+          name,
+          sql,
+        );
+        if (!expectedStructure || actualStructure !== expectedStructure) {
+          throw new BackupError(
+            "BACKUP_INTEGRITY_FAILED",
+            `Restore snapshot table "${name}" columns, constraints, or DDL do not match canonical schema v${expectedSchemaVersion}.`,
+          );
+        }
         tableNames.add(name);
       }
       if (type === "index" && sql.length > 0) {
@@ -837,6 +925,19 @@ function validateRestoreSnapshotStructure(
           `Restore snapshot (schema v${expectedSchemaVersion}) is missing required governance trigger "${reqTrigger}".`,
         );
       }
+    }
+
+    const migrationRows = db
+      .prepare("SELECT version FROM schema_migrations ORDER BY version ASC;")
+      .all() as Array<{ version?: unknown }>;
+    if (
+      migrationRows.length !== expectedSchemaVersion ||
+      migrationRows.some((row, idx) => Number(row.version) !== idx + 1)
+    ) {
+      throw new BackupError(
+        "BACKUP_INTEGRITY_FAILED",
+        `Restore snapshot schema_migrations history is incomplete or non-contiguous for schema v${expectedSchemaVersion}.`,
+      );
     }
 
     const projectRows = db

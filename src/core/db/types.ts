@@ -421,6 +421,8 @@ export interface CreateTaskInput {
   readonly baselineGitHeadSha?: string;
   /** Runtime-captured default baseline excluded from idempotency fingerprint so v7/v8 retries stay idempotent. */
   readonly defaultBaselineGitHeadSha?: string;
+  /** Optional SHA-256 of manifest verify_input_paths/verify_runtime_probes anchored at human policy creation (excluded from idempotency fingerprint). */
+  readonly policyManifestClosureDigest?: string;
   readonly allowedProtectedPaths?: readonly string[];
   readonly discoveredFromTaskId?: string;
   readonly adrRef?: string;
@@ -522,6 +524,8 @@ export interface SetTaskAcceptancePolicyInput {
    * Excluded from the idempotency fingerprint so identical replays without `--refresh-baseline` succeed.
    */
   readonly defaultBaselineGitHeadSha?: string;
+  /** Optional SHA-256 of manifest verify_input_paths/verify_runtime_probes anchored at human policy update (excluded from idempotency fingerprint). */
+  readonly policyManifestClosureDigest?: string;
   readonly allowedProtectedPaths?: readonly string[];
   readonly actor: ActorContext;
   readonly idempotencyKey?: string;

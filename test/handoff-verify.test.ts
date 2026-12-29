@@ -1196,17 +1196,48 @@ describe("AC-006 scoped handoff, task state machine, and content-bound ac verify
     assert.equal(doneStaleDist.code, 1);
     assert.match(doneStaleDist.stderr, /is stale/);
 
-    // 4. Re-verify; mutating multi-ecosystem `Cargo.lock` MUST invalidate evidence!
+    // 4. Re-verify; mutating multi-ecosystem `Cargo.lock` is blocked by protected-path guard,
+    // and even when explicitly allowlisted it still invalidates evidence as stale!
     assert.equal(
       captureCli(["verify", "task_closure_01", "--cwd", repoDir, "--home", homeDir]).code,
       0,
     );
     writeFileSync(join(repoDir, "Cargo.lock"), "# cargo lock v2\n", "utf8");
+    const doneProtectedLock = captureCli(["task", "done", "task_closure_01", "--cwd", repoDir, "--home", homeDir]);
+    assert.equal(doneProtectedLock.code, 1);
+    assert.match(doneProtectedLock.stderr, /unexpected dirty test\/config path\(s\): Cargo\.lock/);
+
+    assert.equal(
+      captureCli(
+        [
+          "task",
+          "set-policy",
+          "task_closure_01",
+          "--acceptance",
+          "npm test",
+          "--allow-protected-path",
+          "Cargo.lock",
+          "--human-approved-policy",
+          "--cwd",
+          repoDir,
+          "--home",
+          homeDir,
+        ],
+        { approveHumanPolicy: true },
+      ).code,
+      0,
+    );
+    assert.equal(
+      captureCli(["verify", "task_closure_01", "--cwd", repoDir, "--home", homeDir]).code,
+      0,
+    );
+    writeFileSync(join(repoDir, "Cargo.lock"), "# cargo lock v3\n", "utf8");
     const doneStaleLock = captureCli(["task", "done", "task_closure_01", "--cwd", repoDir, "--home", homeDir]);
     assert.equal(doneStaleLock.code, 1);
     assert.match(doneStaleLock.stderr, /is stale/);
 
-    // 5. `--isolated-worktree` refuses dirty tree, then succeeds cleanly on committed HEAD with zero leftover worktrees.
+    // 5. `--isolated-worktree` refuses dirty tree, refuses non-empty `verify_input_paths`,
+    // then succeeds cleanly on committed HEAD without ignored input closure and leaves zero worktrees.
     const isoDirty = captureCli([
       "verify",
       "task_closure_01",
@@ -1221,6 +1252,46 @@ describe("AC-006 scoped handoff, task state machine, and content-bound ac verify
 
     runGit(repoDir, ["add", "Cargo.lock"]);
     runGit(repoDir, ["commit", "-m", "update Cargo.lock"]);
+
+    const isoWithIgnoredClosure = captureCli([
+      "verify",
+      "task_closure_01",
+      "--isolated-worktree",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+    ]);
+    assert.equal(isoWithIgnoredClosure.code, 1);
+    assert.match(isoWithIgnoredClosure.stderr, /does not materialize gitignored verify_input_paths/);
+
+    // Switch manifest to runtime probes only (no gitignored verify_input_paths) and re-anchor human policy.
+    writeFileSync(
+      manifestPath,
+      `${origManifest.trimEnd()}\nverify_runtime_probes = ["node"]\n`,
+      "utf8",
+    );
+    runGit(repoDir, ["add", ".agentcarry/project.toml"]);
+    runGit(repoDir, ["commit", "-m", "drop verify_input_paths for isolated worktree check"]);
+    assert.equal(
+      captureCli(
+        [
+          "task",
+          "set-policy",
+          "task_closure_01",
+          "--acceptance",
+          "npm test",
+          "--refresh-baseline",
+          "--human-approved-policy",
+          "--cwd",
+          repoDir,
+          "--home",
+          homeDir,
+        ],
+        { approveHumanPolicy: true },
+      ).code,
+      0,
+    );
 
     const isoClean = captureCli([
       "verify",

@@ -18,6 +18,10 @@ import {
 import { sortTasksDeterministically } from "../prime/compiler.js";
 import { resolveBoundScope, type BoundScopeResolution } from "../scope/init.js";
 import {
+  computeManifestClosurePolicyDigest,
+  readExistingManifest,
+} from "../scope/manifest.js";
+import {
   VerificationGateError,
   assertAdrFileExistsUnderWorktree,
   findUnexpectedDirtyProtectedPaths,
@@ -174,6 +178,67 @@ export function showScopedHandoff(options: {
   }
 }
 
+const HEX_SHA256_RE = /^[0-9a-f]{64}$/;
+
+function readCurrentManifestClosurePolicyDigest(worktreePath: string): string {
+  const existing = readExistingManifest(worktreePath);
+  return computeManifestClosurePolicyDigest(existing?.manifest);
+}
+
+/**
+ * Extracts the latest human-approved manifest closure policy digest recorded in
+ * immutable `audit_events` for a task (zero-migration anchor protecting `--local-only`
+ * ignored manifests against pre-verify stripping of `verify_input_paths` / `verify_runtime_probes`).
+ */
+export function getAnchoredTaskPolicyClosureDigest(
+  store: AgentCarryStore,
+  projectId: string,
+  scopeId: string,
+  taskId: string,
+): string | null {
+  const events = store.listScopeAuditEvents(projectId, scopeId, taskId);
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]!;
+    if (
+      ev.actorType !== "human" ||
+      (ev.eventType !== "task.acceptance_policy_updated" && ev.eventType !== "task.created")
+    ) {
+      continue;
+    }
+    if (!ev.payloadJson) {
+      return null;
+    }
+    try {
+      const parsed = JSON.parse(ev.payloadJson) as { policyManifestClosureDigest?: unknown } | null;
+      const digest = parsed?.policyManifestClosureDigest;
+      return typeof digest === "string" && HEX_SHA256_RE.test(digest) ? digest : null;
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function assertTaskPolicyManifestClosureMatches(
+  store: AgentCarryStore,
+  projectId: string,
+  scopeId: string,
+  taskId: string,
+  worktreePath: string,
+): void {
+  const anchored = getAnchoredTaskPolicyClosureDigest(store, projectId, scopeId, taskId);
+  if (anchored === null) {
+    return;
+  }
+  const current = readCurrentManifestClosurePolicyDigest(worktreePath);
+  if (current !== anchored) {
+    throw new VerificationGateError(
+      "VERIFY_CLOSURE_POLICY_DRIFT",
+      `Verification blocked: .agentcarry/project.toml verify_input_paths or verify_runtime_probes changed after human policy approval for task ${taskId}. Re-anchor with: ac task set-policy ${taskId} --acceptance "<cmd>" --human-approved-policy`,
+    );
+  }
+}
+
 export interface AddScopedTaskOptions extends ScopedCommandBaseOptions {
   readonly taskId?: string;
   readonly title: string;
@@ -211,6 +276,11 @@ export function addScopedTask(
           ? readLiveGitHeadSha(bound.worktreePath)
           : undefined;
 
+  const policyManifestClosureDigest =
+    options.acceptanceCommand !== undefined && actor.actorType === "human"
+      ? readCurrentManifestClosurePolicyDigest(bound.worktreePath)
+      : undefined;
+
   const { db, store } = openWritableStore(bound);
   try {
     const result = store.createTask({
@@ -227,6 +297,7 @@ export function addScopedTask(
         : {}),
       ...(explicitBaseline !== undefined ? { baselineGitHeadSha: explicitBaseline } : {}),
       ...(defaultBaseline !== undefined ? { defaultBaselineGitHeadSha: defaultBaseline } : {}),
+      ...(policyManifestClosureDigest !== undefined ? { policyManifestClosureDigest } : {}),
       ...(options.allowedProtectedPaths !== undefined
         ? { allowedProtectedPaths: options.allowedProtectedPaths }
         : {}),
@@ -589,6 +660,7 @@ export interface VerifyScopedTaskResult extends MutationResult<TaskRecord> {
   readonly evidence: VerificationEvidence;
   readonly stdout: string;
   readonly stderr: string;
+  readonly absentInputPaths: readonly string[];
 }
 
 export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScopedTaskResult {
@@ -651,6 +723,14 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
         { findings: verifyPreSecrets },
       );
     }
+
+    assertTaskPolicyManifestClosureMatches(
+      store,
+      bound.projectId,
+      bound.scopeId,
+      existing.taskId,
+      bound.worktreePath,
+    );
 
     const effectiveDirtyAllowedProtectedPaths = [
       ...new Set(
@@ -771,6 +851,7 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
       evidence: recordedEvidence,
       stdout: execRes.stdout,
       stderr: execRes.stderr,
+      absentInputPaths: execRes.absentInputPaths,
     };
   } finally {
     if (!dbClosed) {
@@ -839,6 +920,10 @@ export function setScopedTaskPolicy(
       existing.status === "ready"
         ? (options.defaultBaselineGitHeadSha ?? readLiveGitHeadSha(bound.worktreePath))
         : undefined;
+    const policyManifestClosureDigest =
+      actor.actorType === "human"
+        ? readCurrentManifestClosurePolicyDigest(bound.worktreePath)
+        : undefined;
     const result = store.setTaskAcceptancePolicy({
       projectId: bound.projectId,
       scopeId: bound.scopeId,
@@ -857,6 +942,7 @@ export function setScopedTaskPolicy(
       ...(defaultBaselineGitHeadSha !== undefined
         ? { defaultBaselineGitHeadSha }
         : {}),
+      ...(policyManifestClosureDigest !== undefined ? { policyManifestClosureDigest } : {}),
       ...(options.allowedProtectedPaths !== undefined
         ? { allowedProtectedPaths: options.allowedProtectedPaths }
         : {}),
@@ -932,6 +1018,13 @@ export function completeScopedTask(
     let liveSnapshot: ReturnType<typeof computeWorktreeContentSnapshot>;
     let unexpectedCommittedProtectedPaths: string[];
     try {
+      assertTaskPolicyManifestClosureMatches(
+        store,
+        bound.projectId,
+        bound.scopeId,
+        existing.taskId,
+        bound.worktreePath,
+      );
       liveSnapshot = computeWorktreeContentSnapshot(bound.worktreePath, bound.gitRef);
       unexpectedCommittedProtectedPaths = findUnexpectedCommittedProtectedPaths({
         worktreePath: bound.worktreePath,

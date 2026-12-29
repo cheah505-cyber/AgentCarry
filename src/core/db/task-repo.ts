@@ -387,6 +387,11 @@ export class TaskRepository {
           ...(record.maxVerifyAttempts !== null
             ? { maxVerifyAttempts: record.maxVerifyAttempts }
             : {}),
+          ...(input.actor.actorType === "human" &&
+          acceptanceCommand !== null &&
+          input.policyManifestClosureDigest
+            ? { policyManifestClosureDigest: input.policyManifestClosureDigest }
+            : {}),
         },
         now,
       });
@@ -1263,6 +1268,9 @@ export class TaskRepository {
           ...(baselineGitHeadSha !== null ? { baselineGitHeadSha } : {}),
           ...(allowedProtectedPaths.length > 0
             ? { allowedProtectedPathCount: allowedProtectedPaths.length }
+            : {}),
+          ...(input.policyManifestClosureDigest
+            ? { policyManifestClosureDigest: input.policyManifestClosureDigest }
             : {}),
         },
         now,
