@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=93638957909a64328dcdf450b7f58ccdf46a9db8c68f66a96316d9a809ba6aef -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=c9b68d49b84836c4d7894693f021955d954a1f7236e3f63cdd7ef7aa07e12119 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -22,8 +22,8 @@
 - [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_a68295a7-d7f9-4632-b1d8-906d43e71f9a` (from: `cli:local`)
-- next_first_action: Run PROC-01 dual-blind code audit on 9e41803..171bbf3 via docs/reviews/2026-12-29-v163-proc01-code-audit-card.md (GPT + Kimi), adjudicate findings, then prepare release.
+- handoff_id: `hoff_3ba66f02-ecd4-446c-bd32-634e1157163c` (from: `cli:local`)
+- next_first_action: Await explicit human authorization to push main, tag v1.6.3, trigger OIDC npm publish, and optionally upgrade local global ac.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`

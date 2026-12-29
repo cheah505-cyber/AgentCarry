@@ -1,10 +1,10 @@
-# AgentCarry Complete Capabilities Guide (`v1.6.2`)
+# AgentCarry Complete Capabilities Guide (`v1.6.3`)
 
 <p>
   <strong>English</strong> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.zh-CN.md">简体中文</a> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/README.md">Back to README</a>
 </p>
 
-> This guide covers AgentCarry `v1.6.2` (`Schema v10`, Node.js `>= 24.0.0`), building on the `v1.5.0`–`v1.6.1` releases. Features still under consideration are listed separately in the roadmap.
+> This guide covers AgentCarry `v1.6.3` (`Schema v10`, Node.js `>= 24.0.0`), building on the `v1.5.0`–`v1.6.2` releases. Features still under consideration are listed separately in the roadmap.
 
 ---
 
@@ -122,7 +122,7 @@ Inspect verification attempts, read-only history, governance events, and workspa
 
 ## 4. Roadmap (Under Consideration)
 
-*Shipped in `v1.6.0`–`v1.6.2`:* `Schema v9` async approval ticket queue, cross-project TTY-gated `ac approvals watch --all --dialog`, `ac approvals wait`, & local Web UI approvals (`M1`), `Schema v10` deterministic interrupt recovery snapshot & Claude checkpoint hooks (`M2`), minimal safe `ac restore` with `.ac-restore.lock` (`M3`), `ac init --local-only` & `ac setup --profile minimal|repo` (`M4`), 6/6 reverse mutation negative tests & expanded secret scanner (`M5`), CLI/MCP `handoff save` CAS guard (`HANDOFF-CAS-01`), Pi package extension (`PI-PACKAGE-01`), and `ac prime` dynamic-tail `pending_approvals` + low-noise `ac doctor` info checks (`v1.6.1`).
+*Shipped in `v1.6.0`–`v1.6.3`:* `Schema v9` async approval ticket queue, cross-project TTY-gated `ac approvals watch --all --dialog`, `ac approvals wait`, & local Web UI approvals (`M1`), `Schema v10` deterministic interrupt recovery snapshot & Claude checkpoint hooks (`M2`), minimal safe `ac restore` with `.ac-restore.lock` and canonical table DDL/FK verification (`M3`), `ac init --local-only` & `ac setup --profile minimal|repo` (`M4`), 6/6 reverse mutation negative tests & expanded secret scanner (`M5`), CLI/MCP `handoff save` CAS guard (`HANDOFF-CAS-01`), Pi package extension (`PI-PACKAGE-01`), `ac prime` dynamic-tail `pending_approvals` + low-noise `ac doctor` info checks (`v1.6.1`), MCP standby/active 7-tool metadata parity (`v1.6.2`), and 150k+ scale snapshot hardening + Monorepo `M5+L1/L4+SP1` closure policy anchoring (`v1.6.3`).
 
 *Still under consideration — not yet implemented on `main`:*
 
