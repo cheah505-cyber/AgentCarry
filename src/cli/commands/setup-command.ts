@@ -171,7 +171,15 @@ function formatInspectText(
   );
   lines.push("");
 
-  lines.push("Setup Plan:");
+  const readyCount = result.actions.filter((a) => a.status === "ready_to_apply").length;
+  const configuredCount = result.actions.filter((a) => a.status === "already_configured").length;
+  const manualMergeCount = result.actions.filter((a) => a.status === "manual_merge_required").length;
+  const manualOnlyCount = result.actions.filter((a) => a.status === "manual_only").length;
+  const blockedCount = result.actions.filter((a) => a.status === "blocked").length;
+
+  lines.push(
+    `Setup Plan (ready=${readyCount}, configured=${configuredCount}, manual=${manualMergeCount + manualOnlyCount}, blocked=${blockedCount}):`,
+  );
   if (result.actions.length === 0) {
     lines.push("  - No actions planned.");
   } else {
@@ -193,7 +201,7 @@ function formatInspectText(
   }
 
   if (!interactivePreview) {
-    const readyCount = result.actions.filter((a) => a.status === "ready_to_apply").length;
+    const attentionCount = blockedCount + manualMergeCount;
     lines.push("");
     if (readyCount > 0) {
       if (preservedApplyFlags === null) {
@@ -215,6 +223,15 @@ function formatInspectText(
           `Next step: re-run with --apply (e.g. "ac setup --apply${extraFlags}") to safely apply ${readyCount} ready action(s)${globalHint}.`,
         );
       }
+      if (attentionCount > 0) {
+        lines.push(
+          `Attention: ${attentionCount} action(s) require manual review (blocked=${blockedCount}, manual_merge_required=${manualMergeCount}) — inspect the entries above.`,
+        );
+      }
+    } else if (attentionCount > 0) {
+      lines.push(
+        `Next step: resolve ${attentionCount} action(s) requiring attention (blocked=${blockedCount}, manual_merge_required=${manualMergeCount}) shown above, then run "ac prime --changed".`,
+      );
     } else {
       lines.push('Next step: run "ac prime --changed" to verify your scoped continuity brief.');
     }
@@ -312,6 +329,11 @@ function formatApplyText(result: SetupApplyResult): string {
   }
   lines.push("");
   if (result.failedCount === 0) {
+    if (result.manualCount > 0) {
+      lines.push(
+        `Note: ${result.manualCount} action(s) require manual follow-up; see [manual_required] entries above.`,
+      );
+    }
     lines.push('Next step: run "ac prime --changed" to start your first scoped session.');
   } else {
     lines.push("Some actions failed or were blocked; review the items above before retrying.");

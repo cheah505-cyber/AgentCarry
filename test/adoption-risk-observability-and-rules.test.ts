@@ -854,4 +854,147 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
       rmSync(tmp, { recursive: true, force: true });
     }
   });
+
+  it("exposes doctor runtime/verbose rule inventory diagnostics and actionable setup plan summaries", () => {
+    // 1. Git version parser & >=2.31 support boundaries
+    assert.equal(core.parseGitVersionString("git version 2.47.1.windows.1"), "2.47.1");
+    assert.equal(core.parseGitVersionString("git version 2.31.0"), "2.31.0");
+    assert.equal(core.parseGitVersionString("git version 2.30.9"), "2.30.9");
+    assert.equal(core.parseGitVersionString("no version here"), null);
+    assert.equal(core.isGitVersionSupported("2.30.9"), false);
+    assert.equal(core.isGitVersionSupported("2.31.0"), true);
+    assert.equal(core.isGitVersionSupported("2.47.1"), true);
+    assert.equal(core.isGitVersionSupported("3.0.0"), true);
+    assert.equal(core.isGitVersionSupported(null), false);
+
+    const tmp = mkdtempSync(join(tmpdir(), "ac-ux-diag-"));
+    try {
+      const repoDir = join(tmp, "repo");
+      const homeDir = join(tmp, "ac-home");
+      mkdirSync(repoDir, { recursive: true });
+      mkdirSync(homeDir, { recursive: true });
+      initTempGitRepo(repoDir);
+      core.initProject({ cwd: repoDir, homeDir });
+      writeFileSync(join(repoDir, "AGENTS.md"), "# Standing Rules\nRun `ac prime --changed`.\n", "utf8");
+      // No trailing newline -> manual_merge_required on setup; unbridged on doctor
+      writeFileSync(join(repoDir, "CLAUDE.md"), "# Local Claude notes without newline", "utf8");
+      // Oversize (>128 KiB) -> blocked on setup
+      writeFileSync(join(repoDir, "GEMINI.md"), `${"g".repeat(128 * 1024 + 32)}\n`, "utf8");
+
+      const runCapture = (argv: readonly string[]): { code: number; stdout: string; stderr: string } => {
+        let stdout = "";
+        let stderr = "";
+        const io: CliIo = {
+          stdout: (chunk) => {
+            stdout += chunk;
+          },
+          stderr: (chunk) => {
+            stderr += chunk;
+          },
+          isInteractiveTty: false,
+        };
+        const code = runCli(argv, io);
+        return { code, stdout, stderr };
+      };
+
+      // 2. Default doctor stays compact; --verbose surfaces Runtime & Rule Source Inventory
+      const compactDoc = runCapture(["doctor", "--cwd", repoDir, "--home", homeDir, "--skip-global-configs"]);
+      assert.equal(compactDoc.code, 0);
+      assert.equal(compactDoc.stdout.includes("Rule Source Inventory:"), false);
+      assert.equal(compactDoc.stdout.includes("Runtime: Node "), false);
+
+      const verboseDoc = runCapture([
+        "doctor",
+        "--verbose",
+        "--cwd",
+        repoDir,
+        "--home",
+        homeDir,
+        "--skip-global-configs",
+      ]);
+      assert.equal(verboseDoc.code, 0);
+      assert.match(verboseDoc.stdout, /Runtime: Node v\d+.*\(OK\), Git \d+\.\d+.*\(OK\), Platform /);
+      assert.equal(verboseDoc.stdout.includes("Rule Source Inventory:"), true);
+      assert.equal(verboseDoc.stdout.includes("[repo:shared] AGENTS.md"), true);
+      assert.equal(verboseDoc.stdout.includes("[repo:claude-code] CLAUDE.md"), true);
+      assert.equal(verboseDoc.stdout.includes("bridged=no"), true);
+
+      const jsonDoc = runCapture([
+        "doctor",
+        "--json",
+        "--cwd",
+        repoDir,
+        "--home",
+        homeDir,
+        "--skip-global-configs",
+      ]);
+      assert.equal(jsonDoc.code, 0);
+      const parsedDoc = JSON.parse(jsonDoc.stdout) as {
+        runtime: { nodeSupported: boolean; gitSupported: boolean; gitVersion: string | null };
+      };
+      assert.equal(parsedDoc.runtime.nodeSupported, true);
+      assert.equal(parsedDoc.runtime.gitSupported, true);
+      assert.ok(parsedDoc.runtime.gitVersion);
+
+      // 3. ac setup preview prints status counts and Attention/resolve hint when manual_merge_required/blocked exist
+      const setupPreview = runCapture([
+        "setup",
+        "--cwd",
+        repoDir,
+        "--home",
+        homeDir,
+        "--host",
+        "claude-code",
+        "--host",
+        "gemini-cli",
+        "--no-skill",
+      ]);
+      assert.equal(setupPreview.code, 0);
+      assert.match(setupPreview.stdout, /Setup Plan \(ready=2, configured=1, manual=2, blocked=1\):/);
+      assert.equal(
+        setupPreview.stdout.includes("Attention: 3 action(s) require manual review (blocked=1, manual_merge_required=2)"),
+        true,
+        setupPreview.stdout,
+      );
+
+      // After applying the 2 ready repo configs, preview has ready=0 but still flags blocked/manual_merge_required accurately.
+      const applyPartial = runCapture([
+        "setup",
+        "--apply",
+        "--cwd",
+        repoDir,
+        "--home",
+        homeDir,
+        "--host",
+        "claude-code",
+        "--host",
+        "gemini-cli",
+        "--no-skill",
+      ]);
+      assert.equal(applyPartial.stdout.includes("Note: 2 action(s) require manual follow-up"), false);
+      const afterPreview = runCapture([
+        "setup",
+        "--cwd",
+        repoDir,
+        "--home",
+        homeDir,
+        "--host",
+        "claude-code",
+        "--host",
+        "gemini-cli",
+        "--no-skill",
+      ]);
+      assert.equal(afterPreview.code, 0);
+      assert.match(afterPreview.stdout, /Setup Plan \(ready=0, configured=3, manual=2, blocked=1\):/);
+      assert.equal(
+        afterPreview.stdout.includes(
+          "Next step: resolve 3 action(s) requiring attention (blocked=1, manual_merge_required=2)",
+        ),
+        true,
+        afterPreview.stdout,
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
 });

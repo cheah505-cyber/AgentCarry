@@ -87,6 +87,15 @@ export interface RuleSourcesSummary {
   readonly truncated?: boolean;
 }
 
+export interface DoctorRuntimeInfo {
+  readonly nodeVersion: string;
+  readonly nodeSupported: boolean;
+  readonly gitVersion: string | null;
+  readonly gitSupported: boolean;
+  readonly platform: string;
+  readonly arch: string;
+}
+
 export interface DoctorReport {
   readonly cwd: string;
   readonly repoRoot: string | null;
@@ -94,12 +103,63 @@ export interface DoctorReport {
   readonly projectId: string | null;
   readonly workspaceDir: string | null;
   readonly workspaceRepos: readonly WorkspaceRepoStatus[];
+  readonly runtime: DoctorRuntimeInfo;
   readonly ruleSources: RuleSourcesSummary;
   readonly findings: readonly DoctorFinding[];
   readonly errorCount: number;
   readonly warnCount: number;
   readonly infoCount: number;
   readonly ok: boolean;
+}
+
+const MIN_NODE_MAJOR = 24;
+const MIN_GIT_MAJOR = 2;
+const MIN_GIT_MINOR = 31;
+
+export function parseGitVersionString(raw: string): string | null {
+  const match = /\b(\d+\.\d+(?:\.\d+)?)\b/.exec(raw);
+  return match ? match[1]! : null;
+}
+
+export function isGitVersionSupported(version: string | null): boolean {
+  if (!version) {
+    return false;
+  }
+  const parts = version.split(".").map((segment) => Number(segment));
+  const major = parts[0] ?? 0;
+  const minor = parts[1] ?? 0;
+  if (!Number.isFinite(major) || !Number.isFinite(minor)) {
+    return false;
+  }
+  return major > MIN_GIT_MAJOR || (major === MIN_GIT_MAJOR && minor >= MIN_GIT_MINOR);
+}
+
+function probeDoctorRuntime(): DoctorRuntimeInfo {
+  const nodeVersion = process.version;
+  const nodeMajor = Number(/^v?(\d+)/.exec(nodeVersion)?.[1] ?? 0);
+  const nodeSupported = Number.isFinite(nodeMajor) && nodeMajor >= MIN_NODE_MAJOR;
+
+  let gitVersion: string | null = null;
+  try {
+    const out = execFileSync("git", ["--version"], {
+      encoding: "utf8",
+      timeout: 3000,
+      stdio: ["ignore", "pipe", "ignore"],
+      env: buildSanitizedGitEnv(),
+    });
+    gitVersion = parseGitVersionString(out);
+  } catch {
+    gitVersion = null;
+  }
+
+  return {
+    nodeVersion,
+    nodeSupported,
+    gitVersion,
+    gitSupported: isGitVersionSupported(gitVersion),
+    platform: process.platform,
+    arch: process.arch,
+  };
 }
 
 export interface RunDoctorOptions {
@@ -1359,6 +1419,20 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
     }
   }
 
+  const runtime = probeDoctorRuntime();
+  if (!runtime.gitSupported) {
+    findings.push({
+      ruleId: "DOC-01",
+      severity: "warn",
+      title: `Git >= ${MIN_GIT_MAJOR}.${MIN_GIT_MINOR} is required (detected: ${runtime.gitVersion ?? "unavailable"})`,
+      detail:
+        runtime.gitVersion !== null
+          ? `Detected Git ${runtime.gitVersion}, which is older than the supported minimum Git ${MIN_GIT_MAJOR}.${MIN_GIT_MINOR} required by verification snapshot and worktree probes.`
+          : "Could not detect a working Git binary on PATH; AgentCarry requires Git >= 2.31.",
+      remediation: "Install or upgrade Git to >= 2.31 and verify with 'git --version'.",
+    });
+  }
+
   const errorCount = findings.filter((f) => f.severity === "error").length;
   const warnCount = findings.filter((f) => f.severity === "warn").length;
   const infoCount = findings.filter((f) => f.severity === "info").length;
@@ -1370,6 +1444,7 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
     projectId,
     workspaceDir,
     workspaceRepos,
+    runtime,
     ruleSources,
     findings,
     errorCount,

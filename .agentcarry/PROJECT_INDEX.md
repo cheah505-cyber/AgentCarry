@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=f83c851bb05064b2e70e05f07076419bcd4484a3b51486f5f950f06784557fd2 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=e2f7965f0aa030f819f305d4a973e7639dde4f1666a55c2aa1b8a2b7ed00ad33 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -22,8 +22,8 @@
 - [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_095f4227-c5e8-4d26-9e57-82936cde65a0` (from: `cli:local`)
-- next_first_action: Await user authorization to commit & push evals/agent-bench prompt-cache sampling changes, then decide whether to run incremental PROC-01 audit (ba83b1b..6e52d02) and bundle v1.6.6 release or continue next roadmap item.
+- handoff_id: `hoff_fd993afa-d61e-46c9-98ca-f9a8bc000b2f` (from: `cli:local`)
+- next_first_action: Await user authorization to commit & push this UX/diagnostics slice, then generate incremental PROC-01 audit card (ba83b1b..<HEAD>) to sign off and bundle v1.6.6 release (all active near-term roadmap items complete; AC-014 & SEC-CUSTOM-RULES-01 remain suspended).
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`

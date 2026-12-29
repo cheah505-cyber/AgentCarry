@@ -325,9 +325,12 @@ export {
   type WakeScopedProjectResult,
 } from "./capsule/workflow.js";
 export {
+  isGitVersionSupported,
+  parseGitVersionString,
   runDoctor,
   type DoctorFinding,
   type DoctorReport,
+  type DoctorRuntimeInfo,
   type DoctorSeverity,
   type InstructionSourceEntry,
   type InstructionSourceLoadMode,

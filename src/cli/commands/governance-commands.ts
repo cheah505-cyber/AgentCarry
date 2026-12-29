@@ -34,6 +34,7 @@ Options:
   --claude-memory=<dir>     Opt-in single safe project dir name under ~/.claude/projects/<dir>/memory/MEMORY.md for DOC-07 (use = when <dir> starts with "-")
   --skip-global-configs     Skip scanning default ~/.claude, ~/.codex, ~/.gemini files and host memory dirs (overrides --claude-memory)
   --strict                  Exit non-zero on warnings as well as errors
+  -v, --verbose             Show runtime versions (Node/Git/OS) and per-file rule source breakdown
   --json                    Emit machine-readable JSON output
   -h, --help                Show doctor help
 `;
@@ -119,6 +120,7 @@ export function handleDoctorCommand(args: readonly string[], io: CliIo): number 
         "claude-memory": { type: "string" },
         "skip-global-configs": { type: "boolean", default: false },
         strict: { type: "boolean", default: false },
+        verbose: { type: "boolean", short: "v", default: false },
         json: { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
@@ -160,6 +162,14 @@ export function handleDoctorCommand(args: readonly string[], io: CliIo): number 
         `  Repo: ${report.repoRoot ? sanitizeTerminalInline(report.repoRoot) : "(not a git repo)"} (initialized=${report.initialized})`,
         `  Summary: errors=${report.errorCount}, warnings=${report.warnCount}, info=${report.infoCount}`,
       ];
+      if (parsed.values.verbose) {
+        const nodeTag = report.runtime.nodeSupported ? "OK" : "UNSUPPORTED <24";
+        const gitLabel = report.runtime.gitVersion ?? "unavailable";
+        const gitTag = report.runtime.gitSupported ? "OK" : "UNSUPPORTED <2.31";
+        lines.push(
+          `  Runtime: Node ${sanitizeTerminalInline(report.runtime.nodeVersion)} (${nodeTag}), Git ${sanitizeTerminalInline(gitLabel)} (${gitTag}), Platform ${sanitizeTerminalInline(report.runtime.platform)}/${sanitizeTerminalInline(report.runtime.arch)}`,
+        );
+      }
       if (report.workspaceDir) {
         lines.push(
           `  Workspace: ${sanitizeTerminalInline(report.workspaceDir)} (${report.workspaceRepos.length} git repo(s) scanned)`,
@@ -169,6 +179,19 @@ export function handleDoctorCommand(args: readonly string[], io: CliIo): number 
         lines.push(
           `  Rule Sources: ${report.ruleSources.alwaysLoadedCount} always-loaded (~${report.ruleSources.alwaysLoadedTokens} est. tok), ${report.ruleSources.scopedCount} scoped (~${report.ruleSources.scopedTokens} est. tok)${report.ruleSources.truncated ? " [truncated]" : ""}`,
         );
+        if (parsed.values.verbose) {
+          lines.push("  Rule Source Inventory:");
+          for (const src of report.ruleSources.sources) {
+            const modeLabel = src.loadMode === "always_loaded" ? "always-loaded" : "scoped";
+            const bridgeLabel =
+              src.scope === "repo" && src.loadMode === "always_loaded" && src.relativePath !== "AGENTS.md"
+                ? `, bridged=${src.referencesAgentCarry || src.referencesAgentsMd ? "yes" : "no"}`
+                : "";
+            lines.push(
+              `    - [${sanitizeTerminalInline(src.scope)}:${sanitizeTerminalInline(src.host)}] ${sanitizeTerminalInline(src.relativePath)} (~${src.estimatedTokens} est. tok, ${modeLabel}${bridgeLabel})`,
+            );
+          }
+        }
       }
       for (const f of report.findings) {
         lines.push(
