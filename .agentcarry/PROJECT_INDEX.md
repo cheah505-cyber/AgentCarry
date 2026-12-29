@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=e7ed030fa612e651f1a1769e2b3a972dead301f1ee99c087078ac897764f39c7 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=8f14dc271187e9c8c5efdccd6afad469b6b55c66daf2454e839bb5e68622ef39 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -22,8 +22,8 @@
 - [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_1fafca21-e38f-4873-8737-8d84816c95bf` (from: `cli:local`)
-- next_first_action: Await user authorization to: (1) rerun CI 52516152992 --failed for macos-latest runner acquisition (or run full 3-OS CI on v1.6.5 push), (2) commit chore(release): prepare v1.6.5 and archive PROC-01 signoff, tag v1.6.5, and push to origin, (3) upgrade global ac CLI. Do NOT post launch announcements yet per user instruction.
+- handoff_id: `hoff_d596e74e-3a35-4834-aa86-455adfbbd3ac` (from: `cli:local`)
+- next_first_action: Await user authorization to: (1) rerun CI 52522571255 --failed for macos-latest runner acquisition, and (2) commit & push docs/launch/v1.6-launch-kit.md + docs/ac-adoption-risk-register.md + .agentcarry/PROJECT_INDEX.md. Do NOT post launch announcements until explicitly instructed.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
