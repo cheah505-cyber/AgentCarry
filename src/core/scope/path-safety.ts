@@ -292,6 +292,7 @@ function hashBoundedBytesFromFd(
     readonly allowEmpty?: boolean;
     readonly scratch?: Buffer;
     readonly deadlineMs?: number;
+    readonly onAfterBeforeStatForTest?: () => void;
   } = {},
 ): RegularFileHashResult {
   if (options.deadlineMs !== undefined && performance.now() >= options.deadlineMs) {
@@ -300,18 +301,21 @@ function hashBoundedBytesFromFd(
       `Hashing "${filePath}" exceeded snapshot time budget`,
     );
   }
-  const statBefore = fstatSync(fd);
+  const statBefore = fstatSync(fd, { bigint: true });
   if (!statBefore.isFile()) {
     throw new UnsafeFileError("INVALID_FILE_TYPE", `Expected a regular file at "${filePath}"`);
   }
-  if (!options.allowEmpty && statBefore.size === 0) {
+  if (!options.allowEmpty && statBefore.size === 0n) {
     throw new UnsafeFileError("EMPTY_FILE", `File is empty: "${filePath}"`);
   }
-  if (statBefore.size > maxBytes) {
+  if (statBefore.size > BigInt(maxBytes)) {
     throw new UnsafeFileError(
       "FILE_TOO_LARGE",
       `File "${filePath}" exceeds ${maxBytes} bytes (size=${statBefore.size})`,
     );
+  }
+  if (options.onAfterBeforeStatForTest) {
+    options.onAfterBeforeStatForTest();
   }
 
   const scratch =
@@ -348,14 +352,14 @@ function hashBoundedBytesFromFd(
     throw new UnsafeFileError("EMPTY_FILE", `File is empty: "${filePath}"`);
   }
 
-  const statAfter = fstatSync(fd);
+  const statAfter = fstatSync(fd, { bigint: true });
   if (
     !statAfter.isFile() ||
     statAfter.dev !== statBefore.dev ||
     statAfter.ino !== statBefore.ino ||
-    statAfter.size !== totalRead ||
-    statAfter.mtimeMs !== statBefore.mtimeMs ||
-    statAfter.ctimeMs !== statBefore.ctimeMs
+    statAfter.size !== BigInt(totalRead) ||
+    statAfter.mtimeNs !== statBefore.mtimeNs ||
+    statAfter.ctimeNs !== statBefore.ctimeNs
   ) {
     throw new UnsafeFileError(
       "FILE_MUTATED_DURING_READ",
@@ -368,7 +372,7 @@ function hashBoundedBytesFromFd(
     dev: Number(statBefore.dev),
     ino: Number(statBefore.ino),
     size: totalRead,
-    mode: statBefore.mode & 0o777,
+    mode: Number(statBefore.mode & 0o777n),
   };
 }
 
@@ -542,6 +546,8 @@ export function hashRegularFileUnderRoot(
     readonly deadlineMs?: number;
     /** Optional hook used strictly by white-box TOCTOU tests between pre-check and open. */
     readonly onBeforeOpenForTest?: () => void;
+    /** Optional hook used strictly by white-box tests after pre-read fstat and before read loop. */
+    readonly onAfterBeforeStatForTest?: () => void;
   } = {},
 ): RegularFileHashResult {
   if (options.deadlineMs !== undefined && performance.now() >= options.deadlineMs) {

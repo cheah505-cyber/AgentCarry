@@ -539,7 +539,7 @@ function fingerprintDirectoryClosure(
   relDir: string,
   budget: SnapshotWorkBudget,
 ): string {
-  const entries: Array<{ readonly path: string; readonly kind: "file" | "symlink"; readonly digest: string }> = [];
+  const entries: Array<{ readonly path: string; readonly kind: "file"; readonly digest: string }> = [];
   let fileCount = 0;
 
   function walk(currentRel: string, depth: number): void {
@@ -561,18 +561,12 @@ function fingerprintDirectoryClosure(
       const childAbs = join(worktreePath, childRel);
       const stat = lstatSync(childAbs);
       if (stat.isSymbolicLink()) {
-        fileCount += 1;
-        if (fileCount > MAX_INPUT_CLOSURE_FILES) {
-          throw new UnsafeFileError(
-            "FILE_TOO_LARGE",
-            `Input closure directory "${relDir}" exceeds ${MAX_INPUT_CLOSURE_FILES} files`,
-          );
-        }
-        entries.push({
-          path: childRel,
-          kind: "symlink",
-          digest: sha256Buffer(readlinkSync(childAbs, { encoding: "buffer" })),
-        });
+        // Fail closed on symlinks inside declared gitignored input directories: hashing only
+        // readlink text would miss silent mutations of external symlink targets.
+        throw new UnsafeFileError(
+          "SYMLINK_NOT_ALLOWED",
+          `Refusing symlink inside verify_input_paths directory: "${childRel}"`,
+        );
       } else if (stat.isDirectory()) {
         walk(childRel, depth + 1);
       } else if (stat.isFile()) {
@@ -669,8 +663,9 @@ function probeRuntimeVersions(
   for (const bin of probes) {
     const timeout = remainingSnapshotBudgetMs(budget, RUNTIME_PROBE_TIMEOUT_MS);
     const args = RUNTIME_PROBE_ARGS[bin] ?? ["--version"];
+    let res: ReturnType<typeof spawnSync>;
     try {
-      const res = spawnSync(bin, args, {
+      res = spawnSync(bin, args, {
         cwd: tmpdir(),
         shell: false,
         encoding: "utf8",
@@ -679,32 +674,57 @@ function probeRuntimeVersions(
         maxBuffer: 64 * 1024,
         stdio: ["ignore", "pipe", "pipe"],
       });
-      if (res.error) {
-        const errCode = (res.error as NodeJS.ErrnoException).code;
-        if (errCode === "ETIMEDOUT") {
-          assertSnapshotDeadline(budget);
-        }
-        digests[bin] = "ABSENT";
-        continue;
-      }
-      if (res.signal) {
-        assertSnapshotDeadline(budget);
-      }
-      if (res.status !== 0) {
-        digests[bin] = "ABSENT";
-        continue;
-      }
-      const combined = `${res.stdout ?? ""}\n${res.stderr ?? ""}`
-        .split(/\r?\n/)
-        .map((line) => line.trim())
-        .find((line) => line.length > 0);
-      digests[bin] = combined ? combined.slice(0, 128) : "UNKNOWN";
     } catch (error) {
       if (error instanceof VerificationGateError) {
         throw error;
       }
-      digests[bin] = "ABSENT";
+      assertSnapshotDeadline(budget);
+      throw new VerificationGateError(
+        "VERIFICATION_SNAPSHOT_REJECTED",
+        `Refusing worktree snapshot: runtime probe "${bin}" failed to execute.`,
+        { snapshotFailureReason: "RUNTIME_PROBE_FAILED" },
+      );
     }
+    if (res.error) {
+      const errCode = (res.error as NodeJS.ErrnoException).code;
+      if (errCode === "ENOENT") {
+        digests[bin] = "ABSENT";
+        continue;
+      }
+      assertSnapshotDeadline(budget);
+      if (errCode === "ETIMEDOUT") {
+        throw new VerificationGateError(
+          "VERIFICATION_SNAPSHOT_REJECTED",
+          `Refusing worktree snapshot: runtime probe "${bin}" timed out.`,
+          { snapshotFailureReason: "RUNTIME_PROBE_TIMEOUT" },
+        );
+      }
+      throw new VerificationGateError(
+        "VERIFICATION_SNAPSHOT_REJECTED",
+        `Refusing worktree snapshot: runtime probe "${bin}" failed to execute.`,
+        { snapshotFailureReason: "RUNTIME_PROBE_FAILED" },
+      );
+    }
+    if (res.signal) {
+      assertSnapshotDeadline(budget);
+      throw new VerificationGateError(
+        "VERIFICATION_SNAPSHOT_REJECTED",
+        `Refusing worktree snapshot: runtime probe "${bin}" was terminated by signal.`,
+        { snapshotFailureReason: "RUNTIME_PROBE_SIGNALLED" },
+      );
+    }
+    if (res.status !== 0) {
+      throw new VerificationGateError(
+        "VERIFICATION_SNAPSHOT_REJECTED",
+        `Refusing worktree snapshot: runtime probe "${bin}" exited with non-zero status.`,
+        { snapshotFailureReason: "RUNTIME_PROBE_FAILED" },
+      );
+    }
+    const combined = `${res.stdout ?? ""}\n${res.stderr ?? ""}`
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .find((line) => line.length > 0);
+    digests[bin] = combined ? combined.slice(0, 128) : "UNKNOWN";
   }
   return digests;
 }
@@ -927,6 +947,13 @@ export function computeWorktreeContentSnapshot(
   options?: { readonly workBudgetMs?: number },
 ): WorktreeContentSnapshot {
   const workBudgetMs = options?.workBudgetMs ?? SNAPSHOT_WORK_DEADLINE_MS;
+  if (!Number.isFinite(workBudgetMs) || workBudgetMs < 0) {
+    throw new VerificationGateError(
+      "VERIFICATION_SNAPSHOT_REJECTED",
+      "Refusing worktree snapshot: invalid snapshot time budget.",
+      { snapshotFailureReason: "INVALID_SNAPSHOT_BUDGET" },
+    );
+  }
   const budget: SnapshotWorkBudget = {
     remainingBytes: MAX_TOTAL_FINGERPRINT_BYTES,
     scratch: Buffer.allocUnsafe(SNAPSHOT_SCRATCH_BYTES),
@@ -936,6 +963,29 @@ export function computeWorktreeContentSnapshot(
     return computeWorktreeContentSnapshotInternal(worktreePath, gitRef, 0, budget);
   } catch (error) {
     wrapSnapshotError(error);
+  }
+}
+
+function rethrowIfSnapshotBudgetOrProcessLimit(
+  error: unknown,
+  budget?: SnapshotWorkBudget,
+): void {
+  if (error instanceof VerificationGateError) {
+    throw error;
+  }
+  if (!budget) {
+    return;
+  }
+  assertSnapshotDeadline(budget);
+  const errObj = error as { code?: unknown; killed?: unknown } | undefined;
+  const code = typeof errObj?.code === "string" ? errObj.code : "";
+  if (
+    code === "ETIMEDOUT" ||
+    errObj?.killed === true ||
+    code === "ENOBUFS" ||
+    code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER"
+  ) {
+    throw error;
   }
 }
 
@@ -954,9 +1004,7 @@ function readLiveGitHeadShaInternal(
       .toString("utf8")
       .trim();
   } catch (error) {
-    if (error instanceof VerificationGateError) {
-      throw error;
-    }
+    rethrowIfSnapshotBudgetOrProcessLimit(error, budget);
     throw new VerificationGateError(
       "INVALID_VERIFICATION_EVIDENCE",
       "Unable to inspect Git repository state while reading live HEAD",
@@ -985,9 +1033,7 @@ function readLiveGitHeadShaInternal(
       return head;
     }
   } catch (error) {
-    if (error instanceof VerificationGateError) {
-      throw error;
-    }
+    rethrowIfSnapshotBudgetOrProcessLimit(error, budget);
     const errObj = error as
       | { status?: number | null; code?: string; killed?: boolean }
       | undefined;
@@ -1016,9 +1062,7 @@ function readLiveGitHeadShaInternal(
         .toString("utf8")
         .trim();
     } catch (symErr) {
-      if (symErr instanceof VerificationGateError) {
-        throw symErr;
-      }
+      rethrowIfSnapshotBudgetOrProcessLimit(symErr, budget);
       sym = "";
     }
     if (sym.startsWith("refs/heads/")) {
@@ -1031,9 +1075,7 @@ function readLiveGitHeadShaInternal(
         );
         // Ref exists yet `rev-parse --verify HEAD` failed -> corrupt ref; fail closed.
       } catch (showRefErr) {
-        if (showRefErr instanceof VerificationGateError) {
-          throw showRefErr;
-        }
+        rethrowIfSnapshotBudgetOrProcessLimit(showRefErr, budget);
         const showErr = showRefErr as
           | { status?: number | null; code?: string; killed?: boolean }
           | undefined;

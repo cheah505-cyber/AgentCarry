@@ -425,11 +425,22 @@ export function collectChangedWorktreePaths(
     );
     return selectChangedWorktreePathsFromStatus(raw, maxPaths);
   } catch (error) {
-    const reason = error instanceof Error ? error.message : String(error);
+    const errObj = error as { code?: unknown; status?: unknown; killed?: unknown } | undefined;
+    const code = typeof errObj?.code === "string" ? errObj.code : "";
+    let safeReason = "unknown_error";
+    if (code === "ETIMEDOUT" || errObj?.killed === true) {
+      safeReason = "timeout";
+    } else if (code === "ENOBUFS" || code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+      safeReason = "buffer_exceeded";
+    } else if (typeof errObj?.status === "number" && Number.isInteger(errObj.status)) {
+      safeReason = `git_exit_${errObj.status}`;
+    } else if (/^[A-Z0-9_]{1,40}$/i.test(code)) {
+      safeReason = code;
+    }
     return {
       paths: [],
       truncatedCount: 0,
-      degradedReason: `git status --porcelain failed/timed out: ${reason.slice(0, 120)}`,
+      degradedReason: `git status --porcelain failed/timed out (${safeReason})`,
     };
   }
 }

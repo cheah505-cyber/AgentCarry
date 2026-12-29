@@ -634,7 +634,7 @@ function assembleDynamicSuffix(options: DynamicAssemblyOptions): string {
   const diagNotes: string[] = [];
   if (pathDiagnostics?.changedPathsDegradedReason) {
     diagNotes.push(
-      `- (path-scoped rules skipped: ${sanitizeInline(pathDiagnostics.changedPathsDegradedReason)})`,
+      `- (path-scoped rules skipped: ${sanitizeTerminalInline(pathDiagnostics.changedPathsDegradedReason)})`,
     );
   } else {
     const parts: string[] = [];

@@ -19,6 +19,7 @@ import {
   addScopedMemory,
   addScopedTask,
   computeApprovalActionHash,
+  computeManifestClosurePolicyDigest,
   exportProjectIndex,
   initProject,
   isShortApprovalCode,
@@ -629,7 +630,7 @@ describe("v1.6 M1: approval ticket queue (Schema v9, ac approve / ac approvals, 
       const { db: db4, store: store4, bound: bound4 } = openWritableStore(repoDir, homeDir);
       let raceRequest: ApprovalRequestRecord;
       try {
-        raceRequest = store4.createApprovalRequest({ projectId: bound4.projectId, scopeId: bound4.scopeId, action: "task.add.acceptance_command", summary: "Race", details: [], payload: { title: "Race task", acceptanceCommand: "node -v" }, actor: CLI_ACTOR }).record;
+        raceRequest = store4.createApprovalRequest({ projectId: bound4.projectId, scopeId: bound4.scopeId, action: "task.add.acceptance_command", summary: "Race", details: [], payload: { title: "Race task", acceptanceCommand: "node -v", policyManifestClosureDigest: computeManifestClosurePolicyDigest(null) }, actor: CLI_ACTOR }).record;
       } finally {
         db4.close();
       }
@@ -1498,7 +1499,7 @@ describe("v1.6 M1: approval ticket queue (Schema v9, ac approve / ac approvals, 
         const approvedTicket = store.createApprovalRequest({
           projectId: bound.projectId, scopeId: bound.scopeId, action: "task.add.acceptance_command",
           summary: "Audit hash ", details: ["acceptance_command=node -v"],
-          payload: { title: "Audit hash task", acceptanceCommand: "node -v" }, actor: CLI_ACTOR,
+          payload: { title: "Audit hash task", acceptanceCommand: "node -v", policyManifestClosureDigest: computeManifestClosurePolicyDigest(null) }, actor: CLI_ACTOR,
         }).record;
         const resolved = store.resolveApprovalRequest({
           projectId: bound.projectId, idOrShortCode: approvedTicket.shortCode, expectedRevision: 1,

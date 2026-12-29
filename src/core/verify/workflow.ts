@@ -22,6 +22,7 @@ import {
   computeManifestClosurePolicyDigest,
   readExistingManifest,
 } from "../scope/manifest.js";
+import { PathEscapeError, UnsafeFileError } from "../scope/path-safety.js";
 import {
   VerificationGateError,
   assertAdrFileExistsUnderWorktree,
@@ -186,14 +187,25 @@ function readCurrentManifestClosurePolicyDigest(worktreePath: string): string {
     const existing = readExistingManifest(worktreePath);
     return computeManifestClosurePolicyDigest(existing?.manifest);
   } catch (error) {
-    if (error instanceof ManifestError) {
+    if (
+      error instanceof ManifestError ||
+      error instanceof PathEscapeError ||
+      error instanceof UnsafeFileError
+    ) {
       throw new VerificationGateError(
         "VERIFICATION_SNAPSHOT_REJECTED",
         "Verification blocked: .agentcarry/project.toml is invalid or unreadable.",
         { snapshotFailureReason: error.code },
       );
     }
-    throw error;
+    const errCode = typeof (error as { code?: unknown } | undefined)?.code === "string"
+      ? (error as { code: string }).code
+      : "MANIFEST_UNREADABLE";
+    throw new VerificationGateError(
+      "VERIFICATION_SNAPSHOT_REJECTED",
+      "Verification blocked: .agentcarry/project.toml is invalid or unreadable.",
+      { snapshotFailureReason: errCode },
+    );
   }
 }
 
@@ -235,12 +247,16 @@ export function getAnchoredTaskPolicyClosureDigest(
         );
       }
     }
+    const hasVersionMarker =
+      parsed !== null && Object.prototype.hasOwnProperty.call(parsed, "policyClosureAnchorVersion");
     const hasAnchorMarker =
       parsed !== null &&
-      (Object.prototype.hasOwnProperty.call(parsed, "policyClosureAnchorVersion") ||
+      (hasVersionMarker ||
         Object.prototype.hasOwnProperty.call(parsed, "policyManifestClosureDigest"));
+    const versionValid = !hasVersionMarker || parsed?.policyClosureAnchorVersion === 1;
     const digest = parsed?.policyManifestClosureDigest;
-    const validDigest = typeof digest === "string" && HEX_SHA256_RE.test(digest) ? digest : null;
+    const validDigest =
+      versionValid && typeof digest === "string" && HEX_SHA256_RE.test(digest) ? digest : null;
 
     if (!sawLatestHumanPolicyEvent) {
       sawLatestHumanPolicyEvent = true;

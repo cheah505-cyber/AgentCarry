@@ -9,6 +9,7 @@ import {
   EntityNotFoundError,
   RevisionConflictError,
   StoreError,
+  VerificationGateError,
   approvalRecordContainsSecret,
   computeScopedStatsInReadTx,
   deriveScopeId,
@@ -1071,8 +1072,12 @@ export async function startLocalUiServer(
               sendJson(res, 404, { error: msg });
             } else if (code === "APPROVAL_HASH_MISMATCH" || error instanceof SecurityGateError) {
               sendJson(res, 403, { error: msg, code: typeof code === "string" ? code : "FORBIDDEN" });
-            } else if (error instanceof RevisionConflictError || error instanceof StoreError) {
-              // Covers APPROVAL_EXPIRED, replay after resolve, and concurrent approval races.
+            } else if (
+              error instanceof RevisionConflictError ||
+              error instanceof StoreError ||
+              error instanceof VerificationGateError
+            ) {
+              // Covers APPROVAL_EXPIRED, replay after resolve, closure drift, and concurrent approval races.
               sendJson(res, 409, { error: msg, code: typeof code === "string" ? code : "REVISION_CONFLICT" });
             } else {
               sendJson(res, 500, { error: msg });

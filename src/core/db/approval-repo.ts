@@ -37,11 +37,42 @@ import {
   type TaskPriority,
 } from "./types.js";
 import { VerificationGateError, validateAdrRefUnderWorktree } from "../verify/policy.js";
-import { computeManifestClosurePolicyDigest, readExistingManifest } from "../scope/manifest.js";
+import {
+  ManifestError,
+  computeManifestClosurePolicyDigest,
+  readExistingManifest,
+} from "../scope/manifest.js";
+import { PathEscapeError, UnsafeFileError } from "../scope/path-safety.js";
 import type { MemoryRepository } from "./memory-repo.js";
 import type { TaskRepository } from "./task-repo.js";
 
 const APPROVAL_HEX_SHA256_RE = /^[0-9a-f]{64}$/;
+
+function readLiveClosureDigestForApproval(worktreePath: string): string {
+  try {
+    return computeManifestClosurePolicyDigest(readExistingManifest(worktreePath)?.manifest);
+  } catch (error) {
+    if (
+      error instanceof ManifestError ||
+      error instanceof PathEscapeError ||
+      error instanceof UnsafeFileError
+    ) {
+      throw new VerificationGateError(
+        "VERIFICATION_SNAPSHOT_REJECTED",
+        "Approval rejected: .agentcarry/project.toml is invalid or unreadable.",
+        { snapshotFailureReason: error.code },
+      );
+    }
+    const errCode = typeof (error as { code?: unknown } | undefined)?.code === "string"
+      ? (error as { code: string }).code
+      : "MANIFEST_UNREADABLE";
+    throw new VerificationGateError(
+      "VERIFICATION_SNAPSHOT_REJECTED",
+      "Approval rejected: .agentcarry/project.toml is invalid or unreadable.",
+      { snapshotFailureReason: errCode },
+    );
+  }
+}
 
 /** Unambiguous alphabet: no I/O/0/1 so short codes survive verbal/terminal transcription. */
 const SHORT_CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -1893,16 +1924,20 @@ export function executeApprovalAction(
           validateAdrRefUnderWorktree(boundScope.worktreePath, adrRef);
         }
         if (acceptanceCommand !== undefined) {
-          const liveClosureDigest = computeManifestClosurePolicyDigest(
-            readExistingManifest(boundScope.worktreePath)?.manifest,
-          );
-          if (approvedClosureDigest !== undefined && liveClosureDigest !== approvedClosureDigest) {
+          if (approvedClosureDigest === undefined) {
+            throw new VerificationGateError(
+              "VERIFY_CLOSURE_POLICY_DRIFT",
+              "Approval rejected: pending policy ticket lacks a frozen manifest closure digest. Re-submit the request to approve the current closure policy.",
+            );
+          }
+          const liveClosureDigest = readLiveClosureDigestForApproval(boundScope.worktreePath);
+          if (liveClosureDigest !== approvedClosureDigest) {
             throw new VerificationGateError(
               "VERIFY_CLOSURE_POLICY_DRIFT",
               "Approval rejected: .agentcarry/project.toml verify_input_paths or verify_runtime_probes changed after the approval request was created. Re-submit the request to approve the updated closure policy.",
             );
           }
-          effectiveClosureDigest = approvedClosureDigest ?? liveClosureDigest;
+          effectiveClosureDigest = approvedClosureDigest;
         }
       }
       const result = deps.tasks.createTask({
@@ -1940,16 +1975,20 @@ export function executeApprovalAction(
       const allowedProtectedPaths = p.optStringArray("allowedProtectedPaths");
       const idempotencyKey = p.optString("idempotencyKey");
       const boundScope = deps.core.requireScope(projectId, taskScopeId());
-      const liveClosureDigest = computeManifestClosurePolicyDigest(
-        readExistingManifest(boundScope.worktreePath)?.manifest,
-      );
-      if (approvedClosureDigest !== undefined && liveClosureDigest !== approvedClosureDigest) {
+      if (approvedClosureDigest === undefined) {
+        throw new VerificationGateError(
+          "VERIFY_CLOSURE_POLICY_DRIFT",
+          `Approval rejected: pending policy ticket for task ${taskId} lacks a frozen manifest closure digest. Re-submit the request to approve the current closure policy.`,
+        );
+      }
+      const liveClosureDigest = readLiveClosureDigestForApproval(boundScope.worktreePath);
+      if (liveClosureDigest !== approvedClosureDigest) {
         throw new VerificationGateError(
           "VERIFY_CLOSURE_POLICY_DRIFT",
           `Approval rejected: .agentcarry/project.toml verify_input_paths or verify_runtime_probes changed after the approval request for task ${taskId} was created. Re-submit the request to approve the updated closure policy.`,
         );
       }
-      const effectiveClosureDigest = approvedClosureDigest ?? liveClosureDigest;
+      const effectiveClosureDigest = approvedClosureDigest;
       const result = deps.tasks.setTaskAcceptancePolicy({
         projectId,
         scopeId: taskScopeId(),
