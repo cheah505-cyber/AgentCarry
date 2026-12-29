@@ -7,8 +7,12 @@ import { describe, it } from "node:test";
 
 import {
   applySetup,
+  inspectAgentsMdMerge,
+  inspectAgentsMdUninstall,
+  inspectClaudeHookJsonMerge,
   inspectHostPointerBridgeMerge,
   inspectHostPointerBridgeUninstall,
+  inspectMcpServersJsonMerge,
   inspectSetup,
   uninstallSetup,
 } from "../dist/adapters/index.js";
@@ -398,6 +402,214 @@ describe("Direction B2: idempotent managed pointer bridges for existing secondar
       );
     } finally {
       rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("closes v1.6.5 Nit-1: refuses automatic merge when merged bytes would exceed 128 KiB, while exact-limit merges stay reversible", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "ac-v166-nit1-"));
+    try {
+      const homeDir = join(tmp, "home");
+      const acHome = join(tmp, "ac-home");
+      const repoDir = join(tmp, "repo");
+      mkdirSync(homeDir, { recursive: true });
+      mkdirSync(acHome, { recursive: true });
+      mkdirSync(repoDir, { recursive: true });
+      initTempGitRepo(repoDir);
+
+      const MAX_BYTES = 128 * 1024;
+
+      // Measure exact delta added by CLAUDE.md pointer bridge on a trailing-newline base.
+      const probeMerge = inspectHostPointerBridgeMerge("a\n", "CLAUDE.md");
+      assert.equal(probeMerge.status, "ready_to_merge");
+      const bridgeOverheadBytes =
+        Buffer.byteLength(probeMerge.mergedContent!, "utf8") - Buffer.byteLength("a\n", "utf8");
+
+      // 1. Exactly 1 byte over 128 KiB after merge (raw file < 128 KiB): MUST require manual merge and never write an un-uninstallable file.
+      const overByOneLen = MAX_BYTES - bridgeOverheadBytes + 1;
+      const nearLimitClaude = `${"x".repeat(overByOneLen - 1)}\n`;
+      assert.equal(Buffer.byteLength(nearLimitClaude, "utf8") < MAX_BYTES, true);
+      assert.equal(
+        inspectHostPointerBridgeMerge(nearLimitClaude, "CLAUDE.md").status,
+        "manual_merge_required",
+      );
+
+      writeFileSync(join(repoDir, "CLAUDE.md"), nearLimitClaude, "utf8");
+      const inspectOver = inspectSetup({
+        cwd: repoDir,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        profile: "repo",
+        hosts: ["claude-code"],
+        pathEnv: "",
+      });
+      assert.equal(
+        inspectOver.actions.find((a) => a.id === "repo-claude-md-bridge")?.status,
+        "manual_merge_required",
+      );
+      const applyOver = applySetup({
+        cwd: repoDir,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        profile: "repo",
+        hosts: ["claude-code"],
+        pathEnv: "",
+      });
+      assert.equal(applyOver.failedCount, 0);
+      assert.equal(
+        applyOver.outcomes.find((o) => o.id === "repo-claude-md-bridge")?.outcome,
+        "manual_required",
+      );
+      assert.equal(readFileSync(join(repoDir, "CLAUDE.md"), "utf8"), nearLimitClaude);
+      const uninstallOver = uninstallSetup({
+        cwd: repoDir,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        profile: "repo",
+        hosts: ["claude-code"],
+        pathEnv: "",
+      });
+      assert.equal(uninstallOver.failedCount, 0);
+      assert.equal(
+        uninstallOver.outcomes.find((o) => o.id === "repo-claude-md-bridge")?.outcome,
+        "skipped_not_present",
+      );
+
+      // 2. Exact 128 KiB post-merge (including multi-byte UTF-8 CJK characters): MUST apply, stay idempotent, and uninstall byte-for-byte.
+      const exactRepo = join(tmp, "exact-repo");
+      mkdirSync(exactRepo, { recursive: true });
+      initTempGitRepo(exactRepo);
+      const cjkPrefix = "规".repeat(10); // 30 UTF-8 bytes, 10 UTF-16 code units
+      const exactTargetRawBytes = MAX_BYTES - bridgeOverheadBytes;
+      const exactClaude = `${cjkPrefix}${"y".repeat(exactTargetRawBytes - Buffer.byteLength(cjkPrefix, "utf8") - 1)}\n`;
+      assert.equal(Buffer.byteLength(exactClaude, "utf8"), exactTargetRawBytes);
+      const exactMerge = inspectHostPointerBridgeMerge(exactClaude, "CLAUDE.md");
+      assert.equal(exactMerge.status, "ready_to_merge");
+      assert.equal(Buffer.byteLength(exactMerge.mergedContent!, "utf8"), MAX_BYTES);
+
+      writeFileSync(join(exactRepo, "CLAUDE.md"), exactClaude, "utf8");
+      const applyExact = applySetup({
+        cwd: exactRepo,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        profile: "repo",
+        hosts: ["claude-code"],
+        pathEnv: "",
+      });
+      assert.equal(applyExact.failedCount, 0);
+      assert.equal(
+        applyExact.outcomes.find((o) => o.id === "repo-claude-md-bridge")?.outcome,
+        "applied",
+      );
+      assert.equal(readFileSync(join(exactRepo, "CLAUDE.md")).byteLength, MAX_BYTES);
+
+      // Second inspect must be already_configured (idempotent) and uninstall must restore original bytes verbatim.
+      const secondInspect = inspectSetup({
+        cwd: exactRepo,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        profile: "repo",
+        hosts: ["claude-code"],
+        pathEnv: "",
+      });
+      assert.equal(
+        secondInspect.actions.find((a) => a.id === "repo-claude-md-bridge")?.status,
+        "already_configured",
+      );
+      const uninstallExact = uninstallSetup({
+        cwd: exactRepo,
+        homeDir,
+        agentCarryHomeDir: acHome,
+        profile: "repo",
+        hosts: ["claude-code"],
+        pathEnv: "",
+      });
+      assert.equal(uninstallExact.failedCount, 0);
+      assert.equal(
+        uninstallExact.outcomes.find((o) => o.id === "repo-claude-md-bridge")?.outcome,
+        "removed",
+      );
+      assert.equal(readFileSync(join(exactRepo, "CLAUDE.md"), "utf8"), exactClaude);
+
+      // 3. Same post-merge size cap guards AGENTS.md, Claude hook JSON, and MCP servers JSON.
+      const nearLimitAgents = `${"z".repeat(MAX_BYTES - 100)}\n`;
+      assert.equal(inspectAgentsMdMerge(nearLimitAgents).status, "manual_merge_required");
+
+      const nearLimitJson = `${JSON.stringify({ padding: "p".repeat(MAX_BYTES - 80) })}\n`;
+      assert.equal(Buffer.byteLength(nearLimitJson, "utf8") < MAX_BYTES, true);
+      assert.equal(inspectClaudeHookJsonMerge(nearLimitJson, "ac").status, "manual_merge_required");
+      assert.equal(
+        inspectMcpServersJsonMerge({
+          existingContent: nearLimitJson,
+          command: "ac",
+          fileLabel: "mcp.json",
+        }).status,
+        "manual_merge_required",
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("closes v1.6.5 Nit-2: fails closed on non-canonical bridge marker lines outside fences while ignoring fenced examples", () => {
+    const validPair = inspectHostPointerBridgeMerge("# Valid\n", "CLAUDE.md");
+    assert.equal(validPair.status, "ready_to_merge");
+    const malformedCases = [
+      "# Doc\n<!-- agentcarry:bridge:start\n",
+      "# Doc\n<!-- agentcarry:bridge:end\n",
+      "# Doc\n<!-- agentcarry:bridge:start --> extra\n",
+      "# Doc\nprefix <!-- agentcarry:bridge:start -->\n",
+      "# Doc\n<!-- AgentCarry:bridge:start -->\n",
+      "# Doc\n<!-- AGENTCARRY:BRIDGE:END -->\n",
+      "# Doc\n<!-- agentcarry:bridge:start --><!-- agentcarry:bridge:end -->\n",
+      "# Doc\n<!-- agentcarry : bridge : start -->\n",
+      "# Doc\n<!-- agentcarry:bridge:start\nSee AGENTS.md for rules.\n",
+      "# Doc\n``` `backtick-info` <!-- agentcarry:bridge:start -->\n",
+      // Valid managed pair plus an extra malformed marker line elsewhere must still fail closed.
+      `${validPair.mergedContent}<!-- agentcarry:bridge:end\n`,
+    ];
+
+    for (const sample of malformedCases) {
+      assert.equal(
+        inspectHostPointerBridgeMerge(sample, "CLAUDE.md").status,
+        "manual_merge_required",
+        `host merge should reject malformed marker: ${JSON.stringify(sample)}`,
+      );
+      assert.equal(
+        inspectHostPointerBridgeUninstall(sample, "CLAUDE.md").status,
+        "manual_required",
+        `host uninstall should reject malformed marker: ${JSON.stringify(sample)}`,
+      );
+      assert.equal(
+        inspectAgentsMdMerge(sample).status,
+        "manual_merge_required",
+        `AGENTS merge should reject malformed marker: ${JSON.stringify(sample)}`,
+      );
+      assert.equal(
+        inspectAgentsMdUninstall(sample).status,
+        "manual_required",
+        `AGENTS uninstall should reject malformed marker: ${JSON.stringify(sample)}`,
+      );
+    }
+
+    // Non-canonical marker examples inside ``` or ~~~ fenced code blocks must NOT false-trigger manual mode.
+    const fencedExamples = [
+      "# Docs\n```markdown\n<!-- agentcarry:bridge:start\n<!-- AgentCarry:bridge:end --> extra\n```\n",
+      "# Docs\n~~~html\n<!-- agentcarry:bridge:start --> extra\n<!-- agentcarry:bridge:end\n~~~\n",
+    ];
+    for (const sample of fencedExamples) {
+      const hm = inspectHostPointerBridgeMerge(sample, "GEMINI.md");
+      assert.equal(hm.status, "ready_to_merge");
+      const hu = inspectHostPointerBridgeUninstall(hm.mergedContent!, "GEMINI.md");
+      assert.equal(hu.status, "ready_to_uninstall");
+      assert.equal(hu.removeFile, false);
+      assert.equal(hu.nextContent, sample);
+
+      const am = inspectAgentsMdMerge(sample);
+      assert.equal(am.status, "ready_to_merge");
+      const au = inspectAgentsMdUninstall(am.mergedContent!);
+      assert.equal(au.status, "ready_to_uninstall");
+      assert.equal(au.removeFile, false);
+      assert.equal(au.nextContent, sample);
     }
   });
 });

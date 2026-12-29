@@ -168,16 +168,35 @@ interface MarkerLineMatch {
 interface MarkdownScanResult {
   readonly markers: readonly MarkerLineMatch[];
   readonly hasUnclosedFence: boolean;
+  readonly hasMalformedMarkerLine: boolean;
   readonly nonFencedProse: string;
+}
+
+const MALFORMED_BRIDGE_MARKER_RE = /agentcarry\s*:\s*bridge\s*:\s*(?:start|end)/i;
+
+function rejectIfMergedContentExceedsLimit(
+  mergedContent: string,
+  targetLabel: string,
+): MergeInspectionResult | null {
+  const byteLen = Buffer.byteLength(mergedContent, "utf8");
+  if (byteLen > MAX_SETUP_MERGE_BYTES) {
+    return {
+      status: "manual_merge_required",
+      reason: `Merging AgentCarry config into ${targetLabel} would produce ${byteLen} bytes, exceeding the ${MAX_SETUP_MERGE_BYTES}-byte automatic merge limit; merge manually so future updates and uninstall remain reversible.`,
+    };
+  }
+  return null;
 }
 
 /**
  * Single unified Markdown scanner outside CommonMark fenced code blocks (``` or ~~~).
- * Tracks unclosed fences so callers fail closed instead of appending inside an open fence (closes B-05/M1/R2-H4).
+ * Tracks unclosed fences and non-canonical marker lines so callers fail closed instead of
+ * appending inside an open fence or alongside broken markers (closes B-05/M1/R2-H4/v1.6.5-Nit-2).
  */
 function scanMarkdownFencesAndMarkers(raw: string): MarkdownScanResult {
   const markers: MarkerLineMatch[] = [];
   const proseLines: string[] = [];
+  let hasMalformedMarkerLine = false;
   let offset = 0;
   let activeFenceChar: "`" | "~" | null = null;
   let activeFenceLen = 0;
@@ -198,15 +217,14 @@ function scanMarkdownFencesAndMarkers(raw: string): MarkdownScanResult {
       const len = fenceMatch[1]!.length;
       const tail = fenceMatch[2] ?? "";
       if (activeFenceChar === null) {
-        // CommonMark: backtick fence info string cannot contain backticks.
-        if (ch === "`" && tail.includes("`")) {
-          proseLines.push(lineWithoutCr);
-        } else {
+        // CommonMark: backtick fence info string cannot contain backticks;
+        // such lines are normal prose and fall through to prose/marker scanning below.
+        if (!(ch === "`" && tail.includes("`"))) {
           activeFenceChar = ch;
           activeFenceLen = len;
+          offset = nextOffset;
+          continue;
         }
-        offset = nextOffset;
-        continue;
       } else if (ch === activeFenceChar && len >= activeFenceLen && tail.trim().length === 0) {
         activeFenceChar = null;
         activeFenceLen = 0;
@@ -232,6 +250,8 @@ function scanMarkdownFencesAndMarkers(raw: string): MarkdownScanResult {
           lineEndOffset: rawLineEnd,
           nextLineOffset: nextOffset,
         });
+      } else if (MALFORMED_BRIDGE_MARKER_RE.test(trimmed)) {
+        hasMalformedMarkerLine = true;
       }
     }
 
@@ -241,6 +261,7 @@ function scanMarkdownFencesAndMarkers(raw: string): MarkdownScanResult {
   return {
     markers,
     hasUnclosedFence: activeFenceChar !== null,
+    hasMalformedMarkerLine,
     nonFencedProse: proseLines.join("\n"),
   };
 }
@@ -277,6 +298,13 @@ export function inspectAgentsMdMerge(existingContent: string): MergeInspectionRe
         "AGENTS.md contains an unclosed fenced code block; refusing automatic append to preserve document structure.",
     };
   }
+  if (scan.hasMalformedMarkerLine) {
+    return {
+      status: "manual_merge_required",
+      reason:
+        "AGENTS.md has malformed or non-canonical AgentCarry bridge marker syntax; resolve manually.",
+    };
+  }
 
   const markers = scan.markers;
   if (markers.length > 0) {
@@ -308,6 +336,10 @@ export function inspectAgentsMdMerge(existingContent: string): MergeInspectionRe
         eol,
       );
       const mergedContent = `${existingContent.slice(0, startM.nextLineOffset)}${nextInner}${existingContent.slice(endM.lineStartOffset)}`;
+      const sizeRejection = rejectIfMergedContentExceedsLimit(mergedContent, "AGENTS.md");
+      if (sizeRejection) {
+        return sizeRejection;
+      }
       return {
         status: "ready_to_merge",
         mergedContent,
@@ -349,6 +381,10 @@ export function inspectAgentsMdMerge(existingContent: string): MergeInspectionRe
   const managed = renderManagedAgentsBridgeBlock(eol);
   const mergedContent =
     existingContent.length === 0 ? managed : `${existingContent}${eol}${managed}`;
+  const sizeRejection = rejectIfMergedContentExceedsLimit(mergedContent, "AGENTS.md");
+  if (sizeRejection) {
+    return sizeRejection;
+  }
   return {
     status: "ready_to_merge",
     mergedContent,
@@ -362,6 +398,13 @@ export function inspectAgentsMdUninstall(existingContent: string): UninstallInsp
     return {
       status: "manual_required",
       reason: "AGENTS.md contains an unclosed fenced code block; remove bridge manually.",
+    };
+  }
+  if (scan.hasMalformedMarkerLine) {
+    return {
+      status: "manual_required",
+      reason:
+        "AGENTS.md has malformed or non-canonical AgentCarry bridge marker syntax; remove manually.",
     };
   }
 
@@ -477,6 +520,12 @@ export function inspectHostPointerBridgeMerge(
       reason: `${relPath} contains an unclosed fenced code block; refusing automatic append to preserve document structure.`,
     };
   }
+  if (scan.hasMalformedMarkerLine) {
+    return {
+      status: "manual_merge_required",
+      reason: `${relPath} has malformed or non-canonical AgentCarry bridge marker syntax; resolve manually.`,
+    };
+  }
 
   const markers = scan.markers;
   if (markers.length > 0) {
@@ -520,6 +569,10 @@ export function inspectHostPointerBridgeMerge(
   const managed = renderManagedHostPointerBridgeBlock(relPath, eol);
   const mergedContent =
     existingContent.length === 0 ? managed : `${existingContent}${eol}${managed}`;
+  const sizeRejection = rejectIfMergedContentExceedsLimit(mergedContent, relPath);
+  if (sizeRejection) {
+    return sizeRejection;
+  }
   return {
     status: "ready_to_merge",
     mergedContent,
@@ -540,6 +593,12 @@ export function inspectHostPointerBridgeUninstall(
     return {
       status: "manual_required",
       reason: `${relPath} contains an unclosed fenced code block; remove bridge manually.`,
+    };
+  }
+  if (scan.hasMalformedMarkerLine) {
+    return {
+      status: "manual_required",
+      reason: `${relPath} has malformed or non-canonical AgentCarry bridge marker syntax; remove manually.`,
     };
   }
 
@@ -1088,9 +1147,18 @@ export function inspectClaudeHookJsonMerge(
     hooks: hooksObj,
   };
 
+  const mergedContent = serializeJsonPreservingBomAndEol(merged, existingContent);
+  const sizeRejection = rejectIfMergedContentExceedsLimit(
+    mergedContent,
+    ".claude/settings.local.json",
+  );
+  if (sizeRejection) {
+    return sizeRejection;
+  }
+
   return {
     status: "ready_to_merge",
-    mergedContent: serializeJsonPreservingBomAndEol(merged, existingContent),
+    mergedContent,
     summary: `Merge AgentCarry hooks (${missingEvents.join(", ")}) into existing .claude/settings.local.json (preserves existing hooks).`,
   };
 }
@@ -1284,9 +1352,15 @@ export function inspectMcpServersJsonMerge(args: {
     mcpServers: serversObj,
   };
 
+  const mergedContent = serializeJsonPreservingBomAndEol(merged, args.existingContent);
+  const sizeRejection = rejectIfMergedContentExceedsLimit(mergedContent, args.fileLabel);
+  if (sizeRejection) {
+    return sizeRejection;
+  }
+
   return {
     status: "ready_to_merge",
-    mergedContent: serializeJsonPreservingBomAndEol(merged, args.existingContent),
+    mergedContent,
     summary: `Merge AgentCarry MCP server into existing ${args.fileLabel} (preserves existing servers).`,
   };
 }
