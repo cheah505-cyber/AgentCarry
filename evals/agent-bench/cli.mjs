@@ -11,7 +11,7 @@
  *   run-api --run-dir <dir> --provider <openai|glm|deepseek|custom> [--model <m>]
  *   four-cell --arm-a <dirA> --arm-b <dirB> [--strict] [--allow-same-binary] [--require-matrix <name>] [--json] [--write-md <path>]
  */
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import {
@@ -28,6 +28,10 @@ import {
   runOpenAiCompatibleAgent,
   runPromptCacheProbe,
 } from "./openai-compatible-runner.mjs";
+import {
+  prepareV17EqualInfoSuite,
+  scoreV17EqualInfoRun,
+} from "./v17-equal-info.mjs";
 import { scorePreparedRun } from "./verifier.mjs";
 
 const BOOLEAN_FLAGS = new Set([
@@ -93,6 +97,7 @@ function printHelp() {
       "  node evals/agent-bench/cli.mjs prepare --scenario <id> --arm <control|treatment0|ac-cli|ac-mcp-cli> [--out-dir <dir>] [--model-tag <tag>] [--repeat <n>] [--host-mode none|hook|bridge]",
       "  node evals/agent-bench/cli.mjs prepare-pilot --out-dir <dir> [--model-tag <openai|glm|deepseek|manual>]",
       "  node evals/agent-bench/cli.mjs prepare-stress --out-dir <dir> [--model-tag <openai|glm|deepseek|manual>]",
+      "  node evals/agent-bench/cli.mjs prepare-v17 --out-dir <dir> [--repo-dir <pinned-oss-repo>] [--buckets core,chain,negative,holdout] [--bridge-variant baseline|batched] [--json]",
       "  node evals/agent-bench/cli.mjs score --run-dir <dir> [--json]",
       "  node evals/agent-bench/cli.mjs report --suite-dir <dir> [--rescore] [--json] [--write-md <path>]",
       "  node evals/agent-bench/cli.mjs run-api --run-dir <dir> --provider <openai|glm|deepseek|custom> [--model <m>] [--base-url <url>] [--max-turns <n>] [--max-tokens <n>] [--per-run-token-cap <n>] [--per-run-usd-cap <usd>] [--ledger <file.json>] [--ledger-stop-usd <usd>] [--price-table <file.json>] [--disable-loop-guard] [--ac-bin <path>] [--seed <n>] [--host-mode none|hook|bridge]",
@@ -184,11 +189,50 @@ async function main() {
     return;
   }
 
+  if (command === "prepare-v17") {
+    if (!flags["out-dir"]) {
+      throw new Error("prepare-v17 requires --out-dir <dir>");
+    }
+    const buckets = flags.buckets
+      ? String(flags.buckets)
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean)
+      : ["core", "chain", "negative", "holdout"];
+    const suite = prepareV17EqualInfoSuite({
+      outDir: String(flags["out-dir"]),
+      ...(flags["repo-dir"] ? { repoDir: String(flags["repo-dir"]) } : {}),
+      buckets,
+      ...(flags["bridge-variant"] ? { bridgeVariant: String(flags["bridge-variant"]) } : {}),
+      ...(flags["ac-bin"] ? { acBinPath: String(flags["ac-bin"]) } : {}),
+    });
+    if (flags.json) {
+      process.stdout.write(`${JSON.stringify(suite, null, 2)}\n`);
+    } else {
+      process.stdout.write(
+        [
+          `Prepared v17 equal-info suite (${suite.instanceCount} instances x 2 arms = ${suite.runs.length} runs):`,
+          `  Suite dir:   ${suite.suiteDir}`,
+          `  Pinned repo: ${suite.pinnedRepo.name}@${suite.pinnedRepo.commit.slice(0, 12)} (${suite.pinnedRepo.license})`,
+          "",
+        ].join("\n"),
+      );
+    }
+    return;
+  }
+
   if (command === "score") {
     if (!flags["run-dir"]) {
       throw new Error("score requires --run-dir <dir>");
     }
-    const report = scorePreparedRun(String(flags["run-dir"]));
+    const runDir = String(flags["run-dir"]);
+    const manifestObj = JSON.parse(readFileSync(join(runDir, "oracle", "run-manifest.json"), "utf8"));
+    if (manifestObj.suite === "v17-equal-info") {
+      const v17Report = scoreV17EqualInfoRun(runDir);
+      process.stdout.write(`${JSON.stringify(v17Report, null, 2)}\n`);
+      return;
+    }
+    const report = scorePreparedRun(runDir);
     if (flags.json) {
       process.stdout.write(`${JSON.stringify(report, null, 2)}\n`);
     } else {

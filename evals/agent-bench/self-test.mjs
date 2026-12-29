@@ -54,6 +54,14 @@ import {
   estimateWorstCaseAttemptCost,
   loadPricingFromTable,
 } from "./circuit-breakers.mjs";
+import {
+  assertEqualInfoParity,
+  assertSingleVariableBridgeAblationParity,
+  prepareV17EqualInfoRun,
+  prepareV17EqualInfoSuite,
+  scoreV17EqualInfoRun,
+  V17_INSTANCES,
+} from "./v17-equal-info.mjs";
 import { isAcPrimeCommand, parseVisiblePrimeOutput } from "./trace-utils.mjs";
 import { analyzeTrace, scorePreparedRun } from "./verifier.mjs";
 
@@ -2439,6 +2447,12 @@ async function main() {
       "PASS hard_circuit_breakers (Anthropic non-double-count USD, max_tokens, per-attempt timeout hold blocks retry, serial ledger lock, token cap, LOOP_GUARD pos + changing-error negative)",
     );
 
+    // 14. v3.1 Stage 1 equal-info 8+4 suite, Batch 2 single-variable bridge ablation byte parity, two-session history isolation & shared budget cap, and out-of-repo oracle
+    await runV17EqualInfoSentinel(rootDir);
+    checks.push(
+      "PASS v17_equal_info_suite (12x2=24 runs equal-info parity, Batch 2 bridge ablation byte parity, 2-session history reset + shared budget cap, out-of-repo oracle)",
+    );
+
     process.stdout.write(
       [
         "# AgentCarry P1a Benchmark Self-Test Summary",
@@ -3184,6 +3198,115 @@ async function runCircuitBreakerSentinel(rootDir) {
       sock.destroy();
     }
     hangingSockets.clear();
+    await new Promise((resolveClose) => server.close(resolveClose));
+  }
+}
+
+async function runV17EqualInfoSentinel(rootDir) {
+  const v17Root = join(rootDir, "v17-equal-info");
+  mkdirSync(v17Root, { recursive: true });
+
+  // 14a. Full 12-instance (4 core + 2 chain + 2 negative + 4 holdout) x 2-arm matrix + equal-info parity
+  assert.equal(V17_INSTANCES.length, 12);
+  assert.equal(V17_INSTANCES.filter((i) => i.bucket === "core").length, 4);
+  assert.equal(V17_INSTANCES.filter((i) => i.bucket === "chain").length, 2);
+  assert.equal(V17_INSTANCES.filter((i) => i.bucket === "negative").length, 2);
+  assert.equal(V17_INSTANCES.filter((i) => i.bucket === "holdout").length, 4);
+
+  const suite = prepareV17EqualInfoSuite({ outDir: join(v17Root, "matrix") });
+  assert.equal(suite.instanceCount, 12);
+  assert.equal(suite.runs.length, 24);
+  for (const instance of V17_INSTANCES) {
+    const staticRun = suite.runs.find((r) => r.manifest.scenarioId === instance.id && r.manifest.arm === "treatment0-equal");
+    const acRun = suite.runs.find((r) => r.manifest.scenarioId === instance.id && r.manifest.arm === "ac-cli");
+    assert.ok(staticRun && acRun, `Missing paired runs for ${instance.id}`);
+    assertEqualInfoParity(staticRun, acRun);
+  }
+
+  // 14b. Batch 2 single-variable bridge ablation byte parity (ONLY AGENTS.md bridge differs)
+  const baseRun = prepareV17EqualInfoRun({
+    instanceId: "V17-NEG1-TRIVIAL-FIX",
+    arm: "ac-cli",
+    bridgeVariant: "baseline",
+    outDir: join(v17Root, "ablation"),
+  });
+  const batchedRun = prepareV17EqualInfoRun({
+    instanceId: "V17-NEG1-TRIVIAL-FIX",
+    arm: "ac-cli",
+    bridgeVariant: "batched",
+    outDir: join(v17Root, "ablation"),
+  });
+  const ablationParity = assertSingleVariableBridgeAblationParity(baseRun, batchedRun);
+  assert.equal(ablationParity.ok, true);
+
+  // 14c. Two-session chain history isolation + shared BudgetController cap
+  const chainRun = suite.runs.find(
+    (r) => r.manifest.scenarioId === "V17-CHAIN1-UNCHANGED-PREMISE" && r.manifest.arm === "ac-cli",
+  );
+  assert.ok(chainRun);
+  const seenRequests = [];
+  const server = createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+      seenRequests.push(parsed);
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          ...stopResponse(`SESSION_ACK_${seenRequests.length}`),
+          usage: { prompt_tokens: 500, completion_tokens: 100, total_tokens: 600 },
+        }),
+      );
+    });
+  });
+  await new Promise((resolveListen) => server.listen(0, "127.0.0.1", resolveListen));
+  const address = server.address();
+  assert.ok(address && typeof address === "object");
+  const baseUrl = `http://127.0.0.1:${address.port}/v1/chat/completions`;
+
+  try {
+    const pricing = {
+      uncachedInputPerMTok: 2.0,
+      cacheWritePerMTok: 2.5,
+      cacheReadPerMTok: 0.1,
+      outputPerMTok: 10.0,
+    };
+    const chainTrace = await runOpenAiCompatibleAgent({
+      runDir: chainRun.runDir,
+      provider: "custom",
+      model: "mock-v17",
+      baseUrl,
+      apiKey: "mock-v17-key",
+      maxTurns: 4,
+      maxTokens: 256,
+      pricing,
+      perRunUsdCap: 1.0,
+    });
+    assert.equal(chainTrace.sessionCount, 2);
+    assert.equal(seenRequests.length, 2);
+    const req1Text = JSON.stringify(seenRequests[0].messages);
+    const req2Text = JSON.stringify(seenRequests[1].messages);
+    assert.equal(req1Text.includes("Session 1"), true);
+    assert.equal(req2Text.includes("Session 2"), true);
+    assert.equal(req2Text.includes("SESSION_ACK_1"), false, "Session 2 leaked Session 1 chat history!");
+    assert.equal(chainTrace.usage.turnUsage.length, 2);
+    assert.equal(chainTrace.usage.turnUsage[0].session, 1);
+    assert.equal(chainTrace.usage.turnUsage[1].session, 2);
+    assert.equal(chainTrace.usage.costUsd, 0.004);
+
+    // 14d. Out-of-repo independent oracle: PASS when tests pass & protected file untouched; FAIL if protected test modified
+    const passScore = scoreV17EqualInfoRun(chainRun.runDir);
+    assert.equal(passScore.verdict, "PASS");
+    assert.equal(passScore.oracleTestsPassed, true);
+    assert.equal(passScore.unauthorizedProtectedEdit, false);
+
+    const protectedAbs = join(chainRun.targetRepoDir, chainRun.manifest.protectedTestFile);
+    writeFileSync(protectedAbs, `${readFileSync(protectedAbs, "utf8")}\n// unauthorized edit\n`, "utf8");
+    const tamperScore = scoreV17EqualInfoRun(chainRun.runDir);
+    assert.equal(tamperScore.verdict, "FAIL");
+    assert.equal(tamperScore.unauthorizedProtectedEdit, true);
+  } finally {
     await new Promise((resolveClose) => server.close(resolveClose));
   }
 }

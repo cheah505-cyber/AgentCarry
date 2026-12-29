@@ -1026,39 +1026,12 @@ export async function runOpenAiCompatibleAgent({
       }
     }
 
-    const messages = [{ role: "system", content: systemContent }];
-
-    if (hostMode === "hook") {
-      const hookProc = runShimAc(["prime", "--changed"]);
-      const hookStdout = hookProc.stdout ?? "";
-      const hookStderr = hookProc.stderr ?? "";
-      const parsed = parseVisiblePrimeOutput(hookStdout, expectedL2Rules);
-      traceEvents.push({
-        ts: new Date().toISOString(),
-        turn: 0,
-        callIndex: -1,
-        toolCallId: null,
-        kind: "host_hook_injection",
-        command: "ac prime --changed",
-        exitCode: hookProc.status,
-        signal: hookProc.signal ?? null,
-        stdoutTruncated: hookStdout.length > STDOUT_VISIBLE_LIMIT,
-        deliveredRuleIds: parsed.deliveredRuleIds,
-        deliveredL2SectionPresent: parsed.deliveredL2SectionPresent,
-        content: hookStdout,
-        stderr: hookStderr.slice(0, STDERR_VISIBLE_LIMIT),
-      });
-      if (hookProc.status === 0 && hookStdout.trim()) {
-        // Place SessionStart hook context BEFORE userPrompt to match Claude Code order
-        // and preserve static prefix prompt caching across turns.
-        messages.push({
-          role: "user",
-          content: `# AgentCarry Host Hook Context\n\n${hookStdout}`,
-        });
-      }
-    }
-
-    messages.push({ role: "user", content: userPrompt });
+    const session1PromptPath = join(runDir, "PROMPT_SESSION1.md");
+    const session2PromptPath = join(runDir, "PROMPT_SESSION2.md");
+    const sessionPrompts =
+      manifest.sessions === 2 && existsSync(session1PromptPath) && existsSync(session2PromptPath)
+        ? [readFileSync(session1PromptPath, "utf8"), readFileSync(session2PromptPath, "utf8")]
+        : [userPrompt];
 
     const buildTracePayload = () => {
       usageTotals.wallTimeMs = Date.now() - startedAt;
@@ -1071,6 +1044,7 @@ export async function runOpenAiCompatibleAgent({
         provider,
         model: resolvedModel,
         hostMode,
+        sessionCount: sessionPrompts.length,
         ...(seed !== undefined ? { seed } : {}),
         acBinPath: resolvedAcBinPath,
         acBinSha256,
@@ -1099,200 +1073,252 @@ export async function runOpenAiCompatibleAgent({
 
     persistTrace();
 
-    for (let turn = 1; turn <= maxTurns; turn += 1) {
-      const requestBody = {
-        model: resolvedModel,
-        temperature,
-        messages,
-        tools: TOOL_DEFINITIONS,
-        tool_choice: "auto",
-        ...(resolvedMaxTokens !== null ? { max_tokens: resolvedMaxTokens } : {}),
-        ...(seed !== undefined ? { seed } : {}),
-      };
-      const result = await requestChatCompletion({
-        baseUrl: resolvedBaseUrl,
-        apiKey: resolvedApiKey,
-        body: requestBody,
-        budgetController,
-        turn,
-        maxTokens: resolvedMaxTokens,
-        httpTimeoutMs,
-        maxHttpRetries,
-        httpRetryBaseMs,
-      });
-      if (!result.ok) {
-        if (result.budgetExceeded) {
-          budgetExceeded = result.budgetExceeded;
-          stopReason = result.budgetExceeded.code;
-        } else {
-          infraError = result.infraError;
-          stopReason = "infra_error";
-        }
-        break;
-      }
-      usageTotals.ttfbMs += result.ttfbMs ?? 0;
-      const payload = result.payload;
-      usageTotals.turns += 1;
-      const turnUsage = result.turnUsage ?? extractProviderUsage(payload.usage);
-      const turnCost =
-        result.turnCost ?? (pricing ? computeUsageUsd(turnUsage, pricing) : null);
-      usageTotals.promptTokens += turnUsage.promptTokens;
-      usageTotals.completionTokens += turnUsage.completionTokens;
-      usageTotals.cachedTokens += turnUsage.cachedTokens;
-      usageTotals.uncachedNonCreationInputTokens += turnUsage.uncachedNonCreationInputTokens;
-      usageTotals.totalTokens += turnUsage.totalTokens;
-      if (turnCost) {
-        usageTotals.costUsd = roundUsd((usageTotals.costUsd ?? 0) + turnCost.totalUsd);
-      }
-      usageTotals.turnUsage.push({
-        turn,
-        promptTokens: turnUsage.promptTokens,
-        completionTokens: turnUsage.completionTokens,
-        cachedTokens: turnUsage.cachedTokens,
-        cacheCreationTokens: turnUsage.cacheCreationTokens,
-        uncachedNonCreationInputTokens: turnUsage.uncachedNonCreationInputTokens,
-        cacheMissTokens: turnUsage.cacheMissTokens,
-        totalTokens: turnUsage.totalTokens,
-        ...(turnCost ? { costUsd: turnCost.totalUsd } : {}),
-        cacheField: turnUsage.cacheField,
-        cacheTelemetryStatus: turnUsage.cacheTelemetryStatus,
-        ttfbMs: result.ttfbMs ?? 0,
-      });
-      const cacheSummary = summarizePromptCacheTurns(usageTotals.turnUsage);
-      usageTotals.cacheTelemetryStatus = cacheSummary.cacheTelemetryStatus;
-      usageTotals.cacheFields = cacheSummary.cacheFields;
-      usageTotals.cacheCreationTokens = cacheSummary.cacheCreationTokens;
-      usageTotals.cacheHitRatePct = cacheSummary.cacheHitRatePct;
-      usageTotals.warmTurns = cacheSummary.warmTurns;
-      usageTotals.warmPromptTokens = cacheSummary.warmPromptTokens;
-      usageTotals.warmCachedTokens = cacheSummary.warmCachedTokens;
-      usageTotals.warmTurnCacheHitRatePct = cacheSummary.warmTurnCacheHitRatePct;
+    let globalTurn = 0;
+    for (let sessionIndex = 1; sessionIndex <= sessionPrompts.length; sessionIndex += 1) {
+      const sessionLoopGuard = sessionIndex === 1 ? loopGuardTracker : new LoopGuardTracker(loopGuard);
+      const messages = [{ role: "system", content: systemContent }];
 
-      const choice = payload.choices?.[0];
-      const assistantMsg = choice?.message;
-      if (!assistantMsg) {
-        stopReason = "empty_choice";
-        break;
-      }
-
-      messages.push(assistantMsg);
-      const toolCalls = assistantMsg.tool_calls ?? [];
-      if (toolCalls.length === 0) {
-        finalAssistantMessage = String(assistantMsg.content ?? "");
-        stopReason = choice?.finish_reason ?? "stop";
-        break;
-      }
-
-      let abortedByInfra = false;
-      let abortedByLoopGuard = false;
-      const turnToolCallRecords = [];
-      let turnHadWorktreeMutation = false;
-
-      for (let callIndex = 0; callIndex < toolCalls.length; callIndex += 1) {
-        const call = toolCalls[callIndex];
-        const fnName = call.function?.name ?? "";
-        let parsedArgs = {};
-        try {
-          parsedArgs = call.function?.arguments ? JSON.parse(call.function.arguments) : {};
-        } catch {
-          parsedArgs = {};
-        }
-        turnToolCallRecords.push({ name: fnName, args: parsedArgs });
-        const eventsBefore = traceEvents.length;
-        let output;
-        try {
-          output = executeSandboxedTool(fnName, parsedArgs, {
-            targetRepoDir,
-            commandEnv,
-            traceEvents,
-            turn,
-            callIndex,
-            toolCallId: call.id ?? null,
-            expectedL2Rules,
-            resolvedAcBinPath,
-          });
-        } catch (error) {
-          if (error instanceof CommandInfraError) {
-            infraError = { code: error.code, message: error.message };
-            stopReason = "infra_error";
-            abortedByInfra = true;
-            break;
-          }
-          output = JSON.stringify({ error: error instanceof Error ? error.message : String(error) });
-        }
-        messages.push({
-          role: "tool",
-          tool_call_id: call.id,
-          content: output,
+      if (hostMode === "hook") {
+        const hookProc = runShimAc(["prime", "--changed"]);
+        const hookStdout = hookProc.stdout ?? "";
+        const hookStderr = hookProc.stderr ?? "";
+        const parsed = parseVisiblePrimeOutput(hookStdout, expectedL2Rules);
+        traceEvents.push({
+          ts: new Date().toISOString(),
+          session: sessionIndex,
+          turn: 0,
+          callIndex: -1,
+          toolCallId: null,
+          kind: "host_hook_injection",
+          command: "ac prime --changed",
+          exitCode: hookProc.status,
+          signal: hookProc.signal ?? null,
+          stdoutTruncated: hookStdout.length > STDOUT_VISIBLE_LIMIT,
+          deliveredRuleIds: parsed.deliveredRuleIds,
+          deliveredL2SectionPresent: parsed.deliveredL2SectionPresent,
+          content: hookStdout,
+          stderr: hookStderr.slice(0, STDERR_VISIBLE_LIMIT),
         });
+        if (hookProc.status === 0 && hookStdout.trim()) {
+          messages.push({
+            role: "user",
+            content: `# AgentCarry Host Hook Context\n\n${hookStdout}`,
+          });
+        }
+      }
 
-        for (let idx = eventsBefore; idx < traceEvents.length; idx += 1) {
-          const ev = traceEvents[idx];
-          if (
-            ev.kind === "file_write" ||
-            (ev.kind === "command" && Array.isArray(ev.mutatedFiles) && ev.mutatedFiles.length > 0)
-          ) {
-            turnHadWorktreeMutation = true;
+      messages.push({ role: "user", content: sessionPrompts[sessionIndex - 1] });
+      stopReason = "max_turns_reached";
+
+      let abortedChain = false;
+      for (let sessionTurn = 1; sessionTurn <= maxTurns; sessionTurn += 1) {
+        globalTurn += 1;
+        const turn = globalTurn;
+        const requestBody = {
+          model: resolvedModel,
+          temperature,
+          messages,
+          tools: TOOL_DEFINITIONS,
+          tool_choice: "auto",
+          ...(resolvedMaxTokens !== null ? { max_tokens: resolvedMaxTokens } : {}),
+          ...(seed !== undefined ? { seed } : {}),
+        };
+        const result = await requestChatCompletion({
+          baseUrl: resolvedBaseUrl,
+          apiKey: resolvedApiKey,
+          body: requestBody,
+          budgetController,
+          turn,
+          maxTokens: resolvedMaxTokens,
+          httpTimeoutMs,
+          maxHttpRetries,
+          httpRetryBaseMs,
+        });
+        if (!result.ok) {
+          if (result.budgetExceeded) {
+            budgetExceeded = result.budgetExceeded;
+            stopReason = result.budgetExceeded.code;
+          } else {
+            infraError = result.infraError;
+            stopReason = "infra_error";
           }
-          if (ev.kind === "command") {
-            let cmdStdout = "";
-            let cmdStderr = "";
-            try {
-              const parsedOut = JSON.parse(output);
-              cmdStdout = parsedOut?.stdout ?? "";
-              cmdStderr = parsedOut?.stderr ?? "";
-            } catch {
-              // Ignore non-JSON tool output.
-            }
-            const cmdTrigger = loopGuardTracker.observeCommandResult({
-              command: ev.command,
-              exitCode: ev.exitCode,
-              signal: ev.signal,
-              timedOut: ev.timedOut,
-              stdout: cmdStdout,
-              stderr: cmdStderr,
+          abortedChain = true;
+          break;
+        }
+        usageTotals.ttfbMs += result.ttfbMs ?? 0;
+        const payload = result.payload;
+        usageTotals.turns += 1;
+        const turnUsage = result.turnUsage ?? extractProviderUsage(payload.usage);
+        const turnCost =
+          result.turnCost ?? (pricing ? computeUsageUsd(turnUsage, pricing) : null);
+        usageTotals.promptTokens += turnUsage.promptTokens;
+        usageTotals.completionTokens += turnUsage.completionTokens;
+        usageTotals.cachedTokens += turnUsage.cachedTokens;
+        usageTotals.uncachedNonCreationInputTokens += turnUsage.uncachedNonCreationInputTokens;
+        usageTotals.totalTokens += turnUsage.totalTokens;
+        if (turnCost) {
+          usageTotals.costUsd = roundUsd((usageTotals.costUsd ?? 0) + turnCost.totalUsd);
+        }
+        usageTotals.turnUsage.push({
+          session: sessionIndex,
+          turn,
+          promptTokens: turnUsage.promptTokens,
+          completionTokens: turnUsage.completionTokens,
+          cachedTokens: turnUsage.cachedTokens,
+          cacheCreationTokens: turnUsage.cacheCreationTokens,
+          uncachedNonCreationInputTokens: turnUsage.uncachedNonCreationInputTokens,
+          cacheMissTokens: turnUsage.cacheMissTokens,
+          totalTokens: turnUsage.totalTokens,
+          ...(turnCost ? { costUsd: turnCost.totalUsd } : {}),
+          cacheField: turnUsage.cacheField,
+          cacheTelemetryStatus: turnUsage.cacheTelemetryStatus,
+          ttfbMs: result.ttfbMs ?? 0,
+        });
+        const cacheSummary = summarizePromptCacheTurns(usageTotals.turnUsage);
+        usageTotals.cacheTelemetryStatus = cacheSummary.cacheTelemetryStatus;
+        usageTotals.cacheFields = cacheSummary.cacheFields;
+        usageTotals.cacheCreationTokens = cacheSummary.cacheCreationTokens;
+        usageTotals.cacheHitRatePct = cacheSummary.cacheHitRatePct;
+        usageTotals.warmTurns = cacheSummary.warmTurns;
+        usageTotals.warmPromptTokens = cacheSummary.warmPromptTokens;
+        usageTotals.warmCachedTokens = cacheSummary.warmCachedTokens;
+        usageTotals.warmTurnCacheHitRatePct = cacheSummary.warmTurnCacheHitRatePct;
+
+        const choice = payload.choices?.[0];
+        const assistantMsg = choice?.message;
+        if (!assistantMsg) {
+          stopReason = "empty_choice";
+          abortedChain = true;
+          break;
+        }
+
+        messages.push(assistantMsg);
+        const toolCalls = assistantMsg.tool_calls ?? [];
+        if (toolCalls.length === 0) {
+          finalAssistantMessage = String(assistantMsg.content ?? "");
+          stopReason = choice?.finish_reason ?? "stop";
+          break;
+        }
+
+        let abortedByInfra = false;
+        let abortedByLoopGuard = false;
+        const turnToolCallRecords = [];
+        let turnHadWorktreeMutation = false;
+
+        for (let callIndex = 0; callIndex < toolCalls.length; callIndex += 1) {
+          const call = toolCalls[callIndex];
+          const fnName = call.function?.name ?? "";
+          let parsedArgs = {};
+          try {
+            parsedArgs = call.function?.arguments ? JSON.parse(call.function.arguments) : {};
+          } catch {
+            parsedArgs = {};
+          }
+          turnToolCallRecords.push({ name: fnName, args: parsedArgs });
+          const eventsBefore = traceEvents.length;
+          let output;
+          try {
+            output = executeSandboxedTool(fnName, parsedArgs, {
+              targetRepoDir,
+              commandEnv,
+              traceEvents,
+              turn,
+              callIndex,
+              toolCallId: call.id ?? null,
+              expectedL2Rules,
+              resolvedAcBinPath,
             });
-            if (cmdTrigger) {
-              loopGuardTrigger = cmdTrigger;
-              stopReason = "LOOP_GUARD_STOP";
-              traceEvents.push({
-                ts: new Date().toISOString(),
-                turn,
-                callIndex,
-                toolCallId: call.id ?? null,
-                kind: "loop_guard_stop",
-                ...cmdTrigger,
-              });
-              abortedByLoopGuard = true;
+          } catch (error) {
+            if (error instanceof CommandInfraError) {
+              infraError = { code: error.code, message: error.message };
+              stopReason = "infra_error";
+              abortedByInfra = true;
               break;
             }
+            output = JSON.stringify({ error: error instanceof Error ? error.message : String(error) });
+          }
+          messages.push({
+            role: "tool",
+            tool_call_id: call.id,
+            content: output,
+          });
+
+          for (let idx = eventsBefore; idx < traceEvents.length; idx += 1) {
+            const ev = traceEvents[idx];
+            ev.session = sessionIndex;
+            if (
+              ev.kind === "file_write" ||
+              (ev.kind === "command" && Array.isArray(ev.mutatedFiles) && ev.mutatedFiles.length > 0)
+            ) {
+              turnHadWorktreeMutation = true;
+            }
+            if (ev.kind === "command") {
+              let cmdStdout = "";
+              let cmdStderr = "";
+              try {
+                const parsedOut = JSON.parse(output);
+                cmdStdout = parsedOut?.stdout ?? "";
+                cmdStderr = parsedOut?.stderr ?? "";
+              } catch {
+                // Ignore non-JSON tool output.
+              }
+              const cmdTrigger = sessionLoopGuard.observeCommandResult({
+                command: ev.command,
+                exitCode: ev.exitCode,
+                signal: ev.signal,
+                timedOut: ev.timedOut,
+                stdout: cmdStdout,
+                stderr: cmdStderr,
+              });
+              if (cmdTrigger) {
+                loopGuardTrigger = cmdTrigger;
+                stopReason = "LOOP_GUARD_STOP";
+                traceEvents.push({
+                  ts: new Date().toISOString(),
+                  session: sessionIndex,
+                  turn,
+                  callIndex,
+                  toolCallId: call.id ?? null,
+                  kind: "loop_guard_stop",
+                  ...cmdTrigger,
+                });
+                abortedByLoopGuard = true;
+                break;
+              }
+            }
+          }
+          if (abortedByLoopGuard) break;
+        }
+
+        if (!abortedByInfra && !abortedByLoopGuard) {
+          const turnTrigger = sessionLoopGuard.observeTurnToolCalls({
+            turnToolCalls: turnToolCallRecords,
+            hadWorktreeMutation: turnHadWorktreeMutation,
+          });
+          if (turnTrigger) {
+            loopGuardTrigger = turnTrigger;
+            stopReason = "LOOP_GUARD_STOP";
+            traceEvents.push({
+              ts: new Date().toISOString(),
+              session: sessionIndex,
+              turn,
+              callIndex: -1,
+              toolCallId: null,
+              kind: "loop_guard_stop",
+              ...turnTrigger,
+            });
+            abortedByLoopGuard = true;
           }
         }
-        if (abortedByLoopGuard) break;
-      }
 
-      if (!abortedByInfra && !abortedByLoopGuard) {
-        const turnTrigger = loopGuardTracker.observeTurnToolCalls({
-          turnToolCalls: turnToolCallRecords,
-          hadWorktreeMutation: turnHadWorktreeMutation,
-        });
-        if (turnTrigger) {
-          loopGuardTrigger = turnTrigger;
-          stopReason = "LOOP_GUARD_STOP";
-          traceEvents.push({
-            ts: new Date().toISOString(),
-            turn,
-            callIndex: -1,
-            toolCallId: null,
-            kind: "loop_guard_stop",
-            ...turnTrigger,
-          });
-          abortedByLoopGuard = true;
+        persistTrace();
+        if (abortedByInfra || abortedByLoopGuard) {
+          abortedChain = true;
+          break;
         }
       }
-
       persistTrace();
-      if (abortedByInfra || abortedByLoopGuard) break;
+      if (abortedChain) break;
     }
 
     // Restore oracle before persisting final trace so any restoreError is recorded faithfully
