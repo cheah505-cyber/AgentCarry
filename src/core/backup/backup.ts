@@ -1095,21 +1095,28 @@ function parseManifestStrict(raw: string, manifestPath: string): BackupManifest 
   }
   const scopes: BackupScopeSummary[] = [];
   for (const item of m.scopes) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new BackupError(
+        "BACKUP_MANIFEST_INVALID",
+        `Backup manifest "${manifestPath}" has invalid scope entries.`,
+      );
+    }
+    const scopeId = (item as Record<string, unknown>).scopeId;
+    const gitRef = (item as Record<string, unknown>).gitRef;
     if (
-      !item ||
-      typeof item !== "object" ||
-      typeof (item as Record<string, unknown>).scopeId !== "string" ||
-      typeof (item as Record<string, unknown>).gitRef !== "string"
+      typeof scopeId !== "string" ||
+      scopeId.length === 0 ||
+      CONTROL_CHAR_RE.test(scopeId) ||
+      typeof gitRef !== "string" ||
+      gitRef.length === 0 ||
+      CONTROL_CHAR_RE.test(gitRef)
     ) {
       throw new BackupError(
         "BACKUP_MANIFEST_INVALID",
         `Backup manifest "${manifestPath}" has invalid scope entries.`,
       );
     }
-    scopes.push({
-      scopeId: (item as Record<string, unknown>).scopeId as string,
-      gitRef: (item as Record<string, unknown>).gitRef as string,
-    });
+    scopes.push({ scopeId, gitRef });
   }
   return {
     formatVersion: m.formatVersion,

@@ -1126,13 +1126,25 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
       nulManifest.createdAt = "2026-01-01T00:00:00Z\u0000";
       writeFileSync(join(cleanBackupDir, "nul-created.db"), "not-sqlite", "utf8");
       writeFileSync(join(cleanBackupDir, "nul-created.db.manifest.json"), JSON.stringify(nulManifest), "utf8");
+      const badScopeIdManifest = JSON.parse(readFileSync(b1.manifestPath, "utf8")) as Record<string, unknown>;
+      badScopeIdManifest.dbFileName = "nul-scope-id.db";
+      badScopeIdManifest.scopes = [{ scopeId: "scope_\u0000evil", gitRef: "refs/heads/main" }];
+      badScopeIdManifest.scopeCount = 1;
+      writeFileSync(join(cleanBackupDir, "nul-scope-id.db"), "not-sqlite", "utf8");
+      writeFileSync(join(cleanBackupDir, "nul-scope-id.db.manifest.json"), JSON.stringify(badScopeIdManifest), "utf8");
+      const bidiGitRefManifest = JSON.parse(readFileSync(b1.manifestPath, "utf8")) as Record<string, unknown>;
+      bidiGitRefManifest.dbFileName = "bidi-git-ref.db";
+      bidiGitRefManifest.scopes = [{ scopeId: "scope_clean", gitRef: "refs/heads/main\u202e" }];
+      bidiGitRefManifest.scopeCount = 1;
+      writeFileSync(join(cleanBackupDir, "bidi-git-ref.db"), "not-sqlite", "utf8");
+      writeFileSync(join(cleanBackupDir, "bidi-git-ref.db.manifest.json"), JSON.stringify(bidiGitRefManifest), "utf8");
       // Unpaired .db and symlinked .db must be ignored.
       writeFileSync(join(cleanBackupDir, "orphan.db"), "orphan", "utf8");
       symlinkSync(b1.backupPath, join(cleanBackupDir, "sym-snap.db"));
       writeFileSync(join(cleanBackupDir, "sym-snap.db.manifest.json"), "{}", "utf8");
 
       const fullBackupList = core.listProjectBackups({ cwd: cleanRepoDir, homeDir: cleanHomeDir });
-      assert.equal(fullBackupList.totalCount, 4);
+      assert.equal(fullBackupList.totalCount, 6);
       assert.equal(fullBackupList.entries.filter((e) => e.manifestValid).length, 2);
       assert.equal(
         fullBackupList.entries.some((e) => e.fileName === "corrupt-snap.db" && e.manifestValid === false),
@@ -1143,18 +1155,26 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
         true,
       );
       assert.equal(
+        fullBackupList.entries.some((e) => e.fileName === "nul-scope-id.db" && e.manifestValid === false),
+        true,
+      );
+      assert.equal(
+        fullBackupList.entries.some((e) => e.fileName === "bidi-git-ref.db" && e.manifestValid === false),
+        true,
+      );
+      assert.equal(
         fullBackupList.entries.some((e) => e.fileName === "orphan.db" || e.fileName === "sym-snap.db"),
         false,
       );
 
       const pagedList = core.listProjectBackups({ cwd: cleanRepoDir, homeDir: cleanHomeDir, limit: 1 });
-      assert.equal(pagedList.totalCount, 4);
+      assert.equal(pagedList.totalCount, 6);
       assert.equal(pagedList.entries.length, 1);
       assert.ok(b2.backupPath);
 
       const listText = await runBackupCapture(["list", "--cwd", cleanRepoDir, "--home", cleanHomeDir]);
       assert.equal(listText.code, 0, listText.stderr);
-      assert.equal(listText.stdout.includes("AgentCarry Local Backups (4 total, showing 4):"), true, listText.stdout);
+      assert.equal(listText.stdout.includes("AgentCarry Local Backups (6 total, showing 6):"), true, listText.stdout);
       assert.equal(listText.stdout.includes("INVALID_OR_MISMATCHED_MANIFEST"), true, listText.stdout);
       assert.equal(listText.stdout.includes("\u0000"), false);
 
@@ -1169,14 +1189,14 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
       const stateFilesBefore = readdirSync(cleanStateDir).sort();
       assert.deepEqual(stateFilesBefore, ["state.db"]);
       const roCheckList = core.listProjectBackups({ cwd: cleanRepoDir, homeDir: cleanHomeDir });
-      assert.equal(roCheckList.totalCount, 4);
+      assert.equal(roCheckList.totalCount, 6);
       assert.deepEqual(readdirSync(cleanStateDir).sort(), ["state.db"]);
       if (process.platform !== "win32" && typeof process.getuid === "function" && process.getuid() !== 0) {
         chmodSync(cleanStateDir, 0o555);
         try {
           const roCliList = await runBackupCapture(["list", "--cwd", cleanRepoDir, "--home", cleanHomeDir, "--json"]);
           assert.equal(roCliList.code, 0, roCliList.stderr);
-          assert.equal((JSON.parse(roCliList.stdout) as { totalCount: number }).totalCount, 4);
+          assert.equal((JSON.parse(roCliList.stdout) as { totalCount: number }).totalCount, 6);
           assert.deepEqual(readdirSync(cleanStateDir).sort(), ["state.db"]);
 
           const roDoctor = core.runDoctor({
@@ -1187,7 +1207,7 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
           assert.equal(roDoctor.initialized, true);
           assert.equal(roDoctor.projectId, b1.manifest.projectId);
           assert.ok((roDoctor.stateHealth.stateDbBytes ?? 0) > 0);
-          assert.equal(roDoctor.stateHealth.backupCount, 4);
+          assert.equal(roDoctor.stateHealth.backupCount, 6);
           assert.equal(
             roDoctor.findings.some((f) => f.ruleId === "DOC-05" && f.severity === "warn"),
             true,
