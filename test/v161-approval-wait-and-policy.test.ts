@@ -1210,8 +1210,12 @@ describe("v1.6.1 APPROVAL-WAIT-01, MCP handoff CAS, SKILL upgrade & PROTECTED_PA
       mkdirSync(skillDir, { recursive: true });
       const targetSkillPath = join(skillDir, "SKILL.md");
       const currentBundledSkill = readFileSync(join(REPO_ROOT, "skills", "agentcarry", "SKILL.md"), "utf8");
-      // Verify BOTH historical pre-v1.6.0 (0f18fda) AND v1.6.0 official SKILL.md fixtures upgrade cleanly with backup.
-      for (const fixtureName of ["agentcarry-skill-0f18fda.md", "agentcarry-skill-v160.md"]) {
+      // Verify ALL historical official SKILL.md fixtures (0f18fda, v1.6.0, v1.6.1–v1.6.3) upgrade cleanly with backup.
+      for (const fixtureName of [
+        "agentcarry-skill-0f18fda.md",
+        "agentcarry-skill-v160.md",
+        "agentcarry-skill-v163.md",
+      ]) {
         const legacyOfficialSkill = readFileSync(
           join(REPO_ROOT, "test", "fixtures", fixtureName),
           "utf8",

@@ -608,6 +608,12 @@ export function computeScopedStatsInReadTx(
     verifyTotal > 0 ? Math.round((verifiedPassed / verifyTotal) * 1000) / 10 : null;
 
   // Read-only verification duration distribution from existing audit_events (zero Schema migration).
+  const MAX_VALID_VERIFY_DURATION_MS = 24 * 60 * 60 * 1000;
+  const isValidDurationMs = (value: unknown): value is number =>
+    typeof value === "number" &&
+    Number.isFinite(value) &&
+    value >= 0 &&
+    value <= MAX_VALID_VERIFY_DURATION_MS;
   const durationSamples: number[] = [];
   if (hasAuditEventsTable && verifyTotal > 0) {
     const verifyEventRows = db.all<{ payload_json: string; after_json: string | null }>(
@@ -618,12 +624,7 @@ export function computeScopedStatsInReadTx(
       let durationMs: number | null = null;
       try {
         const parsedPayload = JSON.parse(row.payload_json) as { durationMs?: unknown } | null;
-        if (
-          parsedPayload &&
-          typeof parsedPayload.durationMs === "number" &&
-          Number.isFinite(parsedPayload.durationMs) &&
-          parsedPayload.durationMs >= 0
-        ) {
+        if (parsedPayload && isValidDurationMs(parsedPayload.durationMs)) {
           durationMs = parsedPayload.durationMs;
         }
       } catch {
@@ -635,19 +636,19 @@ export function computeScopedStatsInReadTx(
             verificationEvidenceJson?: unknown;
             verificationEvidence?: { durationMs?: unknown } | null;
           } | null;
-          let evDuration: unknown = parsedAfter?.verificationEvidence?.durationMs;
-          if (
-            typeof evDuration !== "number" &&
+          const directDuration = parsedAfter?.verificationEvidence?.durationMs;
+          if (isValidDurationMs(directDuration)) {
+            durationMs = directDuration;
+          } else if (
             typeof parsedAfter?.verificationEvidenceJson === "string" &&
             parsedAfter.verificationEvidenceJson.length > 0
           ) {
             const parsedEv = JSON.parse(parsedAfter.verificationEvidenceJson) as {
               durationMs?: unknown;
             } | null;
-            evDuration = parsedEv?.durationMs;
-          }
-          if (typeof evDuration === "number" && Number.isFinite(evDuration) && evDuration >= 0) {
-            durationMs = evDuration;
+            if (parsedEv && isValidDurationMs(parsedEv.durationMs)) {
+              durationMs = parsedEv.durationMs;
+            }
           }
         } catch {
           // Ignore malformed legacy after_json.
@@ -665,12 +666,13 @@ export function computeScopedStatsInReadTx(
     const idx = Math.min(sampleCount - 1, Math.max(0, Math.ceil((p / 100) * sampleCount) - 1));
     return Math.round(durationSamples[idx]!);
   };
+  let runningAvg = 0;
+  for (let i = 0; i < sampleCount; i += 1) {
+    runningAvg += (durationSamples[i]! - runningAvg) / (i + 1);
+  }
   const durationStats: VerificationDurationStats = {
     sampleCount,
-    avgMs:
-      sampleCount > 0
-        ? Math.round(durationSamples.reduce((acc, v) => acc + v, 0) / sampleCount)
-        : null,
+    avgMs: sampleCount > 0 ? Math.round(runningAvg) : null,
     p50Ms: percentileMs(50),
     p95Ms: percentileMs(95),
     maxMs: sampleCount > 0 ? Math.round(durationSamples[sampleCount - 1]!) : null,

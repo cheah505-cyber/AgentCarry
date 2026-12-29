@@ -6,6 +6,7 @@ import {
   importRulesToMemory,
   runDoctor,
 } from "../../core/index.js";
+import { sanitizeTerminalInline } from "../../security/index.js";
 import {
   buildCliActor,
   emitInvalidArgsError,
@@ -156,24 +157,26 @@ export function handleDoctorCommand(args: readonly string[], io: CliIo): number 
     } else {
       const lines = [
         `AgentCarry Doctor Report (${report.ok ? "OK" : "ISSUES"})`,
-        `  Repo: ${report.repoRoot ?? "(not a git repo)"} (initialized=${report.initialized})`,
+        `  Repo: ${report.repoRoot ? sanitizeTerminalInline(report.repoRoot) : "(not a git repo)"} (initialized=${report.initialized})`,
         `  Summary: errors=${report.errorCount}, warnings=${report.warnCount}, info=${report.infoCount}`,
       ];
       if (report.workspaceDir) {
         lines.push(
-          `  Workspace: ${report.workspaceDir} (${report.workspaceRepos.length} git repo(s) scanned)`,
+          `  Workspace: ${sanitizeTerminalInline(report.workspaceDir)} (${report.workspaceRepos.length} git repo(s) scanned)`,
         );
       }
       if (report.ruleSources.sources.length > 0) {
         lines.push(
-          `  Rule Sources: ${report.ruleSources.alwaysLoadedCount} always-loaded (~${report.ruleSources.alwaysLoadedTokens} est. tok), ${report.ruleSources.scopedCount} scoped (~${report.ruleSources.scopedTokens} est. tok)`,
+          `  Rule Sources: ${report.ruleSources.alwaysLoadedCount} always-loaded (~${report.ruleSources.alwaysLoadedTokens} est. tok), ${report.ruleSources.scopedCount} scoped (~${report.ruleSources.scopedTokens} est. tok)${report.ruleSources.truncated ? " [truncated]" : ""}`,
         );
       }
       for (const f of report.findings) {
-        lines.push(`  [${f.severity.toUpperCase()}][${f.ruleId}] ${f.title}`);
-        lines.push(`    ${f.detail}`);
+        lines.push(
+          `  [${f.severity.toUpperCase()}][${sanitizeTerminalInline(f.ruleId)}] ${sanitizeTerminalInline(f.title)}`,
+        );
+        lines.push(`    ${sanitizeTerminalInline(f.detail)}`);
         if (f.remediation) {
-          lines.push(`    Fix: ${f.remediation}`);
+          lines.push(`    Fix: ${sanitizeTerminalInline(f.remediation)}`);
         }
       }
       io.stdout(`${lines.join("\n")}\n`);

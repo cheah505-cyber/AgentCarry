@@ -1,9 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, opendirSync, readdirSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import { scanTextForSecrets } from "../../security/index.js";
+import { sanitizeTerminalInline, scanTextForSecrets } from "../../security/index.js";
 import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
 import { AgentCarryStore, estimateBilingualTokens } from "../db/state-store.js";
 import { inspectStaleProjectIndexExports } from "../prime/export-index.js";
@@ -22,9 +22,15 @@ import {
 
 const MAX_DOCTOR_READ_BYTES = 512 * 1024;
 const MAX_RULE_DIR_FILES = 64;
+const MAX_RULE_DIR_SCAN_ENTRIES = 512;
+const MAX_RULE_SOURCES_TOTAL_BYTES = 2 * 1024 * 1024;
+const MAX_DUPLICATE_SCAN_LINES_PER_SOURCE = 2000;
+const MAX_DUPLICATE_UNIQUE_LINES = 10_000;
 const ALWAYS_LOADED_RULE_BUDGET_WARN_TOKENS = 4000;
 const DUPLICATE_RULE_MIN_LINE_LEN = 40;
 const DUPLICATE_RULE_MIN_COUNT = 3;
+const UNSAFE_FILENAME_CONTROL_RE =
+  /[\u0000-\u001f\u007f-\u009f\u00ad\u200b-\u200f\u2028\u2029\u202a-\u202e\u2060-\u2069\u061c\ufeff]/;
 const GIT_DOCTOR_TIMEOUT_MS = 5000;
 const MD_LINK_RE = /\[[^\]]+\]\(([^)\s]+)\)/g;
 const LOCKFILES: readonly { readonly file: string; readonly manager: string }[] = [
@@ -78,6 +84,7 @@ export interface RuleSourcesSummary {
   readonly scopedCount: number;
   readonly scopedTokens: number;
   readonly totalTokens: number;
+  readonly truncated?: boolean;
 }
 
 export interface DoctorReport {
@@ -277,16 +284,52 @@ function probeWorkspaceRepos(
   return repos;
 }
 
-function getDefaultGlobalConfigPaths(): string[] {
-  const home = homedir();
-  // Return plain candidates without pre-read realpath dedup so a leading symlink
-  // (skipped by readSmallExternalFileSafe) cannot shadow a subsequent regular file (M-06).
-  return [
-    join(home, ".agents", "AGENTS.md"),
-    join(home, ".claude", "CLAUDE.md"),
-    join(home, ".codex", "AGENTS.md"),
-    join(home, ".gemini", "GEMINI.md"),
-  ];
+const DEFAULT_GLOBAL_CONFIG_SPECS: readonly (readonly string[])[] = [
+  [".agents", "AGENTS.md"],
+  [".claude", "CLAUDE.md"],
+  [".codex", "AGENTS.md"],
+  [".gemini", "GEMINI.md"],
+];
+
+function resolveRegularFileUnderNoSymlinkSegments(
+  baseDir: string,
+  segments: readonly string[],
+  maxBytes: number,
+): string | null {
+  let currentPath = baseDir;
+  for (let i = 0; i < segments.length; i += 1) {
+    currentPath = join(currentPath, segments[i]!);
+    try {
+      const st = lstatSync(currentPath);
+      if (st.isSymbolicLink()) {
+        return null;
+      }
+      const isLeaf = i === segments.length - 1;
+      if (isLeaf ? !st.isFile() || st.size > maxBytes : !st.isDirectory()) {
+        return null;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return currentPath;
+}
+
+function getDefaultGlobalConfigPaths(homeBase = homedir()): string[] {
+  // Check every path segment with lstat so symlinked host directories (e.g. ~/.claude -> outside)
+  // and leaf symlinks are rejected before read; do not pre-read realpath-dedup candidates (M-06).
+  const safePaths: string[] = [];
+  for (const segments of DEFAULT_GLOBAL_CONFIG_SPECS) {
+    const resolvedPath = resolveRegularFileUnderNoSymlinkSegments(
+      homeBase,
+      segments,
+      MAX_DOCTOR_READ_BYTES,
+    );
+    if (resolvedPath !== null) {
+      safePaths.push(resolvedPath);
+    }
+  }
+  return safePaths;
 }
 
 function inferGlobalInstructionHost(filePath: string): string {
@@ -298,12 +341,59 @@ function inferGlobalInstructionHost(filePath: string): string {
   return "global";
 }
 
+function stripManagedBridgeBlocksLinear(markdown: string): string {
+  // Linear single-pass scan prevents O(n^2) regex backtracking when start markers lack closing end markers.
+  const len = markdown.length;
+  let out = "";
+  let pos = 0;
+  while (pos < len) {
+    const commentStart = markdown.indexOf("<!--", pos);
+    if (commentStart === -1) {
+      out += markdown.slice(pos);
+      break;
+    }
+    const commentEnd = markdown.indexOf("-->", commentStart + 4);
+    if (commentEnd === -1) {
+      out += markdown.slice(pos);
+      break;
+    }
+    const tagBody = markdown.slice(commentStart + 4, commentEnd).trim().toLowerCase();
+    if (tagBody !== "agentcarry:bridge:start") {
+      out += markdown.slice(pos, commentEnd + 3);
+      pos = commentEnd + 3;
+      continue;
+    }
+    out += markdown.slice(pos, commentStart);
+    let searchPos = commentEnd + 3;
+    let matchedEndClose = -1;
+    while (searchPos < len) {
+      const nextStart = markdown.indexOf("<!--", searchPos);
+      if (nextStart === -1) {
+        break;
+      }
+      const nextEnd = markdown.indexOf("-->", nextStart + 4);
+      if (nextEnd === -1) {
+        break;
+      }
+      const nextBody = markdown.slice(nextStart + 4, nextEnd).trim().toLowerCase();
+      if (nextBody === "agentcarry:bridge:end") {
+        matchedEndClose = nextEnd + 3;
+        break;
+      }
+      searchPos = nextEnd + 3;
+    }
+    if (matchedEndClose === -1) {
+      // No closing marker exists in the rest of the file; emit remainder once and stop scanning.
+      out += markdown.slice(commentStart);
+      break;
+    }
+    pos = matchedEndClose;
+  }
+  return out;
+}
+
 function stripManagedBridgeAndCodeBlocks(markdown: string): string {
-  const withoutBridge = markdown.replace(
-    /<!--\s*agentcarry:bridge:start\s*-->[\s\S]*?<!--\s*agentcarry:bridge:end\s*-->/gi,
-    "",
-  );
-  return stripMarkdownCodeBlocks(withoutBridge);
+  return stripMarkdownCodeBlocks(stripManagedBridgeBlocksLinear(markdown));
 }
 
 function extractNormalizedSubstantiveRuleLines(markdown: string): Set<string> {
@@ -322,6 +412,9 @@ function extractNormalizedSubstantiveRuleLines(markdown: string): Set<string> {
       continue;
     }
     out.add(cleaned);
+    if (out.size >= MAX_DUPLICATE_SCAN_LINES_PER_SOURCE) {
+      break;
+    }
   }
   return out;
 }
@@ -331,6 +424,7 @@ function collectScopedRuleFilesUnderRepo(
   relDir: string,
   ext: ".mdc" | ".md",
   host: string,
+  budget: { remainingBytes: number; truncated: boolean },
 ): Array<{ readonly entry: InstructionSourceEntry; readonly content: string }> {
   const dirAbs = join(repoRoot, relDir);
   let dirStat;
@@ -342,22 +436,62 @@ function collectScopedRuleFilesUnderRepo(
   if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
     return [];
   }
-  let names: string[];
+  const names: string[] = [];
+  let dir;
   try {
-    names = readdirSync(dirAbs)
-      .filter((n) => n.toLowerCase().endsWith(ext) && !/[\x00-\x1f\x7f]/.test(n))
-      .sort()
-      .slice(0, MAX_RULE_DIR_FILES);
+    dir = opendirSync(dirAbs);
   } catch {
     return [];
   }
+  try {
+    let scanned = 0;
+    while (true) {
+      const dirent = dir.readSync();
+      if (!dirent) {
+        break;
+      }
+      scanned += 1;
+      if (scanned > MAX_RULE_DIR_SCAN_ENTRIES) {
+        budget.truncated = true;
+        break;
+      }
+      const name = dirent.name;
+      if (!name.toLowerCase().endsWith(ext) || UNSAFE_FILENAME_CONTROL_RE.test(name)) {
+        continue;
+      }
+      if (names.length >= MAX_RULE_DIR_FILES) {
+        budget.truncated = true;
+        break;
+      }
+      names.push(name);
+    }
+  } catch {
+    return [];
+  } finally {
+    try {
+      dir.closeSync();
+    } catch {
+      // Ignore close error.
+    }
+  }
+  names.sort();
   const results: Array<{ readonly entry: InstructionSourceEntry; readonly content: string }> = [];
   for (const name of names) {
+    if (budget.remainingBytes <= 0) {
+      budget.truncated = true;
+      break;
+    }
     const relPath = `${relDir}/${name}`;
     const content = readRepoFileSafe(repoRoot, relPath);
     if (content === null) {
       continue;
     }
+    const byteLen = Buffer.byteLength(content, "utf8");
+    if (byteLen > budget.remainingBytes) {
+      budget.truncated = true;
+      break;
+    }
+    budget.remainingBytes -= byteLen;
     results.push({
       content,
       entry: {
@@ -522,9 +656,10 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
   }
 
   // DOC-01 / WS-03: L0 global config project-name / path bleed scan
+  const effectiveHostHome = options.memoryHostHome ?? homedir();
   const globalConfigs =
     options.globalConfigPaths ??
-    (options.skipDefaultGlobalConfigs ? [] : getDefaultGlobalConfigPaths());
+    (options.skipDefaultGlobalConfigs ? [] : getDefaultGlobalConfigPaths(effectiveHostHome));
   const bleedTerms = new Set<string>();
   if (projectSlug && projectSlug.length >= 4) {
     bleedTerms.add(projectSlug);
@@ -542,6 +677,7 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
   }
 
   const seenGlobalCanonical = new Set<string>();
+  const ruleScanBudget = { remainingBytes: MAX_RULE_SOURCES_TOTAL_BYTES, truncated: false };
   const collectedRuleSources: Array<{
     readonly entry: InstructionSourceEntry;
     readonly content: string;
@@ -561,20 +697,26 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
       continue;
     }
     seenGlobalCanonical.add(canonicalKey);
-    collectedRuleSources.push({
-      content,
-      entry: {
-        path: cfgPath,
-        relativePath: cfgPath,
-        scope: "global",
-        host: inferGlobalInstructionHost(cfgPath),
-        loadMode: "always_loaded",
-        lineCount: content.split(/\r?\n/).length,
-        estimatedTokens: estimateBilingualTokens(content),
-        referencesAgentCarry: /\bac\s+prime\b|agentcarry/i.test(content),
-        referencesAgentsMd: /\bAGENTS\.md\b/i.test(content),
-      },
-    });
+    const byteLen = Buffer.byteLength(content, "utf8");
+    if (byteLen <= ruleScanBudget.remainingBytes) {
+      ruleScanBudget.remainingBytes -= byteLen;
+      collectedRuleSources.push({
+        content,
+        entry: {
+          path: cfgPath,
+          relativePath: cfgPath,
+          scope: "global",
+          host: inferGlobalInstructionHost(cfgPath),
+          loadMode: "always_loaded",
+          lineCount: content.split(/\r?\n/).length,
+          estimatedTokens: estimateBilingualTokens(content),
+          referencesAgentCarry: /\bac\s+prime\b|agentcarry/i.test(content),
+          referencesAgentsMd: /\bAGENTS\.md\b/i.test(content),
+        },
+      });
+    } else {
+      ruleScanBudget.truncated = true;
+    }
     const matchedTerms: string[] = [];
     for (const term of bleedTerms) {
       const re = new RegExp(`(?<![A-Za-z0-9_-])${escapeRegExp(term)}(?![A-Za-z0-9_-])`, "i");
@@ -619,6 +761,12 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
       if (item.content === null) {
         continue;
       }
+      const byteLen = Buffer.byteLength(item.content, "utf8");
+      if (byteLen > ruleScanBudget.remainingBytes) {
+        ruleScanBudget.truncated = true;
+        continue;
+      }
+      ruleScanBudget.remainingBytes -= byteLen;
       collectedRuleSources.push({
         content: item.content,
         entry: {
@@ -635,8 +783,8 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
       });
     }
     collectedRuleSources.push(
-      ...collectScopedRuleFilesUnderRepo(repoRoot, ".cursor/rules", ".mdc", "cursor"),
-      ...collectScopedRuleFilesUnderRepo(repoRoot, ".claude/rules", ".md", "claude-code"),
+      ...collectScopedRuleFilesUnderRepo(repoRoot, ".cursor/rules", ".mdc", "cursor", ruleScanBudget),
+      ...collectScopedRuleFilesUnderRepo(repoRoot, ".claude/rules", ".md", "claude-code", ruleScanBudget),
     );
 
     if (agentsMd && claudeMd) {
@@ -671,10 +819,37 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
       }
     }
     const parentDir = dirname(repoRoot);
-    if (parentDir && parentDir !== repoRoot) {
+    const resolvedHostHome = resolve(effectiveHostHome);
+    let canonicalHostHome = resolvedHostHome;
+    try {
+      canonicalHostHome = realpathSync.native(resolvedHostHome);
+    } catch {
+      // Keep resolved home path.
+    }
+    let canonicalParentDir = parentDir;
+    try {
+      canonicalParentDir = realpathSync.native(parentDir);
+    } catch {
+      // Keep literal parent path.
+    }
+    const parentIsUserHome =
+      resolve(parentDir) === resolvedHostHome || canonicalParentDir === canonicalHostHome;
+    if (
+      parentDir &&
+      parentDir !== repoRoot &&
+      !(options.skipDefaultGlobalConfigs && parentIsUserHome)
+    ) {
       for (const parentInstruction of ["AGENTS.md", "CLAUDE.md"]) {
         const parentFile = join(parentDir, parentInstruction);
-        if (existsSync(parentFile)) {
+        let isSafeRegularParentFile = false;
+        try {
+          const st = lstatSync(parentFile);
+          isSafeRegularParentFile =
+            !st.isSymbolicLink() && st.isFile() && st.size <= MAX_DOCTOR_READ_BYTES;
+        } catch {
+          isSafeRegularParentFile = false;
+        }
+        if (isSafeRegularParentFile) {
           findings.push({
             ruleId: "DOC-02",
             severity: "warn",
@@ -994,22 +1169,80 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
     scopedCount,
     scopedTokens,
     totalTokens: alwaysLoadedTokens + scopedTokens,
+    ...(ruleScanBudget.truncated ? { truncated: true } : {}),
   };
 
-  if (alwaysLoadedCount >= 2 && alwaysLoadedTokens > ALWAYS_LOADED_RULE_BUDGET_WARN_TOKENS) {
-    const labels = ruleSourceEntries
-      .filter((s) => s.loadMode === "always_loaded")
-      .map((s) => `${s.relativePath}(~${s.estimatedTokens}t)`)
-      .join(", ");
+  if (ruleScanBudget.truncated) {
     findings.push({
       ruleId: "DOC-02",
-      severity: "warn",
-      title: `Combined always-loaded instruction sources exceed ${ALWAYS_LOADED_RULE_BUDGET_WARN_TOKENS} tokens (~${alwaysLoadedTokens} tokens across ${alwaysLoadedCount} files)`,
-      detail: `Always-loaded instruction files stack on every turn: ${labels}.`,
+      severity: "info",
+      title: "Rule source scan hit safety limits and was truncated",
+      detail: `Bounded rule inventory enforces max ${MAX_RULE_DIR_FILES} files / ${MAX_RULE_DIR_SCAN_ENTRIES} entries per rules dir and ${Math.round(MAX_RULE_SOURCES_TOTAL_BYTES / (1024 * 1024))} MiB total bytes.`,
       ...(repoRoot ? { path: repoRoot } : {}),
-      remediation:
-        "Consolidate standing rules into one concise AGENTS.md and move path-specific rules into AgentCarry scoped L2 via 'ac import --dry-run'.",
+      remediation: "Consolidate or prune excess instruction files under .cursor/rules or .claude/rules.",
     });
+  }
+
+  // Evaluate always-loaded token budget per host session so mutually exclusive hosts do not trigger false warnings.
+  const alwaysLoadedItems = collectedRuleSources.filter((s) => s.entry.loadMode === "always_loaded");
+  const repoAgentsItem = alwaysLoadedItems.find(
+    (s) => s.entry.scope === "repo" && s.entry.relativePath === "AGENTS.md",
+  );
+  const explicitlyImportsAgentsMd = (content: string): boolean =>
+    /(?:^|\n)\s*@(?:\.\/)?AGENTS\.md\b/i.test(content);
+
+  const hostSessions: Array<{ readonly host: string; readonly entries: InstructionSourceEntry[] }> = [];
+  const claudeItems = alwaysLoadedItems.filter((s) => s.entry.host === "claude-code");
+  if (claudeItems.length > 0) {
+    const entries = claudeItems.map((s) => s.entry);
+    const repoClaude = claudeItems.find((s) => s.entry.scope === "repo");
+    if (repoAgentsItem && repoClaude && explicitlyImportsAgentsMd(repoClaude.content)) {
+      entries.push(repoAgentsItem.entry);
+    }
+    hostSessions.push({ host: "claude-code", entries });
+  }
+  const codexSharedItems = alwaysLoadedItems.filter(
+    (s) => s.entry.host === "codex-cli" || s.entry.host === "shared" || s.entry.host === "global",
+  );
+  if (codexSharedItems.length > 0) {
+    hostSessions.push({
+      host: "codex/agents",
+      entries: codexSharedItems.map((s) => s.entry),
+    });
+  }
+  const geminiItems = alwaysLoadedItems.filter((s) => s.entry.host === "gemini-cli");
+  if (geminiItems.length > 0) {
+    const entries = geminiItems.map((s) => s.entry);
+    const repoGemini = geminiItems.find((s) => s.entry.scope === "repo");
+    if (repoAgentsItem && repoGemini && explicitlyImportsAgentsMd(repoGemini.content)) {
+      entries.push(repoAgentsItem.entry);
+    }
+    hostSessions.push({ host: "gemini-cli", entries });
+  }
+  const copilotItems = alwaysLoadedItems.filter((s) => s.entry.host === "github-copilot");
+  if (copilotItems.length > 0) {
+    hostSessions.push({
+      host: "github-copilot",
+      entries: copilotItems.map((s) => s.entry),
+    });
+  }
+
+  for (const session of hostSessions) {
+    const sessionTokens = session.entries.reduce((acc, s) => acc + s.estimatedTokens, 0);
+    if (sessionTokens > ALWAYS_LOADED_RULE_BUDGET_WARN_TOKENS) {
+      const labels = session.entries
+        .map((s) => `${sanitizeTerminalInline(s.relativePath)}(~${s.estimatedTokens}t)`)
+        .join(", ");
+      findings.push({
+        ruleId: "DOC-02",
+        severity: "warn",
+        title: `Always-loaded instruction sources for ${session.host} exceed ${ALWAYS_LOADED_RULE_BUDGET_WARN_TOKENS} tokens (~${sessionTokens} tokens across ${session.entries.length} file(s))`,
+        detail: `Always-loaded instruction files loaded together for ${session.host}: ${labels}.`,
+        ...(repoRoot ? { path: repoRoot } : {}),
+        remediation:
+          "Consolidate standing rules into one concise AGENTS.md and move path-specific rules into AgentCarry scoped L2 via 'ac import --dry-run'.",
+      });
+    }
   }
 
   // Low-noise info diagnostic for verbatim duplicated rule lines across distinct instruction sources.
@@ -1024,6 +1257,9 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
       for (const line of lines) {
         let set = lineToSources.get(line);
         if (!set) {
+          if (lineToSources.size >= MAX_DUPLICATE_UNIQUE_LINES) {
+            continue;
+          }
           set = new Set<string>();
           lineToSources.set(line, set);
         }
@@ -1036,7 +1272,7 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
       if (sources.size >= 2) {
         duplicateLineCount += 1;
         for (const s of sources) {
-          involvedSources.add(s);
+          involvedSources.add(sanitizeTerminalInline(s));
         }
       }
     }

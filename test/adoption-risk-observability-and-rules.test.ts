@@ -141,10 +141,37 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
       assert.equal(rc, 0);
       assert.match(io.out(), /Rule Sources: 4 always-loaded \(~\d+ est\. tok\), 3 scoped \(~\d+ est\. tok\)/);
 
-      // Combined always-loaded budget > 4000 tokens triggers DOC-02 warn
-      const bigBlock = Array.from({ length: 220 }, (_, i) => `Rule ${i}: enforce deterministic check ${i} across modules.`).join("\n");
-      writeFileSync(join(repo, "GEMINI.md"), `# Gemini\nSee AGENTS.md.\n${bigBlock}\n`, "utf8");
-      writeFileSync(globalCfg, `# Global\n${bigBlock}\n`, "utf8");
+      // Multi-host coexistence where each individual host session stays <= 4000 tokens
+      // MUST NOT trigger a false DOC-02 budget warning even when summed across hosts > 4000 tokens.
+      const mediumBlock = Array.from(
+        { length: 185 },
+        (_, i) => `Rule ${i}: enforce deterministic check ${i} across modules.`,
+      ).join("\n");
+      writeFileSync(join(repo, "AGENTS.md"), `# Repo Rules\n${mediumBlock}\n`, "utf8");
+      writeFileSync(join(repo, "GEMINI.md"), `# Gemini\nSee AGENTS.md.\n${mediumBlock}\n`, "utf8");
+      core.exportProjectIndex({ cwd: repo, homeDir: acHome });
+      const multiHostReport = core.runDoctor({
+        cwd: repo,
+        homeDir: acHome,
+        skipDefaultGlobalConfigs: true,
+      });
+      assert.ok(multiHostReport.ruleSources.alwaysLoadedTokens > 4000);
+      assert.equal(
+        multiHostReport.findings.some(
+          (f) => f.ruleId === "DOC-02" && f.severity === "warn" && f.title.includes("exceed 4000 tokens"),
+        ),
+        false,
+        "mutually exclusive hosts under 4000 tokens each must not warn",
+      );
+      const strictIo = makeMemoryIo();
+      const strictRc = runCli(
+        ["doctor", "--cwd", repo, "--home", acHome, "--skip-global-configs", "--strict"],
+        strictIo.io,
+      );
+      assert.equal(strictRc, 0, strictIo.out());
+
+      // Single-host context > 4000 tokens (e.g. global + AGENTS.md or CLAUDE.md @AGENTS.md import) MUST warn.
+      writeFileSync(globalCfg, `# Global\n${mediumBlock}\n`, "utf8");
       const bloatReport = core.runDoctor({
         cwd: repo,
         homeDir: acHome,
@@ -153,8 +180,150 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
       });
       assert.equal(
         bloatReport.findings.some(
-          (f) => f.ruleId === "DOC-02" && f.severity === "warn" && f.title.includes("Combined always-loaded instruction sources exceed 4000 tokens"),
+          (f) =>
+            f.ruleId === "DOC-02" &&
+            f.severity === "warn" &&
+            f.title.includes("Always-loaded instruction sources for codex/agents exceed 4000 tokens"),
         ),
+        true,
+      );
+
+      // Single-file > 4000 tokens also warns for its host context.
+      const hugeBlock = Array.from(
+        { length: 420 },
+        (_, i) => `Gemini rule ${i}: enforce deterministic check ${i} across modules.`,
+      ).join("\n");
+      writeFileSync(join(repo, "GEMINI.md"), `# Gemini\nSee AGENTS.md.\n${hugeBlock}\n`, "utf8");
+      const singleFileBloat = core.runDoctor({
+        cwd: repo,
+        homeDir: acHome,
+        skipDefaultGlobalConfigs: true,
+      });
+      assert.equal(
+        singleFileBloat.findings.some(
+          (f) =>
+            f.ruleId === "DOC-02" &&
+            f.severity === "warn" &&
+            f.title.includes("Always-loaded instruction sources for gemini-cli exceed 4000 tokens"),
+        ),
+        true,
+      );
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("Slice A security & robustness: linear bridge stripping (anti-ReDoS), bounded dir/byte budget, Bidi/C1 sanitization, parent-dir regular-file check, and default L0 parent symlink rejection", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "ac-slice-a-sec-"));
+    const acHome = join(tmp, "ac-home");
+    const fakeUserHome = join(tmp, "fake-home");
+    const repo = join(fakeUserHome, "repo");
+    const outsideDir = join(tmp, "outside");
+    mkdirSync(acHome, { recursive: true });
+    mkdirSync(repo, { recursive: true });
+    mkdirSync(outsideDir, { recursive: true });
+
+    try {
+      initTempGitRepo(repo);
+      core.initProject({ cwd: repo, homeDir: acHome });
+      core.exportProjectIndex({ cwd: repo, homeDir: acHome });
+
+      // 1. Parent directory containing a DIRECTORY named AGENTS.md or symlinked CLAUDE.md must NOT trigger upward-bleed warn.
+      mkdirSync(join(fakeUserHome, "AGENTS.md"), { recursive: true });
+      writeFileSync(join(outsideDir, "CLAUDE.md"), "# Outside\n", "utf8");
+      symlinkSync(join(outsideDir, "CLAUDE.md"), join(fakeUserHome, "CLAUDE.md"));
+      const parentCheckReport = core.runDoctor({
+        cwd: repo,
+        homeDir: acHome,
+        memoryHostHome: fakeUserHome,
+        skipDefaultGlobalConfigs: true,
+      });
+      assert.equal(
+        parentCheckReport.findings.some((f) => f.ruleId === "DOC-02" && f.title.includes("Parent directory")),
+        false,
+      );
+
+      // Even if a regular ~/AGENTS.md exists in user home, skipDefaultGlobalConfigs suppresses home-dir bleed.
+      rmSync(join(fakeUserHome, "AGENTS.md"), { recursive: true, force: true });
+      writeFileSync(join(fakeUserHome, "AGENTS.md"), "# Personal Home Instructions\n", "utf8");
+      const homeSkippedReport = core.runDoctor({
+        cwd: repo,
+        homeDir: acHome,
+        memoryHostHome: fakeUserHome,
+        skipDefaultGlobalConfigs: true,
+      });
+      assert.equal(
+        homeSkippedReport.findings.some((f) => f.ruleId === "DOC-02" && f.title.includes("Parent directory")),
+        false,
+      );
+
+      // 2. Default L0 global config behind symlinked host dir (~/.claude -> outsideDir) must be rejected.
+      symlinkSync(outsideDir, join(fakeUserHome, ".claude"));
+      const symlinkHomeReport = core.runDoctor({
+        cwd: repo,
+        homeDir: acHome,
+        memoryHostHome: fakeUserHome,
+      });
+      assert.equal(
+        symlinkHomeReport.ruleSources.sources.some((s) => s.scope === "global" && s.host === "claude-code"),
+        false,
+      );
+
+      // 3. Bidi/RLO filename in .cursor/rules must be excluded, and CLI text output must sanitize control chars.
+      mkdirSync(join(repo, ".cursor", "rules"), { recursive: true });
+      const sharedDup = [
+        "- Always run deterministic unit tests before merging any pull request into main.",
+        "- Never store plaintext credentials or private API keys inside repository files.",
+        "- Keep database migrations strictly forward-compatible and idempotent across retries.",
+      ].join("\n");
+      writeFileSync(join(repo, "AGENTS.md"), `# Repo\n${sharedDup}\n`, "utf8");
+      writeFileSync(join(repo, ".cursor", "rules", "evil\u202Egnitirw.mdc"), `# Evil\n${sharedDup}\n`, "utf8");
+      const bidiReport = core.runDoctor({
+        cwd: repo,
+        homeDir: acHome,
+        memoryHostHome: fakeUserHome,
+        skipDefaultGlobalConfigs: true,
+      });
+      assert.equal(
+        bidiReport.ruleSources.sources.some((s) => s.relativePath.includes("\u202E")),
+        false,
+      );
+      const bidiIo = makeMemoryIo();
+      runCli(["doctor", "--cwd", repo, "--home", acHome, "--skip-global-configs"], bidiIo.io);
+      assert.equal(bidiIo.out().includes("\u202E"), false);
+      assert.equal(bidiIo.out().includes("\u001b"), false);
+
+      // 4. Anti-ReDoS: 4x ~500 KiB files packed with unclosed bridge:start markers must finish linearly (< 1500ms).
+      const unclosedMarker = "<!-- agentcarry:bridge:start -->\n";
+      const payload500k = unclosedMarker.repeat(Math.floor((500 * 1024) / unclosedMarker.length));
+      for (let i = 0; i < 4; i += 1) {
+        writeFileSync(join(repo, ".cursor", "rules", `dos-${i}.mdc`), payload500k, "utf8");
+      }
+      const t0 = Date.now();
+      const dosReport = core.runDoctor({
+        cwd: repo,
+        homeDir: acHome,
+        memoryHostHome: fakeUserHome,
+        skipDefaultGlobalConfigs: true,
+      });
+      const elapsedMs = Date.now() - t0;
+      assert.ok(elapsedMs < 1500, `Expected linear doctor scan (<1500ms), got ${elapsedMs}ms`);
+      assert.equal(dosReport.errorCount, 0);
+
+      // 5. >64 rule files triggers bounded truncation disclosure (info, not error/warn).
+      for (let i = 0; i < 70; i += 1) {
+        writeFileSync(join(repo, ".cursor", "rules", `r-${String(i).padStart(3, "0")}.mdc`), `# R${i}\n`, "utf8");
+      }
+      const truncReport = core.runDoctor({
+        cwd: repo,
+        homeDir: acHome,
+        memoryHostHome: fakeUserHome,
+        skipDefaultGlobalConfigs: true,
+      });
+      assert.equal(truncReport.ruleSources.truncated, true);
+      assert.ok(truncReport.ruleSources.scopedCount <= 64);
+      assert.equal(
+        truncReport.findings.some((f) => f.ruleId === "DOC-02" && f.severity === "info" && f.title.includes("truncated")),
         true,
       );
     } finally {
@@ -339,7 +508,55 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
         }
       }
 
-      // Pre-v9 legacy DB without approval_requests table must stay read-only and degrade gracefully
+      // Malformed/extreme audit_events payloads must degrade safely without overflow
+      const edgeRepo = join(tmp, "edge-repo");
+      const edgeHome = join(tmp, "edge-home");
+      mkdirSync(edgeRepo, { recursive: true });
+      mkdirSync(edgeHome, { recursive: true });
+      initTempGitRepo(edgeRepo);
+      core.initProject({ cwd: edgeRepo, homeDir: edgeHome });
+      const edgeBound = core.resolveBoundScope({ cwd: edgeRepo, homeDir: edgeHome });
+      const edgeDb = core.openNodeSqliteAdapter(edgeBound.dbPath);
+      try {
+        const nowIso = new Date().toISOString();
+        const insertEvent = `INSERT INTO audit_events (
+          event_id, workspace_id, project_id, scope_id, entity_type, entity_id, entity_revision,
+          event_type, actor_type, actor_id, source_origin, payload_json, after_json, content_hash, created_at
+        ) VALUES (?, ?, ?, ?, 'task', 'T-EDGE', 1, 'task.verified_passed', 'human', 'human:tester', 'test', ?, ?, ?, ?)`;
+        // 1) Extreme out-of-range durationMs (1e308) must be rejected so avgMs never overflows to Infinity
+        edgeDb.run(insertEvent, [
+          "evt_edge_overflow",
+          "local-default",
+          edgeBound.projectId,
+          edgeBound.scopeId,
+          JSON.stringify({ durationMs: 1e308 }),
+          null,
+          "hash_edge_overflow",
+          nowIso,
+        ]);
+        // 2) Negative direct verificationEvidence.durationMs must fall through to valid verificationEvidenceJson.durationMs
+        edgeDb.run(insertEvent, [
+          "evt_edge_fallback",
+          "local-default",
+          edgeBound.projectId,
+          edgeBound.scopeId,
+          "{invalid-json",
+          JSON.stringify({
+            verificationEvidence: { durationMs: -5 },
+            verificationEvidenceJson: JSON.stringify({ durationMs: 250 }),
+          }),
+          "hash_edge_fallback",
+          nowIso,
+        ]);
+      } finally {
+        edgeDb.close();
+      }
+      const edgeStats = core.getScopedStats({ cwd: edgeRepo, homeDir: edgeHome });
+      assert.equal(edgeStats.verification.durationStats.sampleCount, 1);
+      assert.equal(edgeStats.verification.durationStats.avgMs, 250);
+      assert.equal(edgeStats.verification.durationStats.maxMs, 250);
+
+      // Pre-v9 legacy DB without approval_requests table (and legacy missing-column table) must stay read-only and degrade gracefully
       const legacyRepo = join(tmp, "legacy-repo");
       const legacyHome = join(tmp, "legacy-home");
       mkdirSync(legacyRepo, { recursive: true });
@@ -362,6 +579,15 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
         rejected: 0,
         expired: 0,
       });
+
+      const partialColsDb = core.openNodeSqliteAdapter(legacyBound.dbPath);
+      try {
+        partialColsDb.exec("CREATE TABLE approval_requests (project_id TEXT, scope_id TEXT, state TEXT)");
+      } finally {
+        partialColsDb.close();
+      }
+      const partialColsStats = core.getScopedStats({ cwd: legacyRepo, homeDir: legacyHome });
+      assert.equal(partialColsStats.approvals.available, false);
 
       // Public CAPABILITIES docs must not carry stale v1.5.0 heading/table-header drift
       for (const rel of ["docs/CAPABILITIES.md", "docs/CAPABILITIES.zh-CN.md"]) {

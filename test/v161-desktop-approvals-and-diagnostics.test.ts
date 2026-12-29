@@ -14,6 +14,7 @@ import {
   runDoctor,
   type ApprovalRequestRecord,
 } from "../dist/core/index.js";
+import { sha256NormalizedSkillText } from "../dist/core/scope/skill-digests.js";
 
 const REPO_ROOT = resolve(import.meta.dirname, "..");
 
@@ -373,8 +374,12 @@ describe("v1.6.1 Stage 2: cross-project watch --all --dialog, prime pending appr
         true,
       );
 
-      // Official v1.6.1–v1.6.3 SKILL.md (prior to `ac status` -> `ac stats` fix) MUST also be recognized as legacy.
-      const v163Skill = currentSkill.replaceAll("`ac stats`", "`ac status`");
+      // Official v1.6.1–v1.6.3 SKILL.md (frozen fixture prior to `ac status` -> `ac stats` fix) MUST be recognized as legacy.
+      const v163Skill = readFileSync(join(REPO_ROOT, "test", "fixtures", "agentcarry-skill-v163.md"), "utf8");
+      assert.equal(
+        sha256NormalizedSkillText(v163Skill),
+        "7455a89b8efbc3fbb8c4ec4b8eba706c42aa040830244457bf5e732ecdbd36bb",
+      );
       writeFileSync(skillPath, v163Skill, "utf8");
       const v163Report = runDoctor({
         cwd: repoDir,
