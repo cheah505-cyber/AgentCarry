@@ -185,12 +185,22 @@ function runGitBuffer(
   } catch (error) {
     const errObj = error as { code?: unknown; killed?: unknown } | undefined;
     const code = typeof errObj?.code === "string" ? errObj.code : "";
+    if (code === "ENOBUFS" || code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
+      throw error;
+    }
     const isTimeout = code === "ETIMEDOUT" || errObj?.killed === true;
-    if (isTimeout && (alloc.cappedBySharedBudget || (budget && performance.now() >= budget.deadlineMs))) {
+    if (isTimeout) {
+      if (alloc.cappedBySharedBudget) {
+        throw new VerificationGateError(
+          "VERIFICATION_SNAPSHOT_REJECTED",
+          "Refusing worktree snapshot: snapshot computation exceeded time budget.",
+          { snapshotFailureReason: "SNAPSHOT_DEADLINE_EXCEEDED" },
+        );
+      }
       throw new VerificationGateError(
         "VERIFICATION_SNAPSHOT_REJECTED",
-        "Refusing worktree snapshot: snapshot computation exceeded time budget.",
-        { snapshotFailureReason: "SNAPSHOT_DEADLINE_EXCEEDED" },
+        "Refusing worktree snapshot: Git snapshot command timed out.",
+        { snapshotFailureReason: "GIT_SNAPSHOT_TIMEOUT" },
       );
     }
     throw error;
@@ -207,9 +217,7 @@ function tryRunGitUtf8(
       .toString("utf8")
       .replace(/\r?\n$/, "");
   } catch (error) {
-    if (error instanceof VerificationGateError) {
-      throw error;
-    }
+    rethrowIfSnapshotBudgetOrProcessLimit(error, budget);
     return null;
   }
 }
@@ -723,7 +731,7 @@ function probeRuntimeVersions(
         continue;
       }
       if (errCode === "ETIMEDOUT") {
-        if (alloc.cappedBySharedBudget || performance.now() >= budget.deadlineMs) {
+        if (alloc.cappedBySharedBudget) {
           throw new VerificationGateError(
             "VERIFICATION_SNAPSHOT_REJECTED",
             "Refusing worktree snapshot: snapshot computation exceeded time budget.",

@@ -589,6 +589,18 @@ describe("PROC-01 audit hardening regressions", () => {
           assert.equal(degraded.fullText.includes("\u001b"), false, "fullText must not contain ESC");
           assert.equal(degraded.fullText.includes("\u0007"), false, "fullText must not contain BEL");
           assert.equal(degraded.fullText.includes("PWNED"), false, "raw stderr must not leak into fullText");
+
+          // Verify CLI `ac prime --changed` stderr diagnostic is also control/OSC-free
+          const cliPrime = makeMemoryIo({ isInteractiveTty: false });
+          const cliPrimeCode = runCli(
+            ["prime", "--changed", "--cwd", repo, "--home", acHome],
+            cliPrime.io,
+          );
+          assert.equal(cliPrimeCode, 0);
+          assert.match(cliPrime.err(), /Warning: path-scoped rules skipped \(git status --porcelain failed\/timed out \(git_exit_128\)\)/);
+          assert.equal(cliPrime.err().includes("\u001b"), false);
+          assert.equal(cliPrime.err().includes("\u0007"), false);
+          assert.equal(cliPrime.err().includes("PWNED"), false);
         } finally {
           process.env.PATH = origPath;
         }
@@ -1270,6 +1282,73 @@ describe("PROC-01 audit hardening regressions", () => {
       assert.equal(restoreRes.projectId, bound.projectId);
       assert.equal(restoreRes.schemaVersion, 10);
       assert.equal(core.SCHEMA_VERSION, 10);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("supports non-TTY approval queueing and consumption with 128 allowedProtectedPaths (MAX_DETAIL_LINES alignment)", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "ac-proc01-128-paths-"));
+    const acHome = join(tmp, "ac-home");
+    const repo = join(tmp, "repo");
+    mkdirSync(acHome, { recursive: true });
+    mkdirSync(repo, { recursive: true });
+    try {
+      initTempGitRepo(repo);
+      core.initProject({ cwd: repo, homeDir: acHome, localOnly: true });
+
+      const allowFlags: string[] = [];
+      for (let i = 0; i < 128; i += 1) {
+        allowFlags.push("--allow-protected-path", `packages/p-${String(i).padStart(3, "0")}/package.json`);
+      }
+
+      const parkIo = makeMemoryIo({ isInteractiveTty: false });
+      const parkCode = runCli(
+        [
+          "task",
+          "add",
+          "--id",
+          "T-128-PROTECTED",
+          "--acceptance",
+          "node -v",
+          "--human-approved-policy",
+          ...allowFlags,
+          "--cwd",
+          repo,
+          "--home",
+          acHome,
+          "Monorepo 128 allowed protected paths",
+        ],
+        parkIo.io,
+      );
+      assert.equal(parkCode, 1);
+      assert.match(parkIo.err(), /PENDING_HUMAN_APPROVAL/, parkIo.err());
+
+      const bound = core.resolveBoundScope({ cwd: repo, homeDir: acHome });
+      const db = core.openNodeSqliteAdapter(bound.dbPath);
+      try {
+        const store = new core.AgentCarryStore(db);
+        const ticket = store.listApprovalRequests(bound.projectId, { all: false })[0];
+        assert.ok(ticket, "expected parked ticket for 128 allowedProtectedPaths");
+        assert.ok(
+          ticket.details.length > 128 && ticket.details.length <= 160,
+          `expected canonical details to hold all 128 paths + metadata, got ${ticket.details.length}`,
+        );
+        const resolved = store.resolveApprovalRequest({
+          projectId: bound.projectId,
+          idOrShortCode: ticket.requestId,
+          expectedRevision: ticket.revision,
+          actionHash: ticket.actionHash,
+          decision: "approve",
+          actor: HUMAN_ACTOR,
+          resolvedVia: "test",
+        });
+        assert.equal(resolved.execution?.entityId, "T-128-PROTECTED");
+        const created = store.getTask(bound.projectId, bound.scopeId, "T-128-PROTECTED");
+        assert.equal(created?.allowedProtectedPaths.length, 128);
+      } finally {
+        db.close();
+      }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

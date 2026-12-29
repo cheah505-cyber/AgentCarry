@@ -19,7 +19,7 @@ import { sanitizeCliErrorMessage, type CliIo, type HumanApprovalRequest } from "
 /** Ticket TTL for CLI-originated requests: 5 minutes (task card B2). */
 export const PENDING_APPROVAL_TTL_MS = DEFAULT_APPROVAL_TTL_MS;
 
-const MAX_DETAIL_LINES = 64;
+const MAX_DETAIL_LINES = 160;
 const MAX_DETAIL_LINE_LENGTH = 4096;
 
 function describeApprovalQueueError(error: unknown): string {
