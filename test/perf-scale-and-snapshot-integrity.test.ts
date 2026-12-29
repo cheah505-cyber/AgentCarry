@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
@@ -189,6 +189,74 @@ describe("PERF-SCALE-01 (R4): Batch A1–A3 snapshot integrity, capacity, doctor
       appendFileSync(join(mainRepo, "deps/sub/app.ts"), "// mutated inside submodule\n", "utf8");
       const snap2 = core.computeWorktreeContentSnapshot(mainRepo, "refs/heads/main");
       assert.notEqual(snap2.contentTreeDigest, snap1.contentTreeDigest);
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it("narrows tryRunGitUtf8 to exit-1 for detached submodule HEAD and fails closed on non-1 symbolic-ref errors", () => {
+    const tmp = mkdtempSync(join(tmpdir(), "ac-submod-exit1-"));
+    try {
+      const subSrc = join(tmp, "sub-src");
+      const mainRepo = join(tmp, "main-repo");
+      mkdirSync(subSrc, { recursive: true });
+      mkdirSync(mainRepo, { recursive: true });
+      initTempGitRepo(subSrc);
+      initTempGitRepo(mainRepo);
+
+      execFileSync("git", ["-c", "protocol.file.allow=always", "submodule", "add", subSrc, "deps/sub"], {
+        cwd: mainRepo,
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      runGit(mainRepo, ["commit", "-m", "add submodule"]);
+
+      // Branch HEAD vs detached HEAD (`git symbolic-ref --quiet HEAD` exits 1 -> detached:<sha>).
+      const subDir = join(mainRepo, "deps/sub");
+      const subHead = runGit(subDir, ["rev-parse", "HEAD"]);
+      const branchSnap = core.computeWorktreeContentSnapshot(mainRepo, "refs/heads/main");
+      runGit(subDir, ["checkout", "--detach", "HEAD"]);
+      const detachedSnap = core.computeWorktreeContentSnapshot(mainRepo, "refs/heads/main");
+      assert.equal(detachedSnap.submoduleEntries.length, 1);
+      assert.equal(detachedSnap.submoduleEntries[0]?.state, "initialized");
+      assert.equal(detachedSnap.submoduleEntries[0]?.headSha, subHead);
+      assert.notEqual(
+        detachedSnap.submoduleEntries[0]?.contentTreeDigest,
+        branchSnap.submoduleEntries[0]?.contentTreeDigest,
+      );
+
+      // Non-1 exit from `git symbolic-ref --quiet HEAD` (e.g. status 128) must fail closed instead of falling back to detached.
+      if (process.platform !== "win32") {
+        const realGit = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+        const shimDir = join(tmp, "git-shim");
+        mkdirSync(shimDir, { recursive: true });
+        const shimPath = join(shimDir, "git");
+        writeFileSync(
+          shimPath,
+          `#!/bin/sh
+for arg in "$@"; do
+  if [ "$arg" = "symbolic-ref" ]; then
+    echo "fatal: simulated git symbolic-ref failure" >&2
+    exit 128
+  fi
+done
+exec "${realGit}" "$@"
+`,
+          "utf8",
+        );
+        chmodSync(shimPath, 0o755);
+        const origPath = process.env.PATH ?? "";
+        process.env.PATH = `${shimDir}:${origPath}`;
+        try {
+          assert.throws(
+            () => core.computeWorktreeContentSnapshot(mainRepo, "refs/heads/main"),
+            (err: unknown) =>
+              err instanceof core.VerificationGateError &&
+              err.code === "VERIFICATION_SNAPSHOT_REJECTED",
+          );
+        } finally {
+          process.env.PATH = origPath;
+        }
+      }
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }

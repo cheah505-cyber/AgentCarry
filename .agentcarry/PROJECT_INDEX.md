@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=c9b68d49b84836c4d7894693f021955d954a1f7236e3f63cdd7ef7aa07e12119 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=612b3145ff7f87f012658614f9a3c66e1f95aa1cf4a0ebd1d7f14564ee8933d5 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -22,8 +22,8 @@
 - [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_3ba66f02-ecd4-446c-bd32-634e1157163c` (from: `cli:local`)
-- next_first_action: Await explicit human authorization to push main, tag v1.6.3, trigger OIDC npm publish, and optionally upgrade local global ac.
+- handoff_id: `hoff_8b253f58-d837-461c-b07c-8fa9bf4aa335` (from: `cli:local`)
+- next_first_action: Await user authorization to commit V164-HYGIENE-01 changes (currently uncommitted in working tree) or pick next item from ADOPTION-RISK-P1-P3.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`

@@ -22,7 +22,7 @@ Use this skill in any Git repository with `.agentcarry/project.toml`, or when in
 ## CLI & MCP Channels
 
 - CLI (`ac`) is the first-class interface; when the 7 `carry_*` MCP tools are connected, you may call MCP directly for `prime`, `handoff_show/save`, `task_list/claim/done`, and `memory_propose`.
-- Execution, policy, and ops commands are CLI-only (`ac verify`, `ac task add/set-policy`, `ac approvals wait`, `ac provenance`, `ac import`, `ac hibernate/wake`, `ac status`, `ac doctor`).
+- Execution, policy, and ops commands are CLI-only (`ac verify`, `ac task add/set-policy`, `ac approvals wait`, `ac provenance`, `ac import`, `ac hibernate/wake`, `ac stats`, `ac doctor`).
 
 ## Standard Workflow
 
@@ -68,4 +68,4 @@ ac handoff save --done "Completed X; verified tests" --next "Start Y on T2" \
 ```
 
 - With MCP `carry_handoff_save`, pass `expected_handoff_id` (`<id>` or `"none"`) and `idempotency_key`; explicitly preserve, resolve with evidence, or hand over prior `open_questions`/`blockers` (on CAS conflict, re-read the active handoff and merge before retrying).
-- Multi-project pause/resume: `ac hibernate` / `ac wake`. Health & diagnostics: `ac status` / `ac doctor --strict`.
+- Multi-project pause/resume: `ac hibernate` / `ac wake`. Health & diagnostics: `ac stats` / `ac doctor --strict`.

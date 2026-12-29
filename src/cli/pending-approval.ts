@@ -2,7 +2,6 @@ import {
   AgentCarryStore,
   DEFAULT_APPROVAL_TTL_MS,
   MAX_APPROVAL_TTL_MS,
-  buildCanonicalApprovalDetails,
   escapeVisibleControlChars,
   isApprovalAction,
   openNodeSqliteAdapter,
@@ -13,14 +12,10 @@ import {
   type ApprovalRequestRecord,
   type BoundScopeResolution,
 } from "../core/index.js";
-import { sanitizeTerminalInline, scanFieldsForSecrets } from "../security/index.js";
 import { sanitizeCliErrorMessage, type CliIo, type HumanApprovalRequest } from "./shared.js";
 
 /** Ticket TTL for CLI-originated requests: 5 minutes (task card B2). */
 export const PENDING_APPROVAL_TTL_MS = DEFAULT_APPROVAL_TTL_MS;
-
-const MAX_DETAIL_LINES = 160;
-const MAX_DETAIL_LINE_LENGTH = 4096;
 
 function describeApprovalQueueError(error: unknown): string {
   const code = (error as { code?: unknown } | null)?.code;

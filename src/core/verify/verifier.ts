@@ -218,7 +218,13 @@ function tryRunGitUtf8(
       .replace(/\r?\n$/, "");
   } catch (error) {
     rethrowIfSnapshotBudgetOrProcessLimit(error, budget);
-    return null;
+    const errObj = error as
+      | { status?: number | null; code?: unknown; killed?: unknown; signal?: unknown }
+      | undefined;
+    if (!errObj?.killed && !errObj?.signal && errObj?.status === 1) {
+      return null;
+    }
+    throw error;
   }
 }
 

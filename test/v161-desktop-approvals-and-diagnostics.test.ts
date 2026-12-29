@@ -347,6 +347,10 @@ describe("v1.6.1 Stage 2: cross-project watch --all --dialog, prime pending appr
       const skillDir = join(fakeUserHome, ".agents", "skills", "agentcarry");
       mkdirSync(skillDir, { recursive: true });
       const skillPath = join(skillDir, "SKILL.md");
+      const currentSkill = readFileSync(join(REPO_ROOT, "skills", "agentcarry", "SKILL.md"), "utf8");
+      assert.equal(currentSkill.includes("`ac status`"), false);
+      assert.equal(currentSkill.includes("`ac stats`"), true);
+
       const v160Skill = readFileSync(join(REPO_ROOT, "test", "fixtures", "agentcarry-skill-v160.md"), "utf8");
       writeFileSync(skillPath, v160Skill, "utf8");
 
@@ -368,6 +372,24 @@ describe("v1.6.1 Stage 2: cross-project watch --all --dialog, prime pending appr
         ),
         true,
       );
+
+      // Official v1.6.1–v1.6.3 SKILL.md (prior to `ac status` -> `ac stats` fix) MUST also be recognized as legacy.
+      const v163Skill = currentSkill.replaceAll("`ac stats`", "`ac status`");
+      writeFileSync(skillPath, v163Skill, "utf8");
+      const v163Report = runDoctor({
+        cwd: repoDir,
+        homeDir: acHome,
+        memoryHostHome: fakeUserHome,
+      });
+      assert.equal(v163Report.errorCount, 0);
+      assert.equal(v163Report.warnCount, 0);
+      assert.equal(
+        v163Report.findings.some(
+          (f) => f.severity === "info" && f.title.includes("Outdated official user-level AgentCarry SKILL.md"),
+        ),
+        true,
+      );
+      writeFileSync(skillPath, v160Skill, "utf8");
 
       // Respect --skip-global-configs (skipDefaultGlobalConfigs).
       const skippedGlobal = runDoctor({
