@@ -1,6 +1,5 @@
 import { realpathSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
 
 import { UnsafeFileError, readSmallRegularBytesUnderRoot } from "../scope/path-safety.js";
 import type { DoctorFinding } from "./doctor.js";

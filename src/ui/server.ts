@@ -127,7 +127,12 @@ export interface LocalUiServerHandle {
   close(): Promise<void>;
 }
 
-function sendJson(res: ServerResponse, statusCode: number, payload: unknown): void {
+function sendJson(
+  res: ServerResponse,
+  statusCode: number,
+  payload: unknown,
+  closeConnection = false,
+): void {
   if (res.headersSent || res.writableEnded) {
     return;
   }
@@ -137,6 +142,7 @@ function sendJson(res: ServerResponse, statusCode: number, payload: unknown): vo
     "Cache-Control": "no-store",
     "X-Content-Type-Options": "nosniff",
     "X-Frame-Options": "DENY",
+    ...(closeConnection ? { Connection: "close" } : {}),
   });
   res.end(body);
 }
@@ -712,12 +718,13 @@ export async function startLocalUiServer(
   const server = createServer((req, res) => {
     void (async () => {
       try {
+        const method = req.method ?? "GET";
+        const hasUnreadBodyRisk = method !== "GET" && method !== "HEAD";
         if (!isAllowedHostHeader(getSingleHeaderValue(req.headers.host), boundPort)) {
-          sendJson(res, 403, { error: "Forbidden Host header (DNS rebinding protection)" });
+          sendJson(res, 403, { error: "Forbidden Host header (DNS rebinding protection)" }, hasUnreadBodyRisk);
           return;
         }
 
-        const method = req.method ?? "GET";
         const parsedUrl = new URL(req.url ?? "/", `http://${LOOPBACK_HOST}:${boundPort}`);
         const pathname = parsedUrl.pathname;
 
@@ -802,13 +809,13 @@ export async function startLocalUiServer(
         if (method === "POST" && actionMatch) {
           const gate = checkApprovalPostGate({ approvalsEnabled, approvalSecret, req, boundPort, sessionToken });
           if (!gate.ok) {
-            sendJson(res, gate.status, { error: gate.error });
+            sendJson(res, gate.status, { error: gate.error }, true);
             return;
           }
 
           const projectId = safeDecodePathSegment(actionMatch[1]!);
           if (!projectId || !SAFE_PROJECT_ID_RE.test(projectId)) {
-            sendJson(res, 400, { error: "Invalid or malformed projectId" });
+            sendJson(res, 400, { error: "Invalid or malformed projectId" }, true);
             return;
           }
           const action = actionMatch[2]!;
@@ -816,11 +823,11 @@ export async function startLocalUiServer(
           try {
             dbPath = resolveProjectDbPath(projectId, options.homeDir);
           } catch {
-            sendJson(res, 400, { error: "Unsafe project DB path" });
+            sendJson(res, 400, { error: "Unsafe project DB path" }, true);
             return;
           }
           if (!existsSync(dbPath)) {
-            sendJson(res, 404, { error: `Project not found: ${projectId}` });
+            sendJson(res, 404, { error: `Project not found: ${projectId}` }, true);
             return;
           }
 
@@ -829,10 +836,10 @@ export async function startLocalUiServer(
             body = await readJsonBody(req);
           } catch (error) {
             if (error instanceof PayloadTooLargeError) {
-              sendJson(res, 413, { error: error.message });
+              sendJson(res, 413, { error: error.message }, true);
               return;
             }
-            sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+            sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) }, true);
             return;
           }
 
@@ -958,7 +965,7 @@ export async function startLocalUiServer(
         if (method === "POST" && ticketMatch) {
           const gate = checkApprovalPostGate({ approvalsEnabled, approvalSecret, req, boundPort, sessionToken });
           if (!gate.ok) {
-            sendJson(res, gate.status, { error: gate.error });
+            sendJson(res, gate.status, { error: gate.error }, true);
             return;
           }
           const projectId = safeDecodePathSegment(ticketMatch[1]!);
@@ -970,7 +977,7 @@ export async function startLocalUiServer(
             requestId.length === 0 ||
             requestId.length > 128
           ) {
-            sendJson(res, 400, { error: "Invalid or malformed projectId / requestId" });
+            sendJson(res, 400, { error: "Invalid or malformed projectId / requestId" }, true);
             return;
           }
           const decision = ticketMatch[3] as "approve" | "reject";
@@ -978,11 +985,11 @@ export async function startLocalUiServer(
           try {
             dbPath = resolveProjectDbPath(projectId, options.homeDir);
           } catch {
-            sendJson(res, 400, { error: "Unsafe project DB path" });
+            sendJson(res, 400, { error: "Unsafe project DB path" }, true);
             return;
           }
           if (!existsSync(dbPath)) {
-            sendJson(res, 404, { error: `Project not found: ${projectId}` });
+            sendJson(res, 404, { error: `Project not found: ${projectId}` }, true);
             return;
           }
 
@@ -991,10 +998,10 @@ export async function startLocalUiServer(
             body = await readJsonBody(req);
           } catch (error) {
             if (error instanceof PayloadTooLargeError) {
-              sendJson(res, 413, { error: error.message });
+              sendJson(res, 413, { error: error.message }, true);
               return;
             }
-            sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) });
+            sendJson(res, 400, { error: error instanceof Error ? error.message : String(error) }, true);
             return;
           }
 
@@ -1090,11 +1097,14 @@ export async function startLocalUiServer(
           return;
         }
 
-        sendJson(res, 404, { error: "Not found" });
+        sendJson(res, 404, { error: "Not found" }, hasUnreadBodyRisk);
       } catch (error) {
-        sendJson(res, 500, {
-          error: error instanceof Error ? error.message : "Internal server error",
-        });
+        sendJson(
+          res,
+          500,
+          { error: error instanceof Error ? error.message : "Internal server error" },
+          true,
+        );
       }
     })();
   });

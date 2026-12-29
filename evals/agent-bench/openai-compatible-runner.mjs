@@ -639,6 +639,41 @@ function truncateRedactedErrorSnippet(fullText, secret, maxLen = 800) {
   return snippet;
 }
 
+const MAX_HTTP_ERROR_BODY_BASE_BYTES = 256 * 1024;
+
+async function readBoundedResponseText(response, maxBytes) {
+  if (!response.body || typeof response.body.getReader !== "function") {
+    return (await response.text()).slice(0, maxBytes);
+  }
+  const reader = response.body.getReader();
+  const chunks = [];
+  let totalBytes = 0;
+  try {
+    while (totalBytes < maxBytes) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!value || value.byteLength === 0) continue;
+      const remaining = maxBytes - totalBytes;
+      if (value.byteLength <= remaining) {
+        chunks.push(Buffer.from(value.buffer, value.byteOffset, value.byteLength));
+        totalBytes += value.byteLength;
+      } else {
+        chunks.push(Buffer.from(value.buffer, value.byteOffset, remaining));
+        totalBytes += remaining;
+        await reader.cancel().catch(() => {});
+        break;
+      }
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore already-released reader locks.
+    }
+  }
+  return Buffer.concat(chunks, totalBytes).toString("utf8");
+}
+
 async function requestChatCompletion({ baseUrl, apiKey, body }) {
   let lastInfraError = null;
   for (let attempt = 0; attempt <= MAX_HTTP_RETRIES; attempt += 1) {
@@ -658,7 +693,11 @@ async function requestChatCompletion({ baseUrl, apiKey, body }) {
         const payload = await response.json();
         return { ok: true, payload, ttfbMs };
       }
-      const errBody = truncateRedactedErrorSnippet(await response.text(), apiKey, 800);
+      // Cap error-body buffering while guaranteeing any key starting in the 800-char snippet is read in full.
+      const keyBytes = typeof apiKey === "string" ? Buffer.byteLength(apiKey, "utf8") : 0;
+      const maxErrBytes = Math.max(MAX_HTTP_ERROR_BODY_BASE_BYTES, keyBytes * 4 + 8192);
+      const boundedErrText = await readBoundedResponseText(response, maxErrBytes);
+      const errBody = truncateRedactedErrorSnippet(boundedErrText, apiKey, 800);
       const message = `Provider HTTP ${response.status}: ${errBody}`;
       if (RETRYABLE_HTTP_STATUS.has(response.status) && attempt < MAX_HTTP_RETRIES) {
         lastInfraError = { code: `HTTP_${response.status}`, message };

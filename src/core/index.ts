@@ -331,6 +331,7 @@ export {
   type DoctorFinding,
   type DoctorReport,
   type DoctorRuntimeInfo,
+  type DoctorStateHealth,
   type DoctorSeverity,
   type InstructionSourceEntry,
   type InstructionSourceLoadMode,

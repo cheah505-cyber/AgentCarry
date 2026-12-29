@@ -7,7 +7,6 @@ import { SCHEMA_VERSION } from "./migrations.js";
 import { sha256Hex } from "./store-helpers.js";
 import {
   HOOK_CHECKPOINT_TRIGGER_SOURCES,
-  type ActorContext,
   type CheckpointTriggerSource,
   type RecoveryCheckpointRecord,
   type SaveRecoveryCheckpointInput,

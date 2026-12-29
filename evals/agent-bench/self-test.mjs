@@ -2468,6 +2468,13 @@ async function runPromptCacheProbeLoopbackSentinel() {
         res.end(`${pad}${expectedSecretKey} trailing-context`);
         return;
       }
+      if (mode === "http_400_oversized_body") {
+        res.writeHead(400, { "Content-Type": "text/plain" });
+        const pad = "Z".repeat(795);
+        // 1 MiB error body to verify bounded streaming read + full key redaction.
+        res.end(`${pad}${expectedSecretKey}${"X".repeat(1024 * 1024)}`);
+        return;
+      }
 
       let usage;
       if (mode === "provider_omitted") {
@@ -2691,6 +2698,22 @@ async function runPromptCacheProbeLoopbackSentinel() {
     assert.equal(cliErrRun.stdout.includes("`provider_omitted`"), false);
     assert.equal(cliErrRun.stdout.includes(secretKey), false);
     assert.equal(cliErrRun.stderr.includes(secretKey), false);
+
+    // 4d. Oversized (1 MiB) HTTP 400 error body must read bounded memory, preserve [REDACTED], and leak zero fragments.
+    mode = "http_400_oversized_body";
+    const bigErrReport = await runPromptCacheProbe({
+      provider: "custom",
+      model: "loopback-big-err-body",
+      baseUrl,
+      apiKey: secretKey,
+      turns: 2,
+      minPrefixChars: 800,
+    });
+    assert.equal(bigErrReport.arms.acStablePrefix.infraError?.code, "HTTP_400");
+    assert.equal(bigErrReport.arms.acStablePrefix.infraError?.message.includes("[REDACTED]"), true);
+    assert.ok((bigErrReport.arms.acStablePrefix.infraError?.message.length ?? 9999) <= 900);
+    assert.equal(JSON.stringify(bigErrReport).includes(secretKey), false);
+    assert.equal(JSON.stringify(bigErrReport).includes(secretKey.slice(0, 12)), false);
   } finally {
     await new Promise((resolveClose) => server.close(resolveClose));
   }

@@ -892,7 +892,6 @@ describe("PROC-01 audit hardening regressions", () => {
       // B2: pending tickets without policyManifestClosureDigest MUST be rejected for BOTH add and set-policy
       const bound = core.resolveBoundScope({ cwd: repo, homeDir: acHome });
       let legacyAddTicketId = "";
-      let legacyAddActionHash = "";
       let legacyPolicyTicketId = "";
       let legacyPolicyActionHash = "";
       let validTicketId = "";
@@ -911,7 +910,6 @@ describe("PROC-01 audit hardening regressions", () => {
           actor: { actorId: "cli:test", actorType: "agent", sourceOrigin: "test" },
         }).record;
         legacyAddTicketId = legacyAddTicket.requestId;
-        legacyAddActionHash = legacyAddTicket.actionHash;
 
         assert.throws(
           () =>

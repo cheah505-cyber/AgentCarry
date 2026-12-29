@@ -17,7 +17,6 @@ import {
   primeScope,
   publishFileExclusiveUnderRoot,
   readExistingManifest,
-  readSmallRegularFileUnderRoot,
   removeExistingFileUnderRoot,
   resolveAgentCarryHome,
   resolveBoundScope,
@@ -422,8 +421,6 @@ const HOST_PROBES: readonly HostProbeSpec[] = [
 const DEFAULT_BUNDLED_SKILL_PATH = fileURLToPath(
   new URL("../../skills/agentcarry/SKILL.md", import.meta.url),
 );
-
-const MAX_CONFIG_PROBE_BYTES = 128 * 1024;
 
 function normalizeLineEndings(text: string): string {
   return text.replace(/\r\n/g, "\n").trim();

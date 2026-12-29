@@ -8,7 +8,7 @@ import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
 import { AgentCarryStore, estimateBilingualTokens } from "../db/state-store.js";
 import { inspectStaleProjectIndexExports } from "../prime/export-index.js";
 import { buildSanitizedGitEnv, resolveGitContext } from "../scope/git-scope.js";
-import { resolveBoundScope } from "../scope/init.js";
+import { resolveAgentCarryHome, resolveBoundScope } from "../scope/init.js";
 import {
   isPathInsideRoot,
   readSmallRegularBytesUnderRoot,
@@ -96,6 +96,15 @@ export interface DoctorRuntimeInfo {
   readonly arch: string;
 }
 
+export interface DoctorStateHealth {
+  readonly stateDbPath: string | null;
+  readonly stateDbBytes: number | null;
+  readonly backupDir: string | null;
+  readonly backupCount: number;
+  readonly latestBackupAt: string | null;
+  readonly backupScanTruncated?: boolean;
+}
+
 export interface DoctorReport {
   readonly cwd: string;
   readonly repoRoot: string | null;
@@ -104,6 +113,7 @@ export interface DoctorReport {
   readonly workspaceDir: string | null;
   readonly workspaceRepos: readonly WorkspaceRepoStatus[];
   readonly runtime: DoctorRuntimeInfo;
+  readonly stateHealth: DoctorStateHealth;
   readonly ruleSources: RuleSourcesSummary;
   readonly findings: readonly DoctorFinding[];
   readonly errorCount: number;
@@ -160,6 +170,107 @@ function probeDoctorRuntime(): DoctorRuntimeInfo {
     gitSupported: isGitVersionSupported(gitVersion),
     platform: process.platform,
     arch: process.arch,
+  };
+}
+
+const MAX_BACKUP_DIR_SCAN_ENTRIES = 512;
+
+function probeDoctorStateHealth(
+  boundDbPath: string | null,
+  projectId: string | null,
+  homeDir?: string,
+): DoctorStateHealth {
+  let stateDbBytes: number | null = null;
+  if (boundDbPath) {
+    try {
+      const lst = lstatSync(boundDbPath);
+      if (lst.isFile() && !lst.isSymbolicLink()) {
+        stateDbBytes = lst.size;
+      }
+    } catch {
+      stateDbBytes = null;
+    }
+  }
+  if (!projectId) {
+    return {
+      stateDbPath: boundDbPath,
+      stateDbBytes,
+      backupDir: null,
+      backupCount: 0,
+      latestBackupAt: null,
+    };
+  }
+  const acHome = resolveAgentCarryHome(homeDir);
+  const backupsRoot = join(acHome, "backups");
+  const backupDir = join(backupsRoot, projectId);
+  try {
+    // Reject symlinks on both `backups/` and `backups/<projectId>/` (strictly read-only).
+    const rootLst = lstatSync(backupsRoot);
+    if (!rootLst.isDirectory() || rootLst.isSymbolicLink()) {
+      return { stateDbPath: boundDbPath, stateDbBytes, backupDir, backupCount: 0, latestBackupAt: null };
+    }
+    const dirLst = lstatSync(backupDir);
+    if (!dirLst.isDirectory() || dirLst.isSymbolicLink()) {
+      return { stateDbPath: boundDbPath, stateDbBytes, backupDir, backupCount: 0, latestBackupAt: null };
+    }
+  } catch {
+    return { stateDbPath: boundDbPath, stateDbBytes, backupDir, backupCount: 0, latestBackupAt: null };
+  }
+
+  let backupCount = 0;
+  let latestMtimeMs = -1;
+  let backupScanTruncated = false;
+  let dirHandle: ReturnType<typeof opendirSync> | null = null;
+  try {
+    dirHandle = opendirSync(backupDir);
+    let scanned = 0;
+    let entry = dirHandle.readSync();
+    while (entry !== null) {
+      scanned += 1;
+      if (scanned > MAX_BACKUP_DIR_SCAN_ENTRIES) {
+        backupScanTruncated = true;
+        break;
+      }
+      if (entry.name.endsWith(".db") && !UNSAFE_FILENAME_CONTROL_RE.test(entry.name)) {
+        const dbCandidate = join(backupDir, entry.name);
+        const manifestCandidate = `${dbCandidate}.manifest.json`;
+        try {
+          const dbLst = lstatSync(dbCandidate);
+          const mfLst = lstatSync(manifestCandidate);
+          if (
+            dbLst.isFile() &&
+            !dbLst.isSymbolicLink() &&
+            mfLst.isFile() &&
+            !mfLst.isSymbolicLink()
+          ) {
+            backupCount += 1;
+            if (dbLst.mtimeMs > latestMtimeMs) {
+              latestMtimeMs = dbLst.mtimeMs;
+            }
+          }
+        } catch {
+          // Ignore unpaired or unreadable entries.
+        }
+      }
+      entry = dirHandle.readSync();
+    }
+  } catch {
+    // Strictly read-only diagnostic fallback.
+  } finally {
+    try {
+      dirHandle?.closeSync();
+    } catch {
+      // Ignore close error.
+    }
+  }
+
+  return {
+    stateDbPath: boundDbPath,
+    stateDbBytes,
+    backupDir,
+    backupCount,
+    latestBackupAt: latestMtimeMs >= 0 ? new Date(latestMtimeMs).toISOString() : null,
+    ...(backupScanTruncated ? { backupScanTruncated: true } : {}),
   };
 }
 
@@ -615,6 +726,7 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
   let initialized = false;
   let projectId: string | null = null;
   let projectSlug: string | null = null;
+  let boundDbPath: string | null = null;
 
   try {
     const gitCtx = resolveGitContext(cwd);
@@ -676,6 +788,7 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
       });
       initialized = true;
       projectId = bound.projectId;
+      boundDbPath = bound.dbPath;
 
       const staleness = inspectStaleProjectIndexExports({ boundScope: bound });
       if (staleness.staleCount > 0) {
@@ -1438,6 +1551,8 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
   const warnCount = findings.filter((f) => f.severity === "warn").length;
   const infoCount = findings.filter((f) => f.severity === "info").length;
 
+  const stateHealth = probeDoctorStateHealth(boundDbPath, projectId, options.homeDir);
+
   return {
     cwd,
     repoRoot,
@@ -1446,6 +1561,7 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
     workspaceDir,
     workspaceRepos,
     runtime,
+    stateHealth,
     ruleSources,
     findings,
     errorCount,

@@ -855,7 +855,7 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
     }
   });
 
-  it("exposes doctor runtime/verbose rule inventory diagnostics and actionable setup plan summaries", () => {
+  it("exposes doctor runtime/verbose rule inventory diagnostics and actionable setup plan summaries", async () => {
     // 1. Git version parser & >=2.31 support boundaries (including ANSI/Bidi-polluted stdout)
     assert.equal(core.parseGitVersionString("git version 2.47.1.windows.1"), "2.47.1");
     assert.equal(core.parseGitVersionString("git version 2.31.0"), "2.31.0");
@@ -904,6 +904,8 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
       assert.equal(compactDoc.code, 0);
       assert.equal(compactDoc.stdout.includes("Rule Source Inventory:"), false);
       assert.equal(compactDoc.stdout.includes("Runtime: Node "), false);
+      assert.equal(compactDoc.stdout.includes("State DB:"), false);
+      assert.equal(compactDoc.stdout.includes("Backups:"), false);
 
       const verboseDoc = runCapture([
         "doctor",
@@ -916,10 +918,26 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
       ]);
       assert.equal(verboseDoc.code, 0);
       assert.match(verboseDoc.stdout, /Runtime: Node v\d+.*\(OK\), Git \d+\.\d+.*\(OK\), Platform /);
+      assert.match(verboseDoc.stdout, /State DB: .*state\.db \(\d+ B\)/);
+      assert.equal(
+        verboseDoc.stdout.includes('Backups: 0 in '),
+        true,
+        verboseDoc.stdout,
+      );
       assert.equal(verboseDoc.stdout.includes("Rule Source Inventory:"), true);
       assert.equal(verboseDoc.stdout.includes("[repo:shared] AGENTS.md"), true);
       assert.equal(verboseDoc.stdout.includes("[repo:claude-code] CLAUDE.md"), true);
       assert.equal(verboseDoc.stdout.includes("bridged=no"), true);
+
+      // After creating a real verified backup, doctor --verbose & --json report paired backup count (ignoring unpaired/symlinked .db)
+      const bk = await core.createProjectBackup({ cwd: repoDir, homeDir });
+      const backupDir = dirname(bk.backupPath);
+      writeFileSync(join(backupDir, "unpaired-orphan.db"), "orphan", "utf8");
+      const outsideDb = join(tmp, "outside.db");
+      writeFileSync(outsideDb, "outside", "utf8");
+      writeFileSync(`${outsideDb}.manifest.json`, "{}", "utf8");
+      symlinkSync(outsideDb, join(backupDir, "symlinked-backup.db"));
+      writeFileSync(join(backupDir, "symlinked-backup.db.manifest.json"), "{}", "utf8");
 
       const jsonDoc = runCapture([
         "doctor",
@@ -933,10 +951,33 @@ describe("ADOPTION-RISK-P1-P3 Slices A & B: doctor rule-source inventory/conflic
       assert.equal(jsonDoc.code, 0);
       const parsedDoc = JSON.parse(jsonDoc.stdout) as {
         runtime: { nodeSupported: boolean; gitSupported: boolean; gitVersion: string | null };
+        stateHealth: {
+          stateDbPath: string | null;
+          stateDbBytes: number | null;
+          backupDir: string | null;
+          backupCount: number;
+          latestBackupAt: string | null;
+        };
       };
       assert.equal(parsedDoc.runtime.nodeSupported, true);
       assert.equal(parsedDoc.runtime.gitSupported, true);
       assert.ok(parsedDoc.runtime.gitVersion);
+      assert.ok(parsedDoc.stateHealth.stateDbPath?.endsWith("state.db"));
+      assert.ok((parsedDoc.stateHealth.stateDbBytes ?? 0) > 0);
+      assert.equal(parsedDoc.stateHealth.backupCount, 1);
+      assert.ok(parsedDoc.stateHealth.latestBackupAt);
+
+      const verboseAfterBackup = runCapture([
+        "doctor",
+        "--verbose",
+        "--cwd",
+        repoDir,
+        "--home",
+        homeDir,
+        "--skip-global-configs",
+      ]);
+      assert.equal(verboseAfterBackup.code, 0);
+      assert.match(verboseAfterBackup.stdout, /Backups: 1 in .* \(latest=/);
 
       // 3. ac setup preview prints status counts and Attention/resolve hint when manual_merge_required/blocked exist
       const setupPreview = runCapture([

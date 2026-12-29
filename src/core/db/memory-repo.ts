@@ -1963,7 +1963,7 @@ export class MemoryRepository {
         };
       }
 
-      const project = this.#core.requireProject(input.projectId);
+      this.#core.requireProject(input.projectId);
       if (scopeId !== null) {
         this.#core.requireScope(input.projectId, scopeId);
       }

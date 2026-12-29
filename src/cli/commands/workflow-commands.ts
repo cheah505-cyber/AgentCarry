@@ -2,7 +2,6 @@ import { parseArgs } from "node:util";
 
 import {
   MAX_VERIFY_ATTEMPTS_LIMIT,
-  addScopedMemory,
   addScopedTask,
   buildVerifyFailureDisplaySnippet,
   claimScopedTask,
@@ -37,7 +36,6 @@ import {
 } from "../../core/index.js";
 import {
   projectSafeVerificationOutput,
-  scanFieldsForMemoryPoisoning,
   scanFieldsForSecrets,
 } from "../../security/index.js";
 import {

@@ -169,6 +169,24 @@ export function handleDoctorCommand(args: readonly string[], io: CliIo): number 
         lines.push(
           `  Runtime: Node ${sanitizeTerminalInline(report.runtime.nodeVersion)} (${nodeTag}), Git ${sanitizeTerminalInline(gitLabel)} (${gitTag}), Platform ${sanitizeTerminalInline(report.runtime.platform)}/${sanitizeTerminalInline(report.runtime.arch)}`,
         );
+        if (report.stateHealth.stateDbPath) {
+          const sizeLabel =
+            report.stateHealth.stateDbBytes !== null
+              ? `${report.stateHealth.stateDbBytes} B`
+              : "unavailable";
+          lines.push(
+            `  State DB: ${sanitizeTerminalInline(report.stateHealth.stateDbPath)} (${sizeLabel})`,
+          );
+        }
+        if (report.stateHealth.backupDir) {
+          const backupSuffix =
+            report.stateHealth.backupCount > 0
+              ? `latest=${report.stateHealth.latestBackupAt ?? "unknown"}${report.stateHealth.backupScanTruncated ? ", truncated" : ""}`
+              : 'run "ac backup" to create a verified snapshot';
+          lines.push(
+            `  Backups: ${report.stateHealth.backupCount} in ${sanitizeTerminalInline(report.stateHealth.backupDir)} (${backupSuffix})`,
+          );
+        }
       }
       if (report.workspaceDir) {
         lines.push(

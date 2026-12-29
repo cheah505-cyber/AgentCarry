@@ -1,6 +1,5 @@
 import { createHash } from "node:crypto";
 import { lstatSync } from "node:fs";
-import { join } from "node:path";
 
 import { openNodeSqliteAdapter } from "../db/node-sqlite-adapter.js";
 import {

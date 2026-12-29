@@ -798,6 +798,9 @@ describe("v1.6 M1: approval ticket queue (Schema v9, ac approve / ac approvals, 
         for (const testCase of cases) {
           const res = await fetch(approveUrl, { method: "POST", headers: testCase.headers, body: testCase.body });
           assert.equal(res.status, testCase.expect, `${testCase.name}: ${await res.text()}`);
+          if (testCase.expect === 415 || testCase.name === "no token/secret" || testCase.name === "wrong origin") {
+            assert.equal(res.headers.get("connection")?.toLowerCase(), "close");
+          }
         }
         // DNS rebinding protection still applies to the new routes.
         const badHost = await rawHttpRequest({ port: handle.port, method: "POST", path: `/api/projects/${projectId}/approvals/${encodeURIComponent(addTicket.requestId)}/approve`, headers: { Host: `evil.attacker:${handle.port}`, ...validHeaders }, body: approveBody });
