@@ -2,6 +2,11 @@
 
 All notable changes to `@agentcarry/cli` are documented in this file.
 
+## [1.6.2] - 2026-12-29
+
+- **MCP Standby/Active Metadata Parity (`src/mcp/server.ts`)**: Standby mode in non-Git or uninitialized directories now advertises the same 7 static tool schemas and shared workspace-neutral `MCP_SERVER_INSTRUCTIONS` as active mode while keeping every `tools/call` strictly fail-closed (`isError: true`, `SCOPE_UNINITIALIZED`, zero SQLite/disk access). Prevents MCP clients with shared per-server schema caches or background refreshes without workspace `cwd` from wiping cached tool JSONs, and allows sandboxed MCP inspectors (e.g. Glama) to inspect tool definitions without `ac init`.
+- **CI & OIDC Release Hygiene**: Added non-runtime doc/index `paths-ignore`, `workflow_dispatch`, and PR-only `concurrency` to `.github/workflows/ci.yml`; switched `.github/workflows/release.yml` to native npm OIDC Trusted Publishing (`id-token: write` without empty `_authToken` interference); added `glama.json` maintainer manifest and live Glama score badges in bilingual READMEs.
+
 ## [1.6.1] - 2026-12-28
 
 - **Cross-Project TTY-Gated Desktop Approvals (`ac approvals watch --all --dialog`)**: Added safe cross-project pending ticket discovery across `~/.agentcarry/projects/` with mandatory controlling-TTY enforcement, `--max-per-poll` (`1..32`, default `5`), `Project: <slug> (<canonicalRootPath>)` first-line dialog/terminal context, full newline/Bidi/secret fail-closed guards, pre- and post-prompt live scope re-binding (`rebindAndVerifyProjectScope`) to block TOCTOU manifest swaps, permanent `mismatch` classification for tampered `project_id`, and exponential backoff (`2→16` polls) for transient scope errors to prevent multi-project starvation.

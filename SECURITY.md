@@ -2,7 +2,7 @@
 
 ## Scope & One-Page Threat Model
 
-AgentCarry (`v1.6.1` / `v1.6.x` hardening series) is a **local-first governance guardrail**, not an OS-level sandbox and not a cryptographic non-repudiation or compliance audit system.
+AgentCarry (`v1.6.2` / `v1.6.x` hardening series) is a **local-first governance guardrail**, not an OS-level sandbox and not a cryptographic non-repudiation or compliance audit system.
 
 | Threat / Attack Vector | Untrusted Source | Deterministic Control Enforced by Code | Honest Boundary (Not Guaranteed) |
 | :--- | :--- | :--- | :--- |

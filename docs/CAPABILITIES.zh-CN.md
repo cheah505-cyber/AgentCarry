@@ -1,10 +1,10 @@
-# AgentCarry（智续）完整能力全景手册（`v1.6.1`）
+# AgentCarry（智续）完整能力全景手册（`v1.6.2`）
 
 <p>
   <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.md">English</a> | <strong>简体中文</strong> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/README.zh-CN.md">返回 README</a>
 </p>
 
-> 本手册覆盖 AgentCarry `v1.6.1`（`Schema v10`，Node.js `>= 24.0.0`），基于 `v1.5.0`–`v1.6.0` 正式版持续演进。尚在评估中的方向单独列于文末路线图。
+> 本手册覆盖 AgentCarry `v1.6.2`（`Schema v10`，Node.js `>= 24.0.0`），基于 `v1.5.0`–`v1.6.1` 正式版持续演进。尚在评估中的方向单独列于文末路线图。
 
 ---
 
@@ -121,7 +121,7 @@
 
 ## 四、后续演进路线（正在评估）
 
-*已在 `v1.6.0`–`v1.6.1` 正式发布：* `Schema v9` 异步审批票据队列、跨项目 TTY 门禁 `ac approvals watch --all --dialog`、`ac approvals wait` 与本地 Web UI 审批（M1）、`Schema v10` 确定性中断恢复快照与 Claude 检查点 Hook（M2）、带 `.ac-restore.lock` 的极简安全 `ac restore`（M3）、`ac init --local-only` 与 `ac setup --profile minimal|repo`（M4）、6/6 反向变异负面测试与密钥扫描扩展（M5）、CLI/MCP `handoff save` 乐观锁（`HANDOFF-CAS-01`）、Pi 原生扩展包（`PI-PACKAGE-01`），以及 `ac prime` 动态尾 `pending_approvals` 提示与低噪声 `ac doctor` 诊断（`v1.6.1`）。
+*已在 `v1.6.0`–`v1.6.2` 正式发布：* `Schema v9` 异步审批票据队列、跨项目 TTY 门禁 `ac approvals watch --all --dialog`、`ac approvals wait` 与本地 Web UI 审批（M1）、`Schema v10` 确定性中断恢复快照与 Claude 检查点 Hook（M2）、带 `.ac-restore.lock` 的极简安全 `ac restore`（M3）、`ac init --local-only` 与 `ac setup --profile minimal|repo`（M4）、6/6 反向变异负面测试与密钥扫描扩展（M5）、CLI/MCP `handoff save` 乐观锁（`HANDOFF-CAS-01`）、Pi 原生扩展包（`PI-PACKAGE-01`），以及 `ac prime` 动态尾 `pending_approvals` 提示与低噪声 `ac doctor` 诊断（`v1.6.1`）。
 
 *仍在评估中（尚未在 `main` 实现）：*
 
