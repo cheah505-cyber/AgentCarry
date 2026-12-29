@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=7db5f8b9d1efc4c41cff366f953ef2b868b80fa410262c50a212ed8792757c69 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=797410d6c293977fd1e77060353049e95fe5c4cac5b8bf04673c35a3c8597513 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -22,8 +22,8 @@
 - [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_8b253f58-d837-461c-b07c-8fa9bf4aa335` (from: `cli:local`)
-- next_first_action: Await user authorization to commit V164-HYGIENE-01 changes (currently uncommitted in working tree) or pick next item from ADOPTION-RISK-P1-P3.
+- handoff_id: `hoff_6e5d0c8a-df7c-4f93-bd2e-8a4a490805ca` (from: `cli:local`)
+- next_first_action: Check main CI run for bb86833; decide whether to prepare v1.6.4 release (V164-HYGIENE-01 + ADOPTION-RISK-P1-P3 Slices A-C) or keep accumulating patches.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
