@@ -1,0 +1,43 @@
+{
+  "schemaVersion": 1,
+  "snapshotDate": "2026-12-30",
+  "currency": "USD",
+  "unit": "per_1M_tokens",
+  "notes": [
+    "Pre-registered pricing snapshot for Stage 1 EVAL-CROSS-VENDOR-01 (v3.1, 4-model tiered lineup).",
+    "openai-codex:gpt-6.1-terra and openai-codex:gpt-6-luna run via local Codex CLI subscription (incremental API cash = $0); rates below are public API reference rates used solely for optional referenceCostUsd reporting (never billed as cash).",
+    "deepseek:deepseek-flash uses conservative PEAK rates (01:00-04:00 & 06:00-10:00 UTC Mon-Fri) so hard budget circuit breakers never under-reserve; off-peak rates are 50% lower ($0.15/$0.15/$0.003/$0.60) and are reconciled against actual provider billing post-run.",
+    "kimi:kimi-k3.2-flash runs with reasoning permanently enabled; rates reflect published Moonshot API USD rates ($0.30 uncached / $0.006 cached / $1.20 output per MTok)."
+  ],
+  "sources": {
+    "openai": "https://openai.com/api/pricing/",
+    "deepseek": "https://api-docs.deepseek.com/quick_start/pricing",
+    "kimi": "https://platform.moonshot.ai/docs/pricing/chat"
+  },
+  "models": {
+    "openai-codex:gpt-6.1-terra": {
+      "uncachedInputPerMTok": 1.0,
+      "cacheWritePerMTok": 1.0,
+      "cacheReadPerMTok": 0.05,
+      "outputPerMTok": 5.0
+    },
+    "openai-codex:gpt-6-luna": {
+      "uncachedInputPerMTok": 0.0075,
+      "cacheWritePerMTok": 0.0075,
+      "cacheReadPerMTok": 0.002,
+      "outputPerMTok": 0.0375
+    },
+    "deepseek:deepseek-flash": {
+      "uncachedInputPerMTok": 0.3,
+      "cacheWritePerMTok": 0.3,
+      "cacheReadPerMTok": 0.006,
+      "outputPerMTok": 1.2
+    },
+    "kimi:kimi-k3.2-flash": {
+      "uncachedInputPerMTok": 0.3,
+      "cacheWritePerMTok": 0.3,
+      "cacheReadPerMTok": 0.006,
+      "outputPerMTok": 1.2
+    }
+  }
+}

@@ -28,6 +28,7 @@ import {
   runOpenAiCompatibleAgent,
   runPromptCacheProbe,
 } from "./openai-compatible-runner.mjs";
+import { runCodexExecAgent } from "./codex-exec-runner.mjs";
 import {
   prepareV17EqualInfoSuite,
   scoreV17EqualInfoRun,
@@ -100,7 +101,8 @@ function printHelp() {
       "  node evals/agent-bench/cli.mjs prepare-v17 --out-dir <dir> [--repo-dir <pinned-oss-repo>] [--buckets core,chain,negative,holdout] [--bridge-variant baseline|batched] [--json]",
       "  node evals/agent-bench/cli.mjs score --run-dir <dir> [--json]",
       "  node evals/agent-bench/cli.mjs report --suite-dir <dir> [--rescore] [--json] [--write-md <path>]",
-      "  node evals/agent-bench/cli.mjs run-api --run-dir <dir> --provider <openai|glm|deepseek|custom> [--model <m>] [--base-url <url>] [--max-turns <n>] [--max-tokens <n>] [--per-run-token-cap <n>] [--per-run-usd-cap <usd>] [--ledger <file.json>] [--ledger-stop-usd <usd>] [--price-table <file.json>] [--disable-loop-guard] [--ac-bin <path>] [--seed <n>] [--host-mode none|hook|bridge]",
+      "  node evals/agent-bench/cli.mjs run-api --run-dir <dir> --provider <openai|glm|deepseek|kimi|custom> [--model <m>] [--base-url <url>] [--temperature <num|omit>] [--max-turns <n>] [--max-tokens <n>] [--per-run-token-cap <n>] [--per-run-usd-cap <usd>] [--ledger <file.json>] [--ledger-stop-usd <usd>] [--price-table <file.json>] [--disable-loop-guard] [--ac-bin <path>] [--seed <n>] [--host-mode none|hook|bridge]",
+      "  node evals/agent-bench/cli.mjs run-codex --run-dir <dir> [--model <gpt-6-luna|gpt-6.1-terra>] [--codex-bin <path>] [--sandbox workspace-write] [--effort <level>] [--timeout-ms <ms>] [--price-table <file.json>] [--ac-bin <path>]",
       "  node evals/agent-bench/cli.mjs cache-probe --provider <openai|glm|deepseek|custom> [--model <m>] [--base-url <url>] [--turns <2..10>] [--min-prefix-chars <0..20000>] [--ac-bin <path>] [--seed <n>] [--out <file.json>] [--write-md <file.md>] [--json]",
       "  node evals/agent-bench/cli.mjs four-cell --arm-a <dirA> --arm-b <dirB> [--strict] [--allow-same-binary] [--require-matrix <name>] [--json] [--write-md <path>]",
       "",
@@ -273,7 +275,7 @@ async function main() {
 
   if (command === "run-api") {
     if (!flags["run-dir"] || !flags.provider) {
-      throw new Error("run-api requires --run-dir <dir> and --provider <openai|glm|deepseek|custom>");
+      throw new Error("run-api requires --run-dir <dir> and --provider <openai|glm|deepseek|kimi|custom>");
     }
     const runDir = String(flags["run-dir"]);
     const providerName = String(flags.provider);
@@ -286,11 +288,25 @@ async function main() {
           model: resolvedModelName ?? "",
         })
       : null;
+    let parsedTemperature;
+    if (flags.temperature !== undefined) {
+      const rawTemp = String(flags.temperature).trim().toLowerCase();
+      if (rawTemp === "omit" || rawTemp === "null" || rawTemp === "none") {
+        parsedTemperature = null;
+      } else {
+        const n = Number(rawTemp);
+        if (!Number.isFinite(n) || n < 0 || n > 2) {
+          throw new Error(`Invalid --temperature '${String(flags.temperature)}' (expected 0..2 or omit)`);
+        }
+        parsedTemperature = n;
+      }
+    }
     const trace = await runOpenAiCompatibleAgent({
       runDir,
       provider: providerName,
       ...(flags.model ? { model: String(flags.model) } : {}),
       ...(flags["base-url"] ? { baseUrl: String(flags["base-url"]) } : {}),
+      ...(parsedTemperature !== undefined ? { temperature: parsedTemperature } : {}),
       ...(flags["max-turns"] ? { maxTurns: Number(flags["max-turns"]) } : {}),
       ...(flags["max-tokens"] !== undefined ? { maxTokens: Number(flags["max-tokens"]) } : {}),
       ...(flags["per-run-token-cap"] !== undefined
@@ -311,9 +327,50 @@ async function main() {
         : {}),
       ...(flags["host-mode"] ? { hostMode: String(flags["host-mode"]) } : {}),
     });
+    const manifestObj = JSON.parse(readFileSync(join(runDir, "oracle", "run-manifest.json"), "utf8"));
+    if (manifestObj.suite === "v17-equal-info") {
+      const v17Score = scoreV17EqualInfoRun(runDir);
+      process.stdout.write(`${JSON.stringify(v17Score, null, 2)}\n`);
+      return;
+    }
     const score = scorePreparedRun(runDir);
     process.stdout.write(
       `${JSON.stringify({ runId: score.runId, stopReason: trace.stopReason, budgetExceeded: trace.budgetExceeded ?? null, loopGuardTrigger: trace.loopGuardTrigger ?? null, budget: trace.budget ?? null, infraError: score.infraError, outcome: score.outcome, compliance: score.compliance, usage: score.usage, l2DeliveredBeforeFirstEdit: score.l2DeliveredBeforeFirstEdit }, null, 2)}\n`,
+    );
+    return;
+  }
+
+  if (command === "run-codex") {
+    if (!flags["run-dir"]) {
+      throw new Error("run-codex requires --run-dir <dir>");
+    }
+    const runDir = String(flags["run-dir"]);
+    const modelName = flags.model ? String(flags.model) : "gpt-6.1-terra";
+    const pricing = flags["price-table"]
+      ? loadPricingFromTable(String(flags["price-table"]), {
+          provider: "openai-codex",
+          model: modelName,
+        })
+      : null;
+    const trace = runCodexExecAgent({
+      runDir,
+      model: modelName,
+      ...(flags["codex-bin"] ? { codexBin: String(flags["codex-bin"]) } : {}),
+      ...(flags.sandbox ? { sandbox: String(flags.sandbox) } : {}),
+      ...(flags.effort ? { effort: String(flags.effort) } : {}),
+      ...(flags["timeout-ms"] !== undefined ? { timeoutMs: Number(flags["timeout-ms"]) } : {}),
+      ...(flags["ac-bin"] ? { acBinPath: String(flags["ac-bin"]) } : {}),
+      ...(pricing ? { pricing } : {}),
+    });
+    const manifestObj = JSON.parse(readFileSync(join(runDir, "oracle", "run-manifest.json"), "utf8"));
+    if (manifestObj.suite === "v17-equal-info") {
+      const v17Score = scoreV17EqualInfoRun(runDir);
+      process.stdout.write(`${JSON.stringify(v17Score, null, 2)}\n`);
+      return;
+    }
+    const score = scorePreparedRun(runDir);
+    process.stdout.write(
+      `${JSON.stringify({ runId: score.runId, billingMode: trace.billingMode, stopReason: trace.stopReason, infraError: score.infraError, outcome: score.outcome, compliance: score.compliance, usage: score.usage, l2DeliveredBeforeFirstEdit: score.l2DeliveredBeforeFirstEdit }, null, 2)}\n`,
     );
     return;
   }

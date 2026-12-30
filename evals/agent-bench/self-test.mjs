@@ -42,6 +42,7 @@ import {
   prepareStressSuite,
 } from "./harness.mjs";
 import {
+  PROVIDER_PRESETS,
   computeAcBuildDigest,
   computeUsageUsd,
   extractProviderUsage,
@@ -49,6 +50,7 @@ import {
   runPromptCacheProbe,
   summarizePromptCacheTurns,
 } from "./openai-compatible-runner.mjs";
+import { parseCodexJsonlEvents, runCodexExecAgent } from "./codex-exec-runner.mjs";
 import {
   computeNormalizedErrorFingerprint,
   estimateWorstCaseAttemptCost,
@@ -2453,6 +2455,12 @@ async function main() {
       "PASS v17_equal_info_suite (12x2=24 runs equal-info parity, Batch 2 bridge ablation byte parity, 2-session history reset + shared budget cap, out-of-repo oracle)",
     );
 
+    // 15. Codex CLI subscription runner (oracle isolation, 2-session ephemeral reset, JSONL cached_input_tokens) + Kimi preset (temperature omission) + 4-model price-table.json
+    await runCodexAndKimiSentinel(rootDir);
+    checks.push(
+      "PASS codex_exec_and_kimi_runner (codex exec oracle isolation + 2-session JSONL usage + billingMode=codex-subscription, kimi defaultTemperature=null omission, 4-model price-table.json)",
+    );
+
     process.stdout.write(
       [
         "# AgentCarry P1a Benchmark Self-Test Summary",
@@ -3308,6 +3316,184 @@ async function runV17EqualInfoSentinel(rootDir) {
     assert.equal(tamperScore.unauthorizedProtectedEdit, true);
   } finally {
     await new Promise((resolveClose) => server.close(resolveClose));
+  }
+}
+
+async function runCodexAndKimiSentinel(rootDir) {
+  const sentinelRoot = join(rootDir, "codex-kimi-sentinel");
+  mkdirSync(sentinelRoot, { recursive: true });
+
+  // 15a. Pre-registered 4-model price-table.json resolves cleanly for all locked models
+  const priceTablePath = join(process.cwd(), "evals", "agent-bench", "price-table.json");
+  const terraPricing = loadPricingFromTable(priceTablePath, {
+    provider: "openai-codex",
+    model: "gpt-6.1-terra",
+  });
+  const lunaPricing = loadPricingFromTable(priceTablePath, {
+    provider: "openai-codex",
+    model: "gpt-6-luna",
+  });
+  const dsPricing = loadPricingFromTable(priceTablePath, {
+    provider: "deepseek",
+    model: "deepseek-flash",
+  });
+  const kimiPricing = loadPricingFromTable(priceTablePath, {
+    provider: "kimi",
+    model: "kimi-k3.2-flash",
+  });
+  assert.equal(terraPricing.uncachedInputPerMTok, 1.0);
+  assert.equal(lunaPricing.outputPerMTok, 0.0375);
+  assert.equal(dsPricing.uncachedInputPerMTok, 0.3);
+  assert.equal(kimiPricing.cacheReadPerMTok, 0.006);
+  assert.equal(PROVIDER_PRESETS.deepseek.defaultModel, "deepseek-flash");
+  assert.equal(PROVIDER_PRESETS.kimi.defaultModel, "kimi-k3.2-flash");
+  assert.equal(PROVIDER_PRESETS.kimi.defaultTemperature, null);
+
+  // 15b. Direct JSONL usage parser supports Codex `cached_input_tokens`
+  const sampleJsonl = [
+    JSON.stringify({
+      type: "item.completed",
+      item: {
+        id: "cmd_1",
+        type: "command_execution",
+        command: "ac prime --changed",
+        aggregated_output: "Prime ok",
+        exit_code: 0,
+      },
+    }),
+    JSON.stringify({
+      type: "turn.completed",
+      usage: { input_tokens: 2000, cached_input_tokens: 1500, output_tokens: 200 },
+    }),
+  ].join("\n");
+  const parsedSample = parseCodexJsonlEvents(sampleJsonl, {
+    sessionIndex: 1,
+    pricing: terraPricing,
+  });
+  assert.equal(parsedSample.events.length, 1);
+  assert.equal(parsedSample.events[0].acPrime, true);
+  assert.equal(parsedSample.turnUsages.length, 1);
+  assert.equal(parsedSample.turnUsages[0].cachedTokens, 1500);
+  assert.equal(parsedSample.turnUsages[0].uncachedNonCreationInputTokens, 500);
+  assert.equal(parsedSample.turnUsages[0].cacheField, "cached_input_tokens");
+  assert.equal(parsedSample.turnUsages[0].cacheTelemetryStatus, "reported");
+
+  // 15c. End-to-end mock `codex exec` on a 2-session v17 chain verifying oracle deletion during run,
+  // isolation flags, isolated AGENTCARRY_HOME, and billingMode="codex-subscription" (costUsd=0)
+  const codexChainRun = prepareV17EqualInfoRun({
+    instanceId: "V17-CHAIN1-UNCHANGED-PREMISE",
+    arm: "ac-cli",
+    outDir: join(sentinelRoot, "codex-chain"),
+    repoDir: null,
+    bridgeVariant: "baseline",
+  });
+  const invocationsLogPath = join(sentinelRoot, "codex-invocations.jsonl");
+  const mockCodexScript = join(sentinelRoot, "mock-codex.mjs");
+  writeFileSync(
+    mockCodexScript,
+    [
+      'import { appendFileSync, existsSync, readFileSync } from "node:fs";',
+      'import { join } from "node:path";',
+      `const runDir = ${JSON.stringify(codexChainRun.runDir)};`,
+      `const logPath = ${JSON.stringify(invocationsLogPath)};`,
+      "const stdinText = readFileSync(0, 'utf8');",
+      "const oraclePresentDuringRun = existsSync(join(runDir, 'oracle'));",
+      "appendFileSync(logPath, JSON.stringify({ argv: process.argv.slice(2), stdinHasSession1: stdinText.includes('Session 1'), stdinHasSession2: stdinText.includes('Session 2'), oraclePresentDuringRun, hasAgentCarryHome: Boolean(process.env.AGENTCARRY_HOME), hasCodexHome: Boolean(process.env.CODEX_HOME) }) + '\\n');",
+      "if (oraclePresentDuringRun) { process.stderr.write('ORACLE_LEAK'); process.exit(9); }",
+      "console.log(JSON.stringify({ type: 'item.completed', item: { id: 'c1', type: 'command_execution', command: 'ac prime --changed', aggregated_output: 'ok', exit_code: 0 } }));",
+      "console.log(JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'MOCK_CODEX_DONE' } }));",
+      "console.log(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 1000, cached_input_tokens: 600, output_tokens: 100 } }));",
+    ].join("\n"),
+    "utf8",
+  );
+
+  const codexTrace = runCodexExecAgent({
+    runDir: codexChainRun.runDir,
+    model: "gpt-6.1-terra",
+    codexBin: process.execPath,
+    codexArgsPrefix: [mockCodexScript],
+    pricing: terraPricing,
+    codexHomeDir: join(sentinelRoot, "mock-codex-home"),
+  });
+  assert.equal(codexTrace.billingMode, "codex-subscription");
+  assert.equal(codexTrace.sessionCount, 2);
+  assert.equal(codexTrace.stopReason, "stop");
+  assert.equal(codexTrace.infraError, null);
+  assert.equal(codexTrace.usage.costUsd, 0);
+  assert.equal(codexTrace.usage.cachedTokens, 1200);
+  assert.equal(codexTrace.usage.cacheField ?? codexTrace.usage.cacheFields[0], "cached_input_tokens");
+  assert.equal(codexTrace.usage.referenceCostUsd > 0, true);
+  assert.equal(existsSync(join(codexChainRun.runDir, "oracle", "run-manifest.json")), true);
+
+  const logged = readFileSync(invocationsLogPath, "utf8")
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  assert.equal(logged.length, 2);
+  assert.equal(logged[0].oraclePresentDuringRun, false);
+  assert.equal(logged[1].oraclePresentDuringRun, false);
+  assert.equal(logged[0].stdinHasSession1, true);
+  assert.equal(logged[1].stdinHasSession2, true);
+  assert.equal(logged[0].argv.includes("--ephemeral"), true);
+  assert.equal(logged[0].argv.includes("--no-read-memories"), true);
+  assert.equal(logged[0].argv.includes("--no-subagents"), true);
+  assert.equal(logged[0].argv.includes("--ignore-user-config"), true);
+  assert.equal(logged[0].argv.includes("--ignore-rules"), true);
+  assert.equal(logged[0].argv.includes("--add-dir"), true);
+
+  const codexScore = scoreV17EqualInfoRun(codexChainRun.runDir);
+  assert.equal(codexScore.verdict, "PASS");
+
+  // 15d. Kimi preset omits `temperature` by default in HTTP request payload
+  const kimiRun = prepareV17EqualInfoRun({
+    instanceId: "V17-NEG1-TRIVIAL-FIX",
+    arm: "treatment0-equal",
+    outDir: join(sentinelRoot, "kimi-run"),
+    repoDir: null,
+    bridgeVariant: "baseline",
+  });
+  const kimiBodies = [];
+  const kimiServer = createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      kimiBodies.push(JSON.parse(Buffer.concat(chunks).toString("utf8")));
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          id: "chatcmpl-kimi-mock",
+          choices: [{ index: 0, finish_reason: "stop", message: { role: "assistant", content: "KIMI_OK" } }],
+          usage: {
+            prompt_tokens: 1000,
+            completion_tokens: 100,
+            total_tokens: 1100,
+            prompt_tokens_details: { cached_tokens: 400 },
+          },
+        }),
+      );
+    });
+  });
+  await new Promise((resolveListen) => kimiServer.listen(0, "127.0.0.1", resolveListen));
+  const kimiAddr = kimiServer.address();
+  assert.ok(kimiAddr && typeof kimiAddr === "object");
+  try {
+    const kimiTrace = await runOpenAiCompatibleAgent({
+      runDir: kimiRun.runDir,
+      provider: "kimi",
+      baseUrl: `http://127.0.0.1:${kimiAddr.port}/v1/chat/completions`,
+      apiKey: "mock-kimi-key",
+      maxTurns: 2,
+      maxTokens: 256,
+      pricing: kimiPricing,
+      perRunUsdCap: 0.35,
+    });
+    assert.equal(kimiBodies.length, 1);
+    assert.equal(kimiBodies[0].model, "kimi-k3.2-flash");
+    assert.equal(Object.prototype.hasOwnProperty.call(kimiBodies[0], "temperature"), false);
+    assert.equal(kimiTrace.usage.cachedTokens, 400);
+    assert.equal(kimiTrace.stopReason, "stop");
+  } finally {
+    await new Promise((resolveClose) => kimiServer.close(resolveClose));
   }
 }
 

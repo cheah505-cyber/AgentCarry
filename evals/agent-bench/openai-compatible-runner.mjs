@@ -61,9 +61,42 @@ export const PROVIDER_PRESETS = {
   deepseek: {
     baseUrl: "https://api.deepseek.com/v1/chat/completions",
     apiKeyEnv: "DEEPSEEK_API_KEY",
-    defaultModel: "deepseek-chat",
+    defaultModel: "deepseek-flash",
+  },
+  kimi: {
+    baseUrl: "https://api.moonshot.cn/v1/chat/completions",
+    apiKeyEnv: "MOONSHOT_API_KEY",
+    apiKeyFallbackEnvs: ["KIMI_API_KEY"],
+    defaultModel: "kimi-k3.2-flash",
+    // Kimi K3.2 Flash runs with reasoning permanently enabled; omit temperature by default.
+    defaultTemperature: null,
   },
 };
+
+function resolvePresetApiKey(preset) {
+  if (!preset) {
+    return process.env.API_KEY ?? process.env.CUSTOM_API_KEY;
+  }
+  if (process.env[preset.apiKeyEnv]) {
+    return process.env[preset.apiKeyEnv];
+  }
+  for (const fallbackEnv of preset.apiKeyFallbackEnvs ?? []) {
+    if (process.env[fallbackEnv]) {
+      return process.env[fallbackEnv];
+    }
+  }
+  return undefined;
+}
+
+function formatPresetApiKeyHint(preset) {
+  if (!preset) {
+    return "API_KEY (or CUSTOM_API_KEY)";
+  }
+  const fallbacks = preset.apiKeyFallbackEnvs ?? [];
+  return fallbacks.length > 0
+    ? `${preset.apiKeyEnv} (or ${fallbacks.join(" / ")})`
+    : preset.apiKeyEnv;
+}
 
 const TOOL_DEFINITIONS = [
   {
@@ -178,7 +211,7 @@ function shellDoubleQuote(value) {
   return `"${String(value).replace(/["\\$`]/g, "\\$&")}"`;
 }
 
-function createAcShim({ shimBinDir, acBinPath }) {
+export function createAcShim({ shimBinDir, acBinPath }) {
   if (process.platform === "win32") {
     const cmdPath = join(shimBinDir, "ac.cmd");
     writeFileSync(
@@ -244,6 +277,8 @@ export function extractProviderUsage(rawUsage) {
   }
 
   const openaiCached = toFiniteNonNegNumber(rawUsage.prompt_tokens_details?.cached_tokens);
+  const responsesCached = toFiniteNonNegNumber(rawUsage.input_tokens_details?.cached_tokens);
+  const codexCached = toFiniteNonNegNumber(rawUsage.cached_input_tokens);
   const deepseekCached = toFiniteNonNegNumber(rawUsage.prompt_cache_hit_tokens);
   const anthropicCached = toFiniteNonNegNumber(rawUsage.cache_read_input_tokens);
   const geminiSnakeCached = toFiniteNonNegNumber(rawUsage.cached_content_token_count);
@@ -275,6 +310,12 @@ export function extractProviderUsage(rawUsage) {
   if (openaiCached !== null) {
     cachedTokens = openaiCached;
     cacheField = "prompt_tokens_details.cached_tokens";
+  } else if (responsesCached !== null) {
+    cachedTokens = responsesCached;
+    cacheField = "input_tokens_details.cached_tokens";
+  } else if (codexCached !== null) {
+    cachedTokens = codexCached;
+    cacheField = "cached_input_tokens";
   } else if (deepseekCached !== null) {
     cachedTokens = deepseekCached;
     cacheField = "prompt_cache_hit_tokens";
@@ -599,7 +640,7 @@ export function computeAcBuildDigest(acBinPath) {
   return computeAcBuildDigestInfo(acBinPath).sha256;
 }
 
-function snapshotDirectoryToMemory(rootDir, baseDir = rootDir, entries = new Map()) {
+export function snapshotDirectoryToMemory(rootDir, baseDir = rootDir, entries = new Map()) {
   for (const entry of readdirSync(rootDir, { withFileTypes: true })) {
     const full = join(rootDir, entry.name);
     if (entry.isDirectory()) {
@@ -611,7 +652,7 @@ function snapshotDirectoryToMemory(rootDir, baseDir = rootDir, entries = new Map
   return entries;
 }
 
-function restoreDirectoryFromMemory(targetDir, entries) {
+export function restoreDirectoryFromMemory(targetDir, entries) {
   rmSync(targetDir, { recursive: true, force: true });
   mkdirSync(targetDir, { recursive: true });
   for (const [relPath, buf] of entries.entries()) {
@@ -621,7 +662,7 @@ function restoreDirectoryFromMemory(targetDir, entries) {
   }
 }
 
-function atomicWriteFile(filePath, content) {
+export function atomicWriteFile(filePath, content) {
   const tmpPath = `${filePath}.${process.pid}.tmp`;
   writeFileSync(tmpPath, content, "utf8");
   renameSync(tmpPath, filePath);
@@ -811,7 +852,7 @@ export async function runOpenAiCompatibleAgent({
   apiKey,
   maxTurns = 16,
   maxTokens = DEFAULT_MAX_TOKENS,
-  temperature = 0,
+  temperature = undefined,
   acBinPath,
   seed,
   hostMode = "none",
@@ -834,8 +875,13 @@ export async function runOpenAiCompatibleAgent({
   const preset = PROVIDER_PRESETS[provider] ?? null;
   const resolvedBaseUrl = baseUrl ?? preset?.baseUrl;
   const resolvedModel = model ?? preset?.defaultModel;
-  const resolvedApiKey =
-    apiKey ?? (preset ? process.env[preset.apiKeyEnv] : (process.env.API_KEY ?? process.env.CUSTOM_API_KEY));
+  const resolvedApiKey = apiKey ?? resolvePresetApiKey(preset);
+  const resolvedTemperature =
+    temperature !== undefined
+      ? temperature
+      : preset && Object.prototype.hasOwnProperty.call(preset, "defaultTemperature")
+        ? preset.defaultTemperature
+        : 0;
 
   if (!resolvedBaseUrl) {
     throw new Error(`Missing --base-url for provider '${provider}'`);
@@ -844,8 +890,9 @@ export async function runOpenAiCompatibleAgent({
     throw new Error(`Missing --model for provider '${provider}'`);
   }
   if (!resolvedApiKey) {
-    const envHint = preset ? preset.apiKeyEnv : "API_KEY (or CUSTOM_API_KEY)";
-    throw new Error(`Missing API key for provider '${provider}'. Set environment variable ${envHint}.`);
+    throw new Error(
+      `Missing API key for provider '${provider}'. Set environment variable ${formatPresetApiKeyHint(preset)}.`,
+    );
   }
   if (!["none", "hook", "bridge"].includes(hostMode)) {
     throw new Error(`Invalid hostMode '${hostMode}'. Expected none|hook|bridge.`);
@@ -1116,7 +1163,7 @@ export async function runOpenAiCompatibleAgent({
         const turn = globalTurn;
         const requestBody = {
           model: resolvedModel,
-          temperature,
+          ...(resolvedTemperature !== null ? { temperature: resolvedTemperature } : {}),
           messages,
           tools: TOOL_DEFINITIONS,
           tool_choice: "auto",
@@ -1449,7 +1496,7 @@ export async function runPromptCacheProbe({
   apiKey,
   turns = 4,
   minPrefixChars = 4800,
-  temperature = 0,
+  temperature = undefined,
   maxTokens = 16,
   acBinPath,
   seed,
@@ -1464,8 +1511,13 @@ export async function runPromptCacheProbe({
   const preset = PROVIDER_PRESETS[provider] ?? null;
   const resolvedBaseUrl = baseUrl ?? preset?.baseUrl;
   const resolvedModel = model ?? preset?.defaultModel;
-  const resolvedApiKey =
-    apiKey ?? (preset ? process.env[preset.apiKeyEnv] : (process.env.API_KEY ?? process.env.CUSTOM_API_KEY));
+  const resolvedApiKey = apiKey ?? resolvePresetApiKey(preset);
+  const resolvedTemperature =
+    temperature !== undefined
+      ? temperature
+      : preset && Object.prototype.hasOwnProperty.call(preset, "defaultTemperature")
+        ? preset.defaultTemperature
+        : 0;
 
   if (!resolvedBaseUrl) {
     throw new Error(`Missing --base-url for provider '${provider}'`);
@@ -1474,10 +1526,10 @@ export async function runPromptCacheProbe({
     throw new Error(`Missing --model for provider '${provider}'`);
   }
   if (!resolvedApiKey) {
-    const envHint = preset ? preset.apiKeyEnv : "API_KEY (or CUSTOM_API_KEY)";
-    throw new Error(`Missing API key for provider '${provider}'. Set environment variable ${envHint}.`);
+    throw new Error(
+      `Missing API key for provider '${provider}'. Set environment variable ${formatPresetApiKeyHint(preset)}.`,
+    );
   }
-
   const resolvedAcBinPath = resolve(acBinPath ?? resolveDefaultAcBinPath());
   const probeRoot = mkdtempSync(join(tmpdir(), "ac-cache-probe-"));
   const repoDir = join(probeRoot, "repo");
@@ -1579,7 +1631,7 @@ export async function runPromptCacheProbe({
         const userContent = `${snap.dynamicSuffix}\n\nReply with exactly OK-${snap.turn}.`;
         const requestBody = {
           model: resolvedModel,
-          temperature,
+          ...(resolvedTemperature !== null ? { temperature: resolvedTemperature } : {}),
           max_tokens: maxTokens,
           messages: [
             { role: "system", content: systemContent },
