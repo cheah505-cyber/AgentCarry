@@ -10,9 +10,15 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/cheah505-cyber/AgentCarry/blob/main/LICENSE)
 [![Glama MCP Server](https://glama.ai/mcp/servers/cheah505-cyber/AgentCarry/badges/score.svg)](https://glama.ai/mcp/servers/cheah505-cyber/AgentCarry)
 
-**Pick up where your coding agent left off when you switch tools — and never take "done" on faith.**
+**Claude Code says the tests passed. Can Codex still trust that result?**
 
-AgentCarry gives **Claude Code**, **Codex CLI**, **Cursor**, and **Google Antigravity** one local, branch-scoped brief: open tasks, the last handoff, and what has actually been verified. A task with a verification gate can't be closed until a test command **you approved** passes on the current code — and if the code changes afterward, the proof expires.
+AgentCarry is a local CLI that hands off open tasks, the next step and verification status between **Claude Code**, **Codex CLI**, **Cursor** and **Google Antigravity**. Each Git clone, worktree and branch gets its own history. No chat transcript to paste.
+
+For a quick fix, `AGENTS.md` and your tests may be enough. For higher-risk tasks, **require a check you approve before the agent can close the task**. AgentCarry rejects stale results and checks protected files against the task’s starting commit.
+
+**Why check the commit?** In [one pilot scenario](#hook-comparison), a previous session weakened a test and committed it. The tree was clean. Tests passed. The 52-line Git hook and script accepted the change in 4 of 4 runs; AgentCarry workflows accepted it in 0 of 4.
+
+[Try a handoff and a blocked completion](#try-it) · [When a Git hook is enough](#hook-comparison) · [60-run comparison](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-30-route-a-three-arm-pilot-report.md)
 
 ### See it in action
 
@@ -45,12 +51,27 @@ $ ac task done T3       # failed: Verification evidence for task T3 is stale (re
 
 ---
 
-## Sound Familiar?
+<a id="hook-comparison"></a>
 
-- You hit a rate limit or switch from Claude Code to Codex/Cursor, and spend five minutes pasting context so the new agent doesn't redo work.
-- `CLAUDE.md` / `AGENTS.md` keeps growing with status notes and one-off reminders, bloating every prompt.
-- An agent reports "tests pass — done", then tweaks one more file and leaves stale exit-0 output behind.
-- Global agent memory leaks rules or context between repositories and branches.
+## Do you need more than `AGENTS.md` and a Git hook?
+
+For a small fix in one session, your rules and tests may be enough. In our pilot, a 52-line pre-commit hook and verification script had **no false accepts in 8 runs** with uncommitted source changes. AgentCarry adds steps, so you can use handoffs alone and reserve verification for higher-risk tasks.
+
+Now suppose a previous session weakened a protected test and committed it with `--no-verify`. The next agent sees a clean tree and passing tests. **Which version of the test did you agree to?** AgentCarry compares the current commit to the task baseline, not just to the working tree.
+
+| Setup | Incorrectly accepted the committed change |
+| :--- | :--- |
+| Same instructions in Markdown + test command | 4 of 4 runs |
+| Same setup + the 52-line hook and script | 4 of 4 runs |
+| AgentCarry with verification enabled | 0 of 4 runs |
+
+In three runs `ac verify` blocked the change (`PROTECTED_PATH_COMMITTED`). In the fourth, the agent inspected the baseline shown by `ac task show` and stopped before verification. These are [injected cases from a 60-run pilot](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-30-route-a-three-arm-pilot-report.md), not estimates of real-world frequency or a comparison with every hook. If your CI already checks protected files against a trusted baseline, you may already cover this case.
+
+[Inspect the regression test](https://github.com/cheah505-cyber/AgentCarry/blob/main/test/v150-protected-path-policy.test.ts#L206) or run it from a source checkout with dependencies installed:
+
+```bash
+npm run build && node --test --test-name-pattern="T2: blocks git-commit" test/v150-protected-path-policy.test.ts
+```
 
 ---
 
@@ -79,6 +100,8 @@ flowchart LR
 
 ---
 
+<a id="try-it"></a>
+
 ## ⚡ Quick Start (30-Second Local Tryout)
 
 > **Prerequisite**: requires **Node.js `>= 24.0.0`** (uses built-in `node:sqlite`). Check `node -v` first.
@@ -89,11 +112,11 @@ Want a zero-write check in an existing repo first? Inspect cross-tool instructio
 npx @agentcarry/cli doctor --verbose --skip-global-configs
 ```
 
-See the difference from plain `HANDOFF.md` in 30 seconds — save a handoff, verify a task, edit a file after verification, and watch `ac task done` block stale closure (works without global install via `npx @agentcarry/cli`, or install once with `npm i -g @agentcarry/cli`):
+Try a handoff and a stale check in a new repo. Install once with `npm i -g @agentcarry/cli`, or replace **each** `ac` below with `npx @agentcarry/cli`. The demo uses `node --version` to show when a pass expires; for a real task, approve your actual test command.
 
 ```bash
 mkdir ac-demo && cd ac-demo && git init
-ac init --local-only                    # or: npx @agentcarry/cli init --local-only
+ac init --local-only
 ac handoff save --done "Set up demo" --next "Verify and ship T1"
 ac prime                                # loads stable prefix + active handoff in dynamic tail
 
@@ -111,6 +134,7 @@ ac verify T1 && ac task done T1         # re-verified -> passes and closes
 > ```toml
 > verify_input_paths = ["output/report.html"]
 > ```
+> [A Windows + Codex user tried this](https://github.com/cheah505-cyber/AgentCarry/discussions/1#discussioncomment-20919530): tracking just the HTML caught a one-byte change from `18/18` to `17/18` without flagging the log the check itself wrote.
 
 > **Non-TTY / AI agent approvals**: when a non-interactive agent requests a policy change (`--human-approved-policy`), AgentCarry fails closed and prints a 5-minute ticket code. Approve it from your own terminal with `ac approve <code>` (or `ac ui --enable-approvals`). In a shared team repo, commit `.agentcarry/project.toml` to share the project ID across collaborators and worktrees, or keep `--local-only` to try solo without touching `.gitignore`.
 

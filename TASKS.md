@@ -7,7 +7,7 @@
 
 ## 活跃队列（Active / Ready）
 
-> 未来 8 周（`240h` / `$50+$40` 两段式授权）执行蓝本见 [docs/roadmap-post-v167.md](docs/roadmap-post-v167.md)（`v3.1` 终稿）。动态状态与审批策略唯一以 AC SQLite（`ac task list --all`）为准。
+> 未来 8 周（`240h` / `$50+$40` 两段式授权）执行蓝本见 [docs/roadmap-post-v167.md](docs/roadmap-post-v167.md)（`v3.1`，含 2026-12-31 工程准入修订）。有可复核证据和验收条件的单项改进可与招募并行；`STAGE1-GATE-01` 用于 Stage 2 选线，不是所有开发的前置任务。动态状态与审批策略唯一以 AC SQLite（`ac task list --all`）为准。
 
 - [x] **`LAUNCH-V167-01`** | status: `done` | priority: `P0` | [Stage 0 · 绿轨] 翻新 `docs/launch/v1.6-launch-kit.md`（同步 `@1.6.7`/`323` tests/3-OS 100k 基线、诚实 `doctor --verbose` 第二 CTA 与边界）并产出 Discussions #1 征集帖
 - [x] **`UX-HELP-TIER-01`** | status: `done` | priority: `P1` | [Stage 0 · 黄轨] 仅面向人类的 `--help` 与 `README` 分层（`approve` 标为人类 TTY 专用门、主推 CLI-first/MCP opt-in，冻结 Bridge/`SKILL.md` 基线）

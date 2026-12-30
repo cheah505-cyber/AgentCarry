@@ -10,9 +10,15 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/cheah505-cyber/AgentCarry/blob/main/LICENSE)
 [![Glama MCP Server](https://glama.ai/mcp/servers/cheah505-cyber/AgentCarry/badges/score.svg)](https://glama.ai/mcp/servers/cheah505-cyber/AgentCarry)
 
-**换工具、开新会话，AI 编程助手接着上次继续——而“做完了”必须真的过了测试。**
+**Claude Code 说测试通过了。换到 Codex 接手时，这个结果还算数吗？**
 
-AgentCarry 给 **Claude Code**、**Codex CLI**、**Cursor** 和 **Google Antigravity** 同一份按仓库、worktree 和分支隔离的本地简报：进行中的任务、上一棒留下的交接、以及哪些内容已通过验证。启用验收门禁的任务，只有在**你批准的测试命令**于当前代码上跑通后才能结单；验收后再改代码，旧证明自动失效。
+AgentCarry 是一个本地命令行工具，让 **Claude Code**、**Codex CLI**、**Cursor** 和 **Google Antigravity** 共享待办、下一步和验收状态，不用复制聊天记录。每个 Git 克隆、工作树和分支的记录彼此隔离。
+
+小改动用 `AGENTS.md` 和现有测试往往就够了。高风险任务可以要求**跑通你批准的检查才能结单**。AgentCarry 会拒绝过期的验收结果，还会对照任务开始时的提交检查受保护文件。
+
+**为什么要对照起始提交？** 在[一组对照实验](#hook-comparison)中，我们模拟上一轮助手放宽测试断言并提交。工作区干净，测试全绿。52 行 Git 钩子和脚本在 4 次试验中全部误放行，使用 AgentCarry 的 4 次试验均未误放行。
+
+[动手试一次交接和拦截](#try-it) · [什么时候 Git Hook 就够了？](#hook-comparison) · [60 次对照实验](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-30-route-a-three-arm-pilot-report.md)
 
 ### 实际工作流一览
 
@@ -45,12 +51,27 @@ $ ac task done T3       # failed: Verification evidence for task T3 is stale（�
 
 ---
 
-## 听起来很熟悉？
+<a id="hook-comparison"></a>
 
-- 额度用完或从 Claude Code 切到 Codex / Cursor，每次都得复制粘贴五分钟背景，否则新助手重新摸索甚至重复干活。
-- `CLAUDE.md` / `AGENTS.md` 里越堆越多临时进度和备忘，上下文越来越重，还不断破坏提示词前缀稳定。
-- AI 嘴上说“测试通过，改完了”，结果测完又改了代码，把过期的退出码 `0` 当成验收通过。
-- 全局记忆在不同仓库或不同分支之间串味，甚至混入密钥或未受信任的外部文本。
+## 已经有 `AGENTS.md` 和 Git Hook，还需要 AgentCarry 吗？
+
+单次会话里的小改动，现有规则和测试往往就够了。在我们的实验中，合计 52 行的 pre-commit 钩子和验收脚本，在 **8 次未提交源码变动中没有一次错误放行**。验收会增加操作步骤，你可以平时只用交接，遇到高风险任务再启用验收。
+
+换个场景：上一轮把受保护测试的断言放宽了，还用 `--no-verify` 提交了。接手的助手看到工作区干净，重跑测试也能通过。**现在跑的还是你当初认可的那份测试吗？** AgentCarry 会比较任务开始时和当前提交中的受保护文件，而不只看工作区还有没有未提交的改动。
+
+| 对照方案 | 错误放行这次已提交改动的次数 |
+| :--- | :--- |
+| Markdown 写明相同规则和交接信息，提供测试命令 | 4 / 4 |
+| 同上，另加 52 行钩子和脚本 | 4 / 4 |
+| AgentCarry 启用验收 | 0 / 4 |
+
+其中 3 次由 `ac verify` 拦截（`PROTECTED_PATH_COMMITTED`），另 1 次是助手根据 `ac task show` 显示的起始提交自行查出差异，在验收前停下。这是 [60 次对照实验](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-30-route-a-three-arm-pilot-report.md) 中人为设置的场景，不能推算真实事故频率，也不代表所有钩子都会漏检。如果你的 CI 已经对照可信基线检查受保护文件，可能已覆盖这个场景。
+
+[查看回归测试](https://github.com/cheah505-cyber/AgentCarry/blob/main/test/v150-protected-path-policy.test.ts#L206)，或在已安装依赖的 AgentCarry 源码仓库中运行：
+
+```bash
+npm run build && node --test --test-name-pattern="T2: blocks git-commit" test/v150-protected-path-policy.test.ts
+```
 
 ---
 
@@ -79,6 +100,8 @@ flowchart LR
 
 ---
 
+<a id="try-it"></a>
+
 ## ⚡ 快速开始（30 秒本地试跑）
 
 > **前置条件**：需要 **Node.js `>= 24.0.0`**（依赖内置 `node:sqlite`），请先确认 `node -v`。
@@ -89,11 +112,11 @@ flowchart LR
 npx @agentcarry/cli doctor --verbose --skip-global-configs
 ```
 
-30 秒直接看清它和普通 `HANDOFF.md` 的区别——保存交接、跑通验收，然后验后改一行文件，亲眼看到 `ac task done` 拒签过期证明（可用 `npx @agentcarry/cli` 免全局安装体验，或执行一次 `npm i -g @agentcarry/cli`）：
+在新仓库里试一次交接，再看验收后改文件会发生什么。可以用 `npm i -g @agentcarry/cli` 全局安装，也可以把下方**每个** `ac` 换成 `npx @agentcarry/cli`。这里用 `node --version` 演示验收结果何时失效；实际任务请批准真正的测试命令。
 
 ```bash
 mkdir ac-demo && cd ac-demo && git init
-ac init --local-only                    # 或免全局安装：npx @agentcarry/cli init --local-only
+ac init --local-only
 ac handoff save --done "初始化示例仓库" --next "验收并结单 T1"
 ac prime                                # 输出稳定静态前缀 + 动态尾活跃交接
 
@@ -111,6 +134,7 @@ ac verify T1 && ac task done T1         # 重验通过 -> 正常结单
 > ```toml
 > verify_input_paths = ["output/report.html"]
 > ```
+> [一位 Windows + Codex 用户实测](https://github.com/cheah505-cyber/AgentCarry/discussions/1#discussioncomment-20919530)：只跟踪 HTML，就能发现 `18/18` 变成 `17/18` 这一字节的改动，又不会把检查程序自己写的日志误判为报告变动。
 
 > **非交互终端 / AI 审批指引**：当非交互 Agent 请求策略变更（`--human-approved-policy`）时，AgentCarry 会 fail-closed 并打印 5 分钟审批票据码；你只需在自己的终端执行 `ac approve <code>`（或开 `ac ui --enable-approvals`）批准即可。团队共享仓库可提交 `.agentcarry/project.toml` 共享项目 ID，个人独行试用保持 `--local-only` 即可零侵入、不改 `.gitignore`。
 
