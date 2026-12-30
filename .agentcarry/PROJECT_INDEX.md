@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=276143e1583ab35e48dd27b5beb7b8a231021c68e9cba3e1a88be99bc7a101d9 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=e3c4caf8a7619ec5c2e8880d960979b4dce405ab60b2a24351ab98f7e950b698 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -15,7 +15,6 @@
 - source_revision: `project:1, scope:1`
 
 ## 2. Active Focus
-- [ready][P0] `EVAL-CROSS-VENDOR-01` Stage 1: Run Phase-1 USD 50 (stop USD 45) Batch 0 (USD 8) + Batch 1 (USD 32) OpenAI/DeepSeek equal-info evals and publish 5-column report
 - [ready][P0] `STAGE1-GATE-01` Stage 1: Synthesize 8-12 external trials (user-baseline) and cross-vendor evals into Stage 1 Decision Card and pick sole Stage 2 track (P-A/B/C/D)
 
 ## 3. Suspended Watchlist
@@ -23,8 +22,8 @@
 - [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_d7729832-674a-401b-8379-8513021c956f` (from: `cli:local`)
-- next_first_action: Approve REPLAY-AUDIT-01 async ticket to verify/close it (completing Stage 0 4/4), then start Stage 1 external outreach & Batch 0/1 ($50 phase-1 auth).
+- handoff_id: `hoff_b9c5dea7-8775-4142-9281-45888bd467c9` (from: `cli:local`)
+- next_first_action: Continue Stage 1: (1) execute growth launches from docs/launch/v1.6-launch-kit.md and Discussions #1 (guard 12h/wk), (2) when ready with DEEPSEEK_API_KEY / MOONSHOT_API_KEY and Phase-1 cash approval, claim EVAL-CROSS-VENDOR-01 and run DeepSeek deepseek-flash + Kimi kimi-k3.2-flash Batch 0/1 API suites to complete cross-vendor report (Gemini available for Week-4+ Stage 2 continuity).
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`

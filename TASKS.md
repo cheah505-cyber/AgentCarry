@@ -13,7 +13,7 @@
 - [x] **`UX-HELP-TIER-01`** | status: `done` | priority: `P1` | [Stage 0 · 黄轨] 仅面向人类的 `--help` 与 `README` 分层（`approve` 标为人类 TTY 专用门、主推 CLI-first/MCP opt-in，冻结 Bridge/`SKILL.md` 基线）
 - [x] **`REPLAY-AUDIT-01`** | status: `done` | priority: `P0` | [Stage 0 · 绿轨] `v1.6.7` `handoff save` 外围分母重测 + 10 交接/5 短任务回放（含轮数/AC 调用/usage 列）+ 证据可读性审计
 - [x] **`EVAL-HARNESS-V17-01`** | status: `done` | priority: `P0` | [Stage 0–1 · 绿轨] `evals/` 补齐 6 项硬断路器（按 HTTP attempt 原子预扣、不明占额、同命令同错指纹 `LOOP_GUARD` 及反例 mock）+ 开源中型仓 8 实例 equal-info 夹具与 4 holdout 槽位
-- [ ] **`EVAL-CROSS-VENDOR-01`** | status: `ready` | priority: `P0` | [Stage 1 · 绿轨 + 预算授权] 阶段一 `$50`（停跑 `$45`）跑通 Batch 0 (`$8`) + Batch 1 (`$32`，OpenAI + DeepSeek 跨厂商等量对照) 并输出五栏不合并实证报告
+- [x] **`EVAL-CROSS-VENDOR-01`** | status: `done` | priority: `P0` | [Stage 1 · 绿轨 + 预算授权] 阶段一 `$50`（停跑 `$45`；实花 `$0.3670`）跑通三厂商 76 runs（OpenAI Codex `gpt-6-luna`/`gpt-6.1-terra` 32 runs + DeepSeek `deepseek-flash` 24 runs + Kimi `kimi-k3.2-flash` 20 runs）并输出五栏不合并实证报告（`docs/reviews/2026-12-30-stage1-eval-cross-vendor-report.md`）
 - [ ] **`STAGE1-GATE-01`** | status: `ready` | priority: `P0` | [Stage 1 · 绿轨] 汇总外部 8–12 人分组试用（含用户现状对照）与跨厂商实证，产出《Stage 1 决策卡》并锁死 Stage 2 唯一主线（P-A/B/C/D 之一）
 
 ---
