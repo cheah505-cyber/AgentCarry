@@ -1466,10 +1466,57 @@ describe("AC-006 scoped handoff, task state machine, and content-bound ac verify
     assert.equal(doneIso.code, 0, doneIso.stderr);
   });
 
+  it("shows approved paths on a fresh CLI claim without changing plain claims, replays or JSON", () => {
+    const root = createTempDir("ac-claim-policy-");
+    const cwd = join(root, "repo");
+    const homeDir = join(root, "home");
+    initGitRepo(cwd);
+    core.initProject({ cwd, homeDir, slug: "claim-policy" });
+    const scope = ["--cwd", cwd, "--home", homeDir];
+    const add = (id: string, paths: string[]) => {
+      const result = captureCli([
+        "task", "add", "Check policy", "--id", id, "--acceptance", "npm test",
+        ...paths.flatMap((path) => ["--allow-protected-path", path]),
+        "--human-approved-policy", ...scope,
+      ], { approveHumanPolicy: true });
+      assert.equal(result.code, 0, result.stderr);
+    };
+
+    add("T1", ["test/app.test.js"]);
+    // The expected revision is part of the request fingerprint, including on replay.
+    const args = ["task", "claim", "T1", "--expected-revision", "1", "--idempotency-key", "claim-t1", ...scope];
+    const claim = captureCli(args);
+    assert.equal(claim.code, 0, claim.stderr);
+    assert.match(claim.stdout, /Allowed Protected Paths: "test\/app\.test\.js"/);
+    assert.match(claim.stdout, /ac verify T1 without --allow-protected-path/);
+    const replay = captureCli(args);
+    assert.equal(replay.code, 0, replay.stderr);
+    assert.match(replay.stdout, /replayed=true\)\n$/);
+
+    add("T2", []);
+    const plain = captureCli(["task", "claim", "T2", ...scope]);
+    assert.equal(plain.code, 0, plain.stderr);
+    assert.match(plain.stdout, /^Task T2 -> in_progress \(rev=2, replayed=false\)\n$/);
+
+    add("T3", ["test/app.test.js"]);
+    const json = captureCli(["task", "claim", "T3", "--json", ...scope]);
+    assert.equal(json.code, 0, json.stderr);
+    assert.deepEqual(JSON.parse(json.stdout).record.allowedProtectedPaths, ["test/app.test.js"]);
+
+    add("T4", ["test/a.test.js", "test/b.test.js", "test/c.test.js", "test/d.test.js"]);
+    const many = captureCli(["task", "claim", "T4", ...scope]);
+    assert.equal(many.code, 0, many.stderr);
+    assert.match(many.stdout, /4 paths; see ac task show T4/);
+    assert.doesNotMatch(many.stdout, /test\/d\.test\.js/);
+  });
+
   it("gives a direct policy hint when --allow-protected-path is mistakenly passed to ac verify", () => {
     const res1 = captureCli(["verify", "T1", "--allow-protected-path", "test/app.test.js"]);
     assert.equal(res1.code, 2);
     assert.match(res1.stderr, /"ac verify" does not accept --allow-protected-path/);
+    assert.match(res1.stderr, /ac task show <taskId>/);
+    assert.match(res1.stderr, /ac verify <taskId> without the flag/);
+    assert.doesNotMatch(res1.stderr, /test\/app\.test\.js/);
     assert.match(res1.stderr, /ac task set-policy <taskId>/);
     assert.match(res1.stderr, /"ac task add"/);
 

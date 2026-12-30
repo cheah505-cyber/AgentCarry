@@ -32,6 +32,7 @@ import {
   verifyScopedTask,
   type BoundScopeResolution,
   type TaskPriority,
+  type TaskRecord,
   type TaskStatus,
 } from "../../core/index.js";
 import {
@@ -658,7 +659,11 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
       )
     ) {
       io.stderr(
-        `"ac verify" does not accept --allow-protected-path.\nHint: pre-authorize exact protected test/config paths on the task policy instead:\n  ac task set-policy <taskId> --acceptance "<cmd>" --allow-protected-path <path> --human-approved-policy\n(or pass --allow-protected-path <path> to "ac task add").\n`,
+        `"ac verify" does not accept --allow-protected-path.\n` +
+          `Check ac task show <taskId>. If the path is already approved, run ac verify <taskId> without the flag.\n` +
+          `Otherwise, request human approval for the exact test/config path on the task policy:\n` +
+          `  ac task set-policy <taskId> --acceptance "<cmd>" --allow-protected-path <path> --human-approved-policy\n` +
+          `(or pass --allow-protected-path <path> to "ac task add").\n`,
       );
       return 2;
     }
@@ -910,6 +915,19 @@ function boundedEditDistance(a: string, b: string): number {
     prev = curr;
   }
   return prev[b.length]!;
+}
+
+function formatTaskTransition(sub: string, task: TaskRecord, replayed: boolean): string {
+  const line = `Task ${task.taskId} -> ${task.status} (rev=${task.revision}, replayed=${replayed})\n`;
+  const paths = task.allowedProtectedPaths;
+  // An idempotent replay may describe a superseded policy.
+  if (sub !== "claim" || replayed || paths.length === 0) return line;
+
+  const id = /^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$/.test(task.taskId) ? task.taskId : "<taskId>";
+  const summary = paths.length > 3
+    ? `${paths.length} paths; see ac task show ${id}`
+    : paths.map((path) => JSON.stringify(sanitizeTerminalInline(path))).join(", ");
+  return `${line}  Allowed Protected Paths: ${summary}\n  Run ac verify ${id} without --allow-protected-path.\n`;
 }
 
 export function handleTaskCommand(args: readonly string[], io: CliIo): number {
@@ -1939,9 +1957,7 @@ export function handleTaskCommand(args: readonly string[], io: CliIo): number {
       if (parsed.values.json) {
         io.stdout(`${JSON.stringify(result, null, 2)}\n`);
       } else {
-        io.stdout(
-          `Task ${result.record.taskId} -> ${result.record.status} (rev=${result.record.revision}, replayed=${result.replayed})\n`,
-        );
+        io.stdout(formatTaskTransition(sub, result.record, result.replayed));
       }
       return 0;
     } catch (error) {
