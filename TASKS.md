@@ -22,6 +22,12 @@
 
 - [ ] **`AC-014`** | status: `suspended` | priority: `P1` | `[Phase 3]` AgentCarry Pro E2EE 云同步（Event Log 加密增量 Relay + 按实体分治冲突）与订阅支付闭环
   - **唤醒条件（满足任一）**：GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需。
+- [ ] **`TASK-REOPEN-01`** | status: `suspended` | priority: `P2` | 保留已 `done` 任务原 pass 证据不可变，新增面向 `HEAD` 复检 / `ac task reopen` 路径（来源：`u/magoo0707` + Terra `A1` 自证，见 [2026-12-31 反馈归档](docs/reviews/2026-12-31-community-feedback-synthesis.md)）
+  - **唤醒条件**：`STAGE1-GATE-01` 进入 Stage 2，或 ≥2 位外部试用者遇到 done 后漂移需重验。
+- [ ] **`UX-POLICY-SURFACE-01`** | status: `suspended` | priority: `P2` | 在 `ac task claim`/`show` 前置展示已批准受保护路径白名单，并纳入 Stage 2 推理模型合轮消融评估（来源：`V17-H2` + `u/Skorupinski_Jomii` + 掘金 `AI福利情报局`，见 [2026-12-31 反馈归档](docs/reviews/2026-12-31-community-feedback-synthesis.md)）
+  - **唤醒条件**：Stage 2 选中 P-B 减摩擦主线，或外部试用复现试错命令/推理回合摩擦。
+- [ ] **`HOST-BREADCRUMB-01`** | status: `suspended` | priority: `P3` | 进程中断/强杀兜底的“未验证恢复面包屑（`UNVERIFIED_BREADCRUMB`）”，以标签与已验证状态严格解耦（来源：`u/AlbedoOfMissouri`，见 [2026-12-31 反馈归档](docs/reviews/2026-12-31-community-feedback-synthesis.md)）
+  - **唤醒条件**：Stage 2 选中 P-C 宿主集成深化，或 ≥2 位真实用户反馈强杀丢 handoff。
 - [ ] **`SEC-CUSTOM-RULES-01`** | status: `suspended` | priority: `P3` | 本地自定义敏感词/内部 Token 拦截规则（复用 `secret-scanner`，不做 LLM 代理）
   - **唤醒条件**：真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求。
 
