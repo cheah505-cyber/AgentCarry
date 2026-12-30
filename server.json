@@ -7,12 +7,12 @@
     "url": "https://github.com/cheah505-cyber/AgentCarry",
     "source": "github"
   },
-  "version": "1.6.7",
+  "version": "1.6.8",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@agentcarry/cli",
-      "version": "1.6.7",
+      "version": "1.6.8",
       "transport": {
         "type": "stdio"
       },

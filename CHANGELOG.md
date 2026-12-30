@@ -2,6 +2,15 @@
 
 All notable changes to `@agentcarry/cli` are documented in this file.
 
+## [1.6.8] - 2026-12-30
+
+- **CLI Usability & Error-Recovery Fixes (`ac handoff save`, `ac verify`)**:
+  - Normalized leading-dash prose values (e.g., bullet lists starting with `- `) for `ac handoff save` flags (`--done`, `--next`, `--questions`, `--blockers`, `--lesson`) while keeping missing-value and unknown-flag checks fail-closed.
+  - Added a direct policy-command hint when `--allow-protected-path` is mistakenly passed to `ac verify`, pointing callers straight to `ac task set-policy` / `ac task add` to eliminate wasted help-lookup turns.
+- **Official MCP Registry Packaging & Bilingual Quick-Start Refresh**:
+  - Added `"mcpName": "io.github.cheah505-cyber/agentcarry"` in `package.json` and root `server.json` (`2025-12-11/server.schema.json`) for Official MCP Registry (`registry.modelcontextprotocol.io`) publishing and downstream PulseMCP sync.
+  - Updated bilingual `README.md` / `README.zh-CN.md` to clear stale `v1.5.0` platform status labels, surface `Node.js >= 24.0.0` and non-TTY approval guidance up front, upgrade the 30-second Quick Start to demonstrate live post-verify stale blocking (`ac verify` -> edit -> `ac task done` blocked), and document honest simple-task & reasoning-model cost bounds from the 76-run cross-vendor `eslint` evaluation.
+
 ## [1.6.7] - 2026-12-30
 
 - **Strictly Read-Only Backup Listing & Doctor State Health (`ac backup list`, `ac doctor --verbose`, `ac ui`, Zero Schema Migration)**:

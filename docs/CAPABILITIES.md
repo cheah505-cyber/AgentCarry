@@ -1,14 +1,14 @@
-# AgentCarry Complete Capabilities Guide (`v1.6.7`)
+# AgentCarry Complete Capabilities Guide (`v1.6.8`)
 
 <p>
   <strong>English</strong> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/CAPABILITIES.zh-CN.md">简体中文</a> | <a href="https://github.com/cheah505-cyber/AgentCarry/blob/main/README.md">Back to README</a>
 </p>
 
-> This guide covers AgentCarry `v1.6.7` (`Schema v10`, Node.js `>= 24.0.0`), building on the `v1.5.0`–`v1.6.6` releases. Features still under consideration are listed separately in the roadmap.
+> This guide covers AgentCarry `v1.6.8` (`Schema v10`, Node.js `>= 24.0.0`), building on the `v1.5.0`–`v1.6.7` releases. Features still under consideration are listed separately in the roadmap.
 
 ---
 
-## 1. Seven Core Capability Pillars (Implemented through `v1.6.7`)
+## 1. Seven Core Capability Pillars (Implemented through `v1.6.8`)
 
 ### 1.1 Cross-Tool, Cross-Session & Post-Compaction Continuity
 Switch between Tier 1 live-signed-off hosts (**Claude Code**, **Codex CLI**, **Cursor CLI**, **Google Antigravity**, **OpenCode**, **OMP**, **Pi**, **Hermes Agent**, **OpenClaw**), Tier 2 isolated-binary-verified hosts (**Gemini CLI**, **GitHub Copilot CLI**), or Tier 3 probe-only/standards integrations (**Grok Build**, **Zcode**) without copy-pasting chat history. On **Claude Code**, configuring the `SessionStart` hook (`startup|resume|compact|clear|fork`) re-primes automatically across session start, resume, compaction, `/clear`, and `fork`—and surfaces a single-line reminder when an unbound worktree contains `.agentcarry/project.toml` while staying silent (`suppressOutput: true`) where no manifest exists.
@@ -85,7 +85,7 @@ Inspect verification attempts, read-only history, governance events, and workspa
 
 ### 1.7 Vendor-Neutral, Local-First Architecture
 - **One npm package (`@agentcarry/cli`)** on **Node.js `>= 24.0.0`** using built-in `node:sqlite` (no native C++ build toolchain, no Docker, no vector database, no background daemon, no LLM API keys).
-- **Platform verification**: `v1.5.0`–`v1.6.7` verified across Linux, macOS, and Windows in GitHub Actions CI (Node 24; 3-OS PASS) and Step 7 real-model `four-cell --strict` PASS (48 runs, 0/16 regressions).
+- **Platform verification**: `v1.5.0`–`v1.6.8` verified across Linux, macOS, and Windows in GitHub Actions CI (Node 24; 3-OS PASS) and Step 7 real-model `four-cell --strict` PASS (48 runs, 0/16 regressions).
 - **Tiered host integration (`ac setup` + `ac adapter`)**: Read-only stdout snippet generators (`ac adapter`), `SKILL.md` for Agent Skills hosts, reversible managed pointer bridges for existing secondary host instruction files (`CLAUDE.md`, `GEMINI.md`, `.github/copilot-instructions.md`, `.windsurfrules`, `.clinerules`), and audited opt-in `ac setup --apply --global` across 7 auto-write hosts (`grok-build` intentionally probe-only).
 
 ---
@@ -94,7 +94,7 @@ Inspect verification attempts, read-only history, governance events, and workspa
 
 > Code-enforced guarantees apply to supported AgentCarry entrypoints and their documented inputs. They do not establish an OS sandbox, cryptographic human authentication, or control over what an agent says or does outside those entrypoints.
 
-| Capability / Risk | Enforcement Layer | Current Guarantee (`v1.6.7`) |
+| Capability / Risk | Enforcement Layer | Current Guarantee (`v1.6.8`) |
 | :--- | :--- | :--- |
 | Scope isolation across repos, worktrees & branches | **Code-enforced** | Tasks and handoffs are isolated by `(clone, worktree, branch)`; approved L1 and path-scoped L2 rules are shared within the project. MCP rejects `project_id`/`scope_id`/`cwd`, fails closed on mid-session drift, and enters explicit read-only Standby when uninitialized. |
 | Blocking unverified, post-edit, or committed-tampered `ac task done` | **Code-enforced** | At verification and closure, AgentCarry rechecks worktree, baseline-to-`HEAD` committed diffs (`GIT_NO_REPLACE_OBJECTS=1`), and command digests; missing, dirty-protected (`PROTECTED_PATH_DIRTY`), committed-protected (`PROTECTED_PATH_COMMITTED`), or stale evidence blocks closure and logs rejection events (recording failures reported explicitly). |
@@ -122,7 +122,7 @@ Inspect verification attempts, read-only history, governance events, and workspa
 
 ## 4. Roadmap (Under Consideration)
 
-*Shipped in `v1.6.0`–`v1.6.7`:* `Schema v9` async approval ticket queue, cross-project TTY-gated `ac approvals watch --all --dialog`, `ac approvals wait`, & local Web UI approvals (`M1`), `Schema v10` deterministic interrupt recovery snapshot & Claude checkpoint hooks (`M2`), minimal safe `ac restore` with `.ac-restore.lock` and canonical table DDL/FK verification (`M3`), `ac init --local-only` & `ac setup --profile minimal|repo` (`M4`), 6/6 reverse mutation negative tests & expanded secret scanner (`M5`), CLI/MCP `handoff save` CAS guard (`HANDOFF-CAS-01`), Pi package extension (`PI-PACKAGE-01`), `ac prime` dynamic-tail `pending_approvals` + low-noise `ac doctor` info checks (`v1.6.1`), MCP standby/active 7-tool metadata parity (`v1.6.2`), 150k+ scale snapshot hardening + Monorepo `M5+L1/L4+SP1` closure policy anchoring (`v1.6.3`), hardened multi-host `ac doctor` rule-source inventory + read-only `ac stats`/`ac ui` verification duration & approval stats + 3-OS latency benchmark baseline (`v1.6.4`), reversible pointer bridges for existing secondary host rule files + read-only verification first-pass quality & exhaustive rejection buckets + `ac ui` rule-sources panel (`v1.6.5`), `128 KiB` post-merge/compact-uninstall guards + `ac doctor` runtime/`--verbose` rule inventory + actionable `ac setup` summaries + direct-API prompt-cache telemetry & `cache-probe` CLI + 10k/100k large-repo latency baselines (`v1.6.6`), and `noUnusedLocals` dead-code cleanup + clean Web UI `413 + Connection: close` + zero-SQLite `ac backup list` & `doctor`/`ui` `stateHealth` + bounded exact-cancel error-stream reads + Node 24 `@v7` CI hardening (`v1.6.7`).
+*Shipped in `v1.6.0`–`v1.6.8`:* `Schema v9` async approval ticket queue, cross-project TTY-gated `ac approvals watch --all --dialog`, `ac approvals wait`, & local Web UI approvals (`M1`), `Schema v10` deterministic interrupt recovery snapshot & Claude checkpoint hooks (`M2`), minimal safe `ac restore` with `.ac-restore.lock` and canonical table DDL/FK verification (`M3`), `ac init --local-only` & `ac setup --profile minimal|repo` (`M4`), 6/6 reverse mutation negative tests & expanded secret scanner (`M5`), CLI/MCP `handoff save` CAS guard (`HANDOFF-CAS-01`), Pi package extension (`PI-PACKAGE-01`), `ac prime` dynamic-tail `pending_approvals` + low-noise `ac doctor` info checks (`v1.6.1`), MCP standby/active 7-tool metadata parity (`v1.6.2`), 150k+ scale snapshot hardening + Monorepo `M5+L1/L4+SP1` closure policy anchoring (`v1.6.3`), hardened multi-host `ac doctor` rule-source inventory + read-only `ac stats`/`ac ui` verification duration & approval stats + 3-OS latency benchmark baseline (`v1.6.4`), reversible pointer bridges for existing secondary host rule files + read-only verification first-pass quality & exhaustive rejection buckets + `ac ui` rule-sources panel (`v1.6.5`), `128 KiB` post-merge/compact-uninstall guards + `ac doctor` runtime/`--verbose` rule inventory + actionable `ac setup` summaries + direct-API prompt-cache telemetry & `cache-probe` CLI + 10k/100k large-repo latency baselines (`v1.6.6`), and `noUnusedLocals` dead-code cleanup + clean Web UI `413 + Connection: close` + zero-SQLite `ac backup list` & `doctor`/`ui` `stateHealth` + bounded exact-cancel error-stream reads + Node 24 `@v7` CI hardening (`v1.6.8`).
 
 *Still under consideration — not yet implemented on `main`:*
 
