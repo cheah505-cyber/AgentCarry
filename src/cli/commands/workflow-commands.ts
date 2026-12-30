@@ -238,6 +238,87 @@ Common Options:
   -h, --help               Show task help
 `;
 
+const HANDOFF_SAVE_ALLOWED_LONG_OPTIONS = [
+  "--done",
+  "--next",
+  "--task",
+  "--questions",
+  "--blockers",
+  "--lesson",
+  "--expected-handoff-id",
+  "--actor-id",
+  "--idempotency-key",
+  "--cwd",
+  "--home",
+  "--json",
+  "--help",
+] as const;
+
+const HANDOFF_SAVE_KNOWN_FLAGS = new Set<string>([
+  "-h",
+  "--",
+  ...HANDOFF_SAVE_ALLOWED_LONG_OPTIONS,
+]);
+
+const HANDOFF_SAVE_PROSE_FLAGS = new Set<string>([
+  "--done",
+  "--next",
+  "--questions",
+  "--blockers",
+  "--lesson",
+]);
+
+const HANDOFF_SAVE_STRING_FLAGS = new Set<string>([
+  "--done",
+  "--next",
+  "--task",
+  "--questions",
+  "--blockers",
+  "--lesson",
+  "--expected-handoff-id",
+  "--actor-id",
+  "--idempotency-key",
+  "--cwd",
+  "--home",
+]);
+
+/**
+ * Normalizes leading-dash prose values (e.g. `--done "- Item 1\n- Item 2"`) to
+ * `--flag=<value>` so `node:util` `parseArgs` does not misparse Markdown bullets
+ * or dash-prefixed text as unknown short flags. Known option flags and `--`
+ * remain untouched so missing option values still fail closed.
+ */
+function normalizeHandoffSaveArgs(args: readonly string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i]!;
+    if (arg === "--") {
+      out.push(...args.slice(i));
+      break;
+    }
+    if (HANDOFF_SAVE_STRING_FLAGS.has(arg) && i + 1 < args.length) {
+      const next = args[i + 1]!;
+      const nextFlagName = next.includes("=") ? next.slice(0, next.indexOf("=")) : next;
+      if (
+        HANDOFF_SAVE_PROSE_FLAGS.has(arg) &&
+        next.startsWith("-") &&
+        !HANDOFF_SAVE_KNOWN_FLAGS.has(nextFlagName)
+      ) {
+        out.push(`${arg}=${next}`);
+        i += 1;
+        continue;
+      }
+      if (!next.startsWith("-")) {
+        out.push(arg, next);
+        i += 1;
+        continue;
+      }
+    }
+    out.push(arg);
+  }
+  return out;
+}
+
 export function handleHandoffCommand(args: readonly string[], io: CliIo): number {
   const [sub, ...rest] = args;
   if (!sub || sub === "-h" || sub === "--help" || sub === "help") {
@@ -358,7 +439,7 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
     let parsed: ReturnType<typeof parseArgs>;
     try {
       parsed = parseArgs({
-        args: [...rest],
+        args: normalizeHandoffSaveArgs(rest),
         allowPositionals: false,
         options: {
           done: { type: "string" },
@@ -379,21 +460,7 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
     } catch (error) {
       const errCode = (error as { code?: unknown } | null)?.code;
       const errMsg = error instanceof Error ? error.message : "";
-      const allowedLongOptions = [
-        "--done",
-        "--next",
-        "--task",
-        "--questions",
-        "--blockers",
-        "--lesson",
-        "--expected-handoff-id",
-        "--actor-id",
-        "--idempotency-key",
-        "--cwd",
-        "--home",
-        "--json",
-        "--help",
-      ];
+      const allowedLongOptions = HANDOFF_SAVE_ALLOWED_LONG_OPTIONS;
       const knownConfusedAliases = new Set([
         "--open-questions",
         "--done-summary",

@@ -154,6 +154,160 @@ describe("AC-006 scoped handoff, task state machine, and content-bound ac verify
     assert.match(oversized.stderr, /breakdown: done=\d+, next=\d+/);
   });
 
+  it("accepts leading-dash prose values in ac handoff save while keeping missing-value and unknown-flag checks fail-closed", () => {
+    const root = createTempDir("ac-hoff-dash-");
+    const repoDir = join(root, "repo");
+    const homeDir = join(root, "home");
+
+    initGitRepo(repoDir, "main");
+    assert.equal(
+      captureCli(["init", "--cwd", repoDir, "--home", homeDir, "--slug", "hoff-dash"]).code,
+      0,
+    );
+
+    // 1. Space-separated Markdown bullets, leading dashes, and `=` inside prose all succeed
+    const saved = captureCli([
+      "handoff",
+      "save",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+      "--done",
+      "- Item 1\n- Item 2 (k=v)",
+      "--next",
+      "--verify check on main",
+      "--blockers",
+      "- Waiting on review",
+      "--questions",
+      "- Keep legacy flag?",
+      "--lesson",
+      "- Always run npm test before handoff",
+      "--lesson",
+      "- Never echo raw tokens",
+      "--json",
+    ]);
+    assert.equal(saved.code, 0, saved.stderr);
+    const parsed = JSON.parse(saved.stdout) as {
+      record: {
+        doneSummary: string;
+        nextFirstAction: string;
+        blockers: string | null;
+        openQuestions: string | null;
+      };
+      lessons: Array<{ entryId: string }>;
+    };
+    assert.equal(parsed.record.doneSummary, "- Item 1\n- Item 2 (k=v)");
+    assert.equal(parsed.record.nextFirstAction, "--verify check on main");
+    assert.equal(parsed.record.blockers, "- Waiting on review");
+    assert.equal(parsed.record.openQuestions, "- Keep legacy flag?");
+    assert.equal(parsed.lessons.length, 2);
+
+    // 2. Missing value before another known flag, -h/--help, or `--` still fails closed with exit 2
+    const missingBeforeFlag = captureCli([
+      "handoff",
+      "save",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+      "--done",
+      "--next",
+      "Run tests",
+    ]);
+    assert.equal(missingBeforeFlag.code, 2);
+    assert.match(missingBeforeFlag.stderr, /missing or invalid option value/);
+
+    const missingBeforeEqFlag = captureCli([
+      "handoff",
+      "save",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+      "--done",
+      "--next=Run tests",
+    ]);
+    assert.equal(missingBeforeEqFlag.code, 2);
+    assert.match(missingBeforeEqFlag.stderr, /missing or invalid option value/);
+
+    const missingBeforeHelp = captureCli([
+      "handoff",
+      "save",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+      "--done",
+      "-h",
+    ]);
+    assert.equal(missingBeforeHelp.code, 2);
+    assert.match(missingBeforeHelp.stderr, /missing or invalid option value/);
+
+    const missingBeforeTerminator = captureCli([
+      "handoff",
+      "save",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+      "--done",
+      "--",
+      "unexpected",
+    ]);
+    assert.equal(missingBeforeTerminator.code, 2);
+    assert.match(missingBeforeTerminator.stderr, /missing or invalid option value/);
+
+    // 3. Arguments after `--` remain positional and are rejected
+    const afterTerminator = captureCli([
+      "handoff",
+      "save",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+      "--",
+      "--done",
+      "- Item 1",
+    ]);
+    assert.equal(afterTerminator.code, 2);
+    assert.match(afterTerminator.stderr, /unexpected positional argument/);
+
+    // 4. Leading-dash prose containing a high-entropy secret is still hard-blocked with zero echo
+    const fakeToken = ["ghp", "_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"].join("");
+    const secretBullet = captureCli([
+      "handoff",
+      "save",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+      "--done",
+      `- leaked ${fakeToken}`,
+      "--next",
+      "- Clean up",
+    ]);
+    assert.equal(secretBullet.code, 1);
+    assert.match(secretBullet.stderr, /Handoff write blocked:.*GITHUB_TOKEN@doneSummary/);
+    assert.equal(secretBullet.stderr.includes(fakeToken), false);
+
+    // 5. Blocked save did not overwrite the previous active handoff
+    const activeAfterBlock = captureCli([
+      "handoff",
+      "show",
+      "--cwd",
+      repoDir,
+      "--home",
+      homeDir,
+      "--json",
+    ]);
+    assert.equal(activeAfterBlock.code, 0, activeAfterBlock.stderr);
+    const activeJson = JSON.parse(activeAfterBlock.stdout) as {
+      handoff: { doneSummary: string } | null;
+    };
+    assert.equal(activeJson.handoff?.doneSummary, "- Item 1\n- Item 2 (k=v)");
+  });
+
   it("enforces lifecycle/no-op acceptance blacklist, human policy guard, ADR ref safety, tangent deflection, suspend/resume, and duplicate claim rejection", () => {
     const root = createTempDir("ac-task-sm-");
     const repoDir = join(root, "repo");
