@@ -107,6 +107,11 @@ ac task done T1                         # blocked: verification evidence is stal
 ac verify T1 && ac task done T1         # re-verified -> passes and closes
 ```
 
+> **Tracking gitignored build/report outputs in `ac verify`**: by default, snapshots track Git-visible files. If your acceptance check reads or validates a gitignored artifact, pin exact repo-relative file paths in `.agentcarry/project.toml` (globs are not supported) so you catch 1-byte edits without tripping over check logs written to the same folder:
+> ```toml
+> verify_input_paths = ["output/report.html"]
+> ```
+
 > **Non-TTY / AI agent approvals**: when a non-interactive agent requests a policy change (`--human-approved-policy`), AgentCarry fails closed and prints a 5-minute ticket code. Approve it from your own terminal with `ac approve <code>` (or `ac ui --enable-approvals`). In a shared team repo, commit `.agentcarry/project.toml` to share the project ID across collaborators and worktrees, or keep `--local-only` to try solo without touching `.gitignore`.
 
 > **Pi Coding Agent users (`pi-package`)**: install directly as a Pi package via `pi install npm:@agentcarry/cli` (loads the cache-safe AgentCarry extension with `/ac` commands, footer status, and bundled `agentcarry` skill — no global `ac` binary required). If you also installed `~/.agents/skills/agentcarry/SKILL.md` via `ac setup --apply`, run `pi config` to disable one duplicate skill entry.

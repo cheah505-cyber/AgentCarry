@@ -43,7 +43,11 @@
       "https://www.reddit.com/r/claudeskills/comments/1yve0td/agentcarry_v160_switch_between_claude_code_codex/"
     ],
     "reddit_v167": [
-      "https://www.reddit.com/r/AgentsOfAI/comments/1yx30r8/we_ran_76_equalinfo_coding_agent_evals_on_eslint/"
+      "https://www.reddit.com/r/AgentsOfAI/comments/1yx30r8/we_ran_76_equalinfo_coding_agent_evals_on_eslint/",
+      "https://www.reddit.com/r/AI_Agents/comments/1yx3qp3/76_equalinfo_coding_agent_evals_on_eslint_openai/"
+    ],
+    "reddit_v168_route_a": [
+      "https://www.reddit.com/r/LLMDevs/comments/1yxnluu/we_tested_plain_agentsmd_vs_a_52loc_git_hook/"
     ],
     "x_twitter": [
       "https://x.com/cheah505/status/2138153372108874222",
@@ -92,11 +96,19 @@
       "policy": "以后在 Reddit 任何 Subreddit 发文前，必须先核实目标板块版规（外链禁令、板块内 karma 门槛、Weekly Thread / Self-Promotion 限制、必填 Flair）并经用户确认后再发布，严禁未经核实直接发文或短时间跨多版群发同文。",
       "verified_subreddit_rules": {
         "r/AgentsOfAI": "正文与标题禁放直接外链；必须纯文本发帖，链接放评论区；必选 Flair（如 Discussion）",
+        "r/AI_Agents": "Rule 3 限制正文外链；链接放评论区，76-run 帖 1yx3qp3 存活且互动高",
+        "r/LLMDevs": "18.9 万成员；允许免费开源项目（禁商业盈利推广、禁伪装提问的软广）；强制提供可复核来源链接；必选 Flair（如 Resource/Tools）；2026-12-31 60-run 帖 1yxnluu 存活",
+        "r/codex": "25.97 万成员；高信息量实测/对比帖享有最高优先级；须强聚焦 Codex 且必选准确 Flair；含 BotBouncer 反刷屏（手写错峰单发）；本版评论 karma 越高排序越靠前",
+        "r/mcp": "13.84 万成员；明确允许开源项目自荐，须坦诚披露作者并打 Showcase 标签；禁 waitlist 与 AI slop/恐吓标题",
+        "r/ClaudeCoding": "3.62 万成员；无 karma/Flair 门槛，须聚焦 Claude Code / Claude CLI 工作流与实战分享",
+        "r/ClaudeCode": "56.9 万成员；简单项目强制发进 Weekly Showcase Megathread；独立发帖须详述如何用 Claude Code 构建本项目与复盘教训",
+        "r/vibecoding": "43.7 万成员；硬性要求本版内评论 karma >= 10，否则无法发帖",
+        "r/LocalLLM": "32.3 万成员；强要求以本地开源模型为主焦点，遵守 1/10 自推规则（闭源云模型实测易被判 Off-Topic）",
         "r/LocalLLaMA": "要求本板块内评论 karma >= 5，否则 AutoModerator 自动删帖（仅去外链无法通过）",
         "r/ChatGPTCoding": "Rule 5 禁止单发项目推广帖，仅允许发进 Weekly Project Feedback 汇总贴（除非 modmail 获批）",
-        "r/OpenAI": "易触发 Reddit 全站筛选器移除，需谨慎核查",
-        "r/opencode": "历史 v1.6.0 帖存活（2 upvotes），发帖前仍需核对当日版规与主题相关性",
-        "r/CLine": "历史 v1.6.0 帖存活（2 upvotes），发帖前仍需核对当日版规与主题相关性"
+        "r/OpenAI": "要求至少 10 comment karma，易触发全站/版规筛选器移除，需谨慎核查",
+        "r/opencode": "7.82 万成员；历史 v1.6.0 帖存活（2 upvotes），发帖前仍需核对当日版规与主题相关性",
+        "r/CLine": "2.1 万成员；历史 v1.6.0 帖存活（2 upvotes），版规要求强相关 Cline 且禁未经批准推广"
       }
     },
     "hacker_news": {
@@ -112,9 +124,10 @@
     "max_replies_per_day": 3,
     "freshness_hours": 24,
     "queries": [
-      "(\"claude code\" (codex OR cursor OR opencode)) (handoff OR context OR switching OR \"CLAUDE.md\" OR \"AGENTS.md\")",
-      "(\"AGENTS.md\" OR \"CLAUDE.md\") (bloat OR stale OR rules OR worktree)",
-      "(\"prompt caching\" OR \"prompt cache\") (\"claude code\" OR codex)"
+      "AGENTS.md drift OR bloat -from:cheah505",
+      "AGENTS.md -from:cheah505",
+      "CLAUDE.md AGENTS.md -from:cheah505",
+      "\"claude code\" codex handoff -from:cheah505"
     ],
     "rules": [
       "每次平台巡检自动顺带检索 X 近 24h 活跃相关帖，筛选 2-3 条不同博主的帖子并起草回复草稿",
@@ -124,7 +137,7 @@
     ]
   },
   "last_patrol": {
-    "date": "2026-12-30",
+    "date": "2026-12-31",
     "platforms_checked": [
       "github",
       "dev_to",
@@ -136,14 +149,14 @@
       "x_twitter"
     ],
     "summary": {
-      "github": "1 star, 0 forks, 0 open issues; Discussions #1 无新回复; origin/main 已同步至 895cc32",
-      "dev_to": "v1.6.7 76-run 实测文已公开，0 reactions / 0 评论",
-      "juejin": "v1.6.7 76-run 实测文已公开（7724729406769594368）；已回复深度试用掘友 badhope 私信（14:22 验证送达）",
-      "csdn": "v1.6.7 76-run 实测文已过审公开（173294091），0 评论，消息中心空",
-      "oschina": "v1.6.7 76-run 实测文已发（19873928），前端主体未在后台页自动渲染，待人工目视确认评论与专区",
-      "hacker_news": "item 51082345 经官方 API 核实仍为 dead:true（score 1, 0 评论），申诉未通过，继续等待邮件回复",
-      "reddit": "r/LocalLLaMA 1yx2n7u 因本板块 karma < 5 被 AutoMod 移除；已按 r/AgentsOfAI 禁外链版规改写 0 外链纯文本版重发（1yx30r8）并在评论区附链接，复查存活",
-      "x_twitter": "76-run 英文 Thread（2138153372108874222）已发布；12-22 存在临时覆盖范围标签；私信页需本人输入聊天 PIN；已完成 3 条 0 外链技术回复（@12lijonathan、@guanlan、@aadhiadhi24）"
+      "github": "1 star, 0 forks, 0 open issues; 最新 main CI & CodeQL 全绿; AgentCarry Discussion #1 收到真实 Windows+Codex 用户 mattbaconz 实测反馈并已完成 Veyset 互测与回复; zernie/testbud Issue #1694 收到维护者回复待跟进 --harness=codex; config-drift-checker Disc #30 与 PR #25243/#1675 暂无更新",
+      "dev_to": "76-run 实测文 0 评论; 已回复旧文 Heinrich Neb 新跟进评论（验证 Replied）",
+      "juejin": "76-run 实测文 7 阅读，已回复 AI福利情报局 评论（验证 评论 2）; badhope 私信暂无新回复",
+      "csdn": "76-run 实测文 0 评论，消息中心空",
+      "oschina": "人工确认无新评论与私信",
+      "hacker_news": "item 51082345 官方 API 复查仍为 dead:true（score 1, 0 评论）",
+      "reddit": "9 条未读评论全部回复并验证落盘（r/AgentsOfAI 1yx30r8 x6 + r/AI_Agents 1yx3qp3 x3）; 已按版规在 r/LLMDevs 发布 60-run 3-arm 对抗实测帖（1yxnluu，Resource Flair）并验证存活; r/LocalLLaMA 本版评论 karma 仍 <5（4 条评论均 1 分）",
+      "x_twitter": "人工确认无新评论与加密私信; @NNaumovsky 暂无回复; 已完成今日 3 条 0 外链技术回复（@GonnabeNikhil、@sedibuilds、@BIANHAI123）并全部验证送达"
     }
   },
   "retention_policy": {

@@ -107,6 +107,11 @@ ac task done T1                         # 被拦截：verification evidence is s
 ac verify T1 && ac task done T1         # 重验通过 -> 正常结单
 ```
 
+> **在 `ac verify` 中纳入被 `.gitignore` 忽略的构建/报告产物**：快照默认仅跟踪 Git 可见文件。如果验收命令依赖某个被 Git 忽略的生成文件，可在 `.agentcarry/project.toml` 中精确指定单个相对路径（不支持 glob），既能捕获 1 字节改动，又能避免盯整个目录时被检查自身写入的日志误触发失效：
+> ```toml
+> verify_input_paths = ["output/report.html"]
+> ```
+
 > **非交互终端 / AI 审批指引**：当非交互 Agent 请求策略变更（`--human-approved-policy`）时，AgentCarry 会 fail-closed 并打印 5 分钟审批票据码；你只需在自己的终端执行 `ac approve <code>`（或开 `ac ui --enable-approvals`）批准即可。团队共享仓库可提交 `.agentcarry/project.toml` 共享项目 ID，个人独行试用保持 `--local-only` 即可零侵入、不改 `.gitignore`。
 
 > **Pi Coding Agent 用户（`pi-package`）**：可直接运行 `pi install npm:@agentcarry/cli` 安装为原生 Pi 包（内置缓存安全扩展、`/ac` 快捷命令、底部状态栏与随包 `agentcarry` Skill，无需提前全局安装 `ac`）。若此前已通过 `ac setup --apply` 安装过 `~/.agents/skills/agentcarry/SKILL.md`，可运行 `pi config` 禁用其中一份重复 Skill 以消除重名提示。
