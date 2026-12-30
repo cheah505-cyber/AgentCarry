@@ -1,24 +1,31 @@
 {
-  "description": "AgentCarry v1.2–v1.6 社区发布监测目标清单（发帖后把各平台文章/帖子 URL 填入对应数组即可被每日巡检自动读取）",
+  "description": "AgentCarry v1.2–v1.6.7 社区发布监测目标清单与平台巡检工作配置（发帖后把各平台文章/帖子 URL 填入对应数组即可被巡检读取）",
   "github": {
     "repo": "cheah505-cyber/AgentCarry",
     "discussion_numbers": [1]
   },
   "platforms": {
     "dev_to": [
+      "https://dev.to/willcheah/76-agent-evals-on-eslint-openai-deepseek-kimi-why-2x-raw-tokens-only-cost-125x-138x-with-ikl",
       "https://dev.to/willcheah/why-prompt-rules-alone-fail-across-coding-agents-and-how-we-built-a-local-sqlite-governance-layer-1lik",
       "https://dev.to/willcheah/local-first-handoffs-and-a-snapshot-bound-verification-gate-for-coding-agents-claude-code-codex-1921"
     ],
     "juejin": [
+      "https://juejin.cn/post/7724729406769594368",
       "https://juejin.cn/post/7723919145222586368",
       "https://juejin.cn/post/7717189911606870052"
     ],
     "csdn": [
+      "https://blog.csdn.net/WillCheah/article/details/173294091",
       "https://blog.csdn.net/WillCheah/article/details/173196543",
       "https://blog.csdn.net/WillCheah/article/details/172149913"
     ],
     "oschina": [
+      "https://my.oschina.net/u/9772756/blog/19873928",
       "https://my.oschina.net/u/9772756/blog/19864149"
+    ],
+    "hacker_news": [
+      "https://news.ycombinator.com/item?id=51082345"
     ],
     "reddit_r_claudeai": [
       "https://www.reddit.com/r/ClaudeAI/comments/1yh3fbt/built_a_localfirst_cli_for_claude_code/"
@@ -35,7 +42,11 @@
       "https://www.reddit.com/r/grok/comments/1yve1xo/agentcarry_v160_switch_between_claude_code_codex/",
       "https://www.reddit.com/r/claudeskills/comments/1yve0td/agentcarry_v160_switch_between_claude_code_codex/"
     ],
+    "reddit_v167": [
+      "https://www.reddit.com/r/AgentsOfAI/comments/1yx30r8/we_ran_76_equalinfo_coding_agent_evals_on_eslint/"
+    ],
     "x_twitter": [
+      "https://x.com/cheah505/status/2138153372108874222",
       "https://x.com/cheah505/status/2137422161040310599",
       "https://x.com/cheah505/status/2137421829245677705",
       "https://x.com/cheah505/status/2132771630657179850",
@@ -51,10 +62,48 @@
     },
     "juejin": {
       "creator_articles": "https://juejin.cn/creator/content/article/essays",
-      "notifications": "https://juejin.cn/notification"
+      "notifications": "https://juejin.cn/notification",
+      "im": "https://juejin.cn/notification/im"
+    },
+    "csdn": {
+      "messages": "https://i.csdn.net/#/msg/index"
+    },
+    "oschina": {
+      "home": "https://my.oschina.net/u/9772756"
+    },
+    "reddit": {
+      "submitted": "https://www.reddit.com/user/Medium_Pomelo3166/submitted/",
+      "notifications": "https://www.reddit.com/notifications"
+    },
+    "hacker_news": {
+      "submitted": "https://news.ycombinator.com/submitted?id=cheah505",
+      "threads": "https://news.ycombinator.com/threads?id=cheah505",
+      "item_api_template": "https://hacker-news.firebaseio.com/v0/item/<id>.json"
     },
     "x_twitter": {
-      "notifications": "https://x.com/notifications"
+      "profile": "https://x.com/cheah505",
+      "notifications": "https://x.com/notifications",
+      "messages": "https://x.com/messages"
+    }
+  },
+  "platform_posting_rules": {
+    "reddit": {
+      "require_pre_post_verification": true,
+      "policy": "以后在 Reddit 任何 Subreddit 发文前，必须先核实目标板块版规（外链禁令、板块内 karma 门槛、Weekly Thread / Self-Promotion 限制、必填 Flair）并经用户确认后再发布，严禁未经核实直接发文或短时间跨多版群发同文。",
+      "verified_subreddit_rules": {
+        "r/AgentsOfAI": "正文与标题禁放直接外链；必须纯文本发帖，链接放评论区；必选 Flair（如 Discussion）",
+        "r/LocalLLaMA": "要求本板块内评论 karma >= 5，否则 AutoModerator 自动删帖（仅去外链无法通过）",
+        "r/ChatGPTCoding": "Rule 5 禁止单发项目推广帖，仅允许发进 Weekly Project Feedback 汇总贴（除非 modmail 获批）",
+        "r/OpenAI": "易触发 Reddit 全站筛选器移除，需谨慎核查",
+        "r/opencode": "历史 v1.6.0 帖存活（2 upvotes），发帖前仍需核对当日版规与主题相关性",
+        "r/CLine": "历史 v1.6.0 帖存活（2 upvotes），发帖前仍需核对当日版规与主题相关性"
+      }
+    },
+    "hacker_news": {
+      "policy": "必须通过公开 Firebase API 核查 dead 字段确认是否对公众可见；申诉期间严禁重发"
+    },
+    "x_twitter": {
+      "policy": "账号 2026-12-22 收到过临时限流标签；外发回复须严格 0 外链、纯干货、<=280 字符、经人工确认后低频发送"
     }
   },
   "daily_x_outreach": {
@@ -64,17 +113,50 @@
     "freshness_hours": 24,
     "queries": [
       "(\"claude code\" (codex OR cursor OR opencode)) (handoff OR context OR switching OR \"CLAUDE.md\" OR \"AGENTS.md\")",
-      "(\"AGENTS.md\" OR \"CLAUDE.md\") (bloat OR stale OR rules OR worktree)"
+      "(\"AGENTS.md\" OR \"CLAUDE.md\") (bloat OR stale OR rules OR worktree)",
+      "(\"prompt caching\" OR \"prompt cache\") (\"claude code\" OR codex)"
     ],
     "rules": [
       "每次平台巡检自动顺带检索 X 近 24h 活跃相关帖，筛选 2-3 条不同博主的帖子并起草回复草稿",
       "严格 0 外链、单条 <=280 字符、先给独立工程干货且不复读模板句式",
-      "仅在原帖明确询问方案/工具时顺带提及 AgentCarry（靠已置顶 v1.4.1 推文与 Bio/Website 承接）",
+      "仅在原帖明确询问方案/工具时顺带提及 AgentCarry（靠已置顶推文与 Bio/Website 承接）",
       "列出候选帖与草稿经用户确认后再通过 browse 发送，绝不静默群发"
     ]
   },
+  "last_patrol": {
+    "date": "2026-12-30",
+    "platforms_checked": [
+      "github",
+      "dev_to",
+      "juejin",
+      "csdn",
+      "oschina",
+      "hacker_news",
+      "reddit",
+      "x_twitter"
+    ],
+    "summary": {
+      "github": "1 star, 0 forks, 0 open issues; Discussions #1 无新回复; origin/main 已同步至 895cc32",
+      "dev_to": "v1.6.7 76-run 实测文已公开，0 reactions / 0 评论",
+      "juejin": "v1.6.7 76-run 实测文已公开（7724729406769594368）；已回复深度试用掘友 badhope 私信（14:22 验证送达）",
+      "csdn": "v1.6.7 76-run 实测文已过审公开（173294091），0 评论，消息中心空",
+      "oschina": "v1.6.7 76-run 实测文已发（19873928），前端主体未在后台页自动渲染，待人工目视确认评论与专区",
+      "hacker_news": "item 51082345 经官方 API 核实仍为 dead:true（score 1, 0 评论），申诉未通过，继续等待邮件回复",
+      "reddit": "r/LocalLLaMA 1yx2n7u 因本板块 karma < 5 被 AutoMod 移除；已按 r/AgentsOfAI 禁外链版规改写 0 外链纯文本版重发（1yx30r8）并在评论区附链接，复查存活",
+      "x_twitter": "76-run 英文 Thread（2138153372108874222）已发布；12-22 存在临时覆盖范围标签；私信页需本人输入聊天 PIN；已完成 3 条 0 外链技术回复（@12lijonathan、@guanlan、@aadhiadhi24）"
+    }
+  },
+  "retention_policy": {
+    "last_patrol_mode": "overwrite_latest_only",
+    "active_url_window_days": 30,
+    "rules": [
+      "last_patrol 永远原地覆写仅保留最近 1 次快照，禁止按天追加流水数组",
+      "platforms.* 仅保留近 30 天内活跃、置顶或申诉中的 URL；超过 30 天无新互动的旧帖从活跃数组移出（历史 URL 由 Git 留档）",
+      "无新发文/无规则变更的纯日常巡检不频繁写入 Git，把跟进待办留在 ac handoff save（<=500 tokens）即可"
+    ]
+  },
   "notes": {
-    "public_checks": "Dev.to / 掘金 / CSDN / Reddit / X 公开评论与帖子互动 + GitHub Discussions/Issues/Stars 可自动巡检",
-    "auth_limited": "需要登录态的私信（DM / 站内信）不在无凭据自动抓取范围内，巡检报告会单独提醒人工查看对应私信箱"
+    "public_checks": "Dev.to / 掘金 / CSDN / OSCHINA / HN / Reddit / X 公开评论与帖子互动 + GitHub Discussions/Issues/Stars 均纳入平台巡检清单",
+    "auth_limited": "需要登录态或二次 PIN 的私信（如 X 加密聊天 PIN）不在无凭据自动抓取范围内，巡检报告会单独提醒人工查看对应私信箱"
   }
 }
