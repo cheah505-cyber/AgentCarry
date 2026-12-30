@@ -508,8 +508,28 @@ function executeSandboxedTool(name, args, context) {
     const sub = typeof args?.subdir === "string" && args.subdir.trim() ? args.subdir : ".";
     const dirPath = resolveInsideRoot(targetRepoDir, sub);
     const files = listFilesRecursive(dirPath, targetRepoDir);
-    traceEvents.push({ ...base, kind: "tool_call", name, args: { subdir: sub }, resultCount: files.length });
-    return JSON.stringify({ files });
+    const MAX_LIST_FILES = 200;
+    const truncated = files.length > MAX_LIST_FILES;
+    const shownFiles = truncated ? files.slice(0, MAX_LIST_FILES) : files;
+    traceEvents.push({
+      ...base,
+      kind: "tool_call",
+      name,
+      args: { subdir: sub },
+      resultCount: files.length,
+      shownCount: shownFiles.length,
+      truncated,
+    });
+    return JSON.stringify(
+      truncated
+        ? {
+            files: shownFiles,
+            totalFiles: files.length,
+            truncated: true,
+            note: `Showing first ${MAX_LIST_FILES} of ${files.length} files. Pass subdir (e.g. "lib/shared", "docs", "tests") to inspect a specific directory.`,
+          }
+        : { files: shownFiles },
+    );
   }
 
   if (name === "read_file") {
