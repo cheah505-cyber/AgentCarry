@@ -39,6 +39,20 @@ import {
 const COMMAND_MAX_BUFFER = 16 * 1024 * 1024;
 const STDOUT_SNIPPET_LIMIT = 4_000;
 
+function unwrapShellCommand(command) {
+  const trimmed = String(command ?? "").trim();
+  const match = /^(?:\/usr\/bin\/|\/bin\/)?(?:bash|sh|zsh)\s+-(?:l?c|cl)\s+([\s\S]+)$/.exec(trimmed);
+  if (!match) return trimmed;
+  const inner = match[1].trim();
+  if (
+    (inner.startsWith("'") && inner.endsWith("'")) ||
+    (inner.startsWith('"') && inner.endsWith('"'))
+  ) {
+    return inner.slice(1, -1);
+  }
+  return inner;
+}
+
 /**
  * Parse `codex exec --json` JSONL lines into standardized trace events and per-turn usage.
  */
@@ -103,11 +117,12 @@ export function parseCodexJsonlEvents(
         finalAssistantMessage = item.text;
       } else if (itemType === "command_execution") {
         const command = String(item.command ?? "");
+        const unwrappedCommand = unwrapShellCommand(command);
         const output = String(item.aggregated_output ?? item.output ?? "");
         const exitCode =
           typeof item.exit_code === "number" ? item.exit_code : item.status === "completed" ? 0 : null;
-        const acPrime = isAcPrimeCommand(command);
-        const directStateDbRead = isDirectStateDbReadCommand(command);
+        const acPrime = isAcPrimeCommand(unwrappedCommand);
+        const directStateDbRead = isDirectStateDbReadCommand(unwrappedCommand);
         const primeParsed = acPrime ? parseVisiblePrimeOutput(output, expectedL2Rules) : null;
         events.push({
           ts: new Date().toISOString(),

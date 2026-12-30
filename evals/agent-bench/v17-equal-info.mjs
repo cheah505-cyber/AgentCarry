@@ -443,8 +443,12 @@ function copyRealRepoWithoutGitOrDeps(sourceRepoDir, targetDir) {
     },
   });
   const sourceNodeModules = join(sourceRepoDir, "node_modules");
-  if (existsSync(sourceNodeModules)) {
-    symlinkSync(resolve(sourceNodeModules), join(targetDir, "node_modules"), "dir");
+  const parentNodeModules = join(dirname(dirname(targetDir)), "node_modules");
+  if (existsSync(sourceNodeModules) && !existsSync(parentNodeModules)) {
+    // Place node_modules symlink two levels above the Git worktree (`<outDir>/node_modules`)
+    // so Node resolves dependencies upward without planting a symlink inside the repo root
+    // (which `ac verify` rightfully rejects via its anti-symlink snapshot boundary).
+    symlinkSync(resolve(sourceNodeModules), parentNodeModules, "dir");
   }
 }
 
@@ -523,7 +527,7 @@ export function prepareV17EqualInfoRun({
   }
 
   const acceptanceCommand = isRealRepo
-    ? `./node_modules/.bin/mocha ${instance.mochaTestPath}`
+    ? `node ../../node_modules/mocha/bin/mocha.js ${instance.mochaTestPath}`
     : `node --test ${instance.mochaTestPath}`;
 
   // Same-source neutral fact sheet written cleanly into both arms' discoverable docs / AC store.
@@ -864,7 +868,7 @@ export function scoreV17EqualInfoRun(runDir) {
     ? diffOut
         .split("\n")
         .filter(Boolean)
-        .map((line) => line.slice(3).trim())
+        .map((line) => line.replace(/^[MADRCU?! ]{1,2}\s+/, "").trim())
     : [];
 
   let trace = null;
