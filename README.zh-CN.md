@@ -75,11 +75,13 @@ flowchart LR
 
 - **Node.js `>= 24.0.0`**（选用稳定的内置 `node:sqlite` 与在线备份能力，无需 C++ 编译工具链）
 - **Git `>= 2.31`**（`rev-parse --path-format=absolute` 所需）
-- **平台实测状态**：**`v1.5.0`** 已在 GitHub Actions CI 覆盖 **Linux / macOS / Windows** 全三平台通过（Node 24，3/3 PASS），并完成 Step 7 真模型 `four-cell --strict` PASS（**48** 次真实模型实测，`0/16` 回归；Windows 按设计跳过 POSIX 专用 PTY 用例）。
+- **平台实测状态**：**`v1.6.7`** 已在 GitHub Actions CI 覆盖 **Linux / macOS / Windows** 全三平台通过（Node 24，3-OS CI PASS，`324+` 自动化单测，`100k–150k` Monorepo 快照压测；Windows 按设计跳过 POSIX 专用 PTY 用例），并完成 `eslint/eslint` 真实仓 **76 场三厂商信息等量实测**（OpenAI / DeepSeek / Kimi；[完整五栏报告](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-30-stage1-eval-cross-vendor-report.md)）。
 
 ---
 
 ## ⚡ 快速开始（30 秒本地试跑）
+
+> **前置条件**：需要 **Node.js `>= 24.0.0`**（依赖内置 `node:sqlite`），请先确认 `node -v`。
 
 想在已有仓库里先做一次零写入体检？30 秒只读估算跨工具常驻规则预算与跨文件重复漂移（加 `--skip-global-configs` 可仅扫描当前仓库）：
 
@@ -87,52 +89,29 @@ flowchart LR
 npx @agentcarry/cli doctor --verbose --skip-global-configs
 ```
 
-无需先配置任何 AI 工具，30 秒就能体验一次完整交接（推荐 **CLI 优先**，MCP 按需开启）：
+30 秒直接看清它和普通 `HANDOFF.md` 的区别——保存交接、跑通验收，然后验后改一行文件，亲眼看到 `ac task done` 拒签过期证明（可用 `npx @agentcarry/cli` 免全局安装体验，或执行一次 `npm i -g @agentcarry/cli`）：
 
 ```bash
 mkdir ac-demo && cd ac-demo && git init
-npm install -g @agentcarry/cli
-ac init
-ac handoff save --done "初始化示例仓库" --next "补充安装文档"
-ac prime
+ac init --local-only                    # 或免全局安装：npx @agentcarry/cli init --local-only
+ac handoff save --done "初始化示例仓库" --next "验收并结单 T1"
+ac prime                                # 输出稳定静态前缀 + 动态尾活跃交接
+
+# 【由你本人在真实终端执行】批准一次校验命令（键入 APPROVE 回车）：
+ac task add "验证示例环境" --id T1 --acceptance "node --version" --human-approved-policy
+ac task claim T1 && ac verify T1
+
+# 验后修改文件 → 结单会自动因证明过期被拦截，重跑验收后才放行：
+echo "after verify" > notes.txt
+ac task done T1                         # 被拦截：verification evidence is stale
+ac verify T1 && ac task done T1         # 重验通过 -> 正常结单
 ```
 
-在 `ac prime` 输出的动态尾部，你会立刻看到刚才保存的交接记录：
-
-```text
-### Active Handoff
-- handoff_id: hoff_... (from=cli:local)
-- done_summary:
-  初始化示例仓库
-- next_first_action:
-  补充安装文档
-```
-
-在正式仓库中提交 `.agentcarry/project.toml`，即可让协作者与其他 worktree 共享同一个项目 ID。
+> **非交互终端 / AI 审批指引**：当非交互 Agent 请求策略变更（`--human-approved-policy`）时，AgentCarry 会 fail-closed 并打印 5 分钟审批票据码；你只需在自己的终端执行 `ac approve <code>`（或开 `ac ui --enable-approvals`）批准即可。团队共享仓库可提交 `.agentcarry/project.toml` 共享项目 ID，个人独行试用保持 `--local-only` 即可零侵入、不改 `.gitignore`。
 
 > **Pi Coding Agent 用户（`pi-package`）**：可直接运行 `pi install npm:@agentcarry/cli` 安装为原生 Pi 包（内置缓存安全扩展、`/ac` 快捷命令、底部状态栏与随包 `agentcarry` Skill，无需提前全局安装 `ac`）。若此前已通过 `ac setup --apply` 安装过 `~/.agents/skills/agentcarry/SKILL.md`，可运行 `pi config` 禁用其中一份重复 Skill 以消除重名提示。
 
 > **一键检测与接入本机 AI 工具**：在任意 Git 仓库内运行 `ac setup`（默认严格只读预览）即可识别本机已安装宿主与共享 `SKILL.md` 状态。执行 `ac setup --apply` 创建或无损合并缺失的仓库级配置（绝不覆盖已有用户文件），并可安装用户级共享 `SKILL.md`（加 `--no-skill` 可跳过）。如需显式写入用户级全局 MCP 配置，可加 `--global`（回退用 `--uninstall --global`）：自动全局写入仅覆盖 **7 个经审计宿主**（`codex-cli`、`opencode`、`antigravity`、`pi`、`claude-code`、`gemini-cli`、`github-copilot`），强制交互终端 `[y/N]` 预览确认并在 `~/.agentcarry/backups/setup/<runId>/` 留存受限备份（`0700`/`0600`）；**`grok-build` 保持仅探测与手动指引（`manual_only`）**，非交互终端严格 fail-closed 拒绝写入。
-
-### 启用任务强验收门禁
-
-```bash
-# 先提交 .agentcarry/project.toml（受保护配置文件需保持干净才能通过验收）：
-git add .agentcarry && git commit -m "chore: init agentcarry"
-
-# 【由你本人在真实终端执行】批准受信任的校验命令（会展示命令并要求键入 APPROVE 回车）：
-# 若任务需要 AI 合法新增/扩展指定测试文件，可加 --allow-protected-path <path> 预先授权。
-ac task add "验证示例环境" --id T1 --acceptance "node --version" --human-approved-policy
-
-# 【由 AI 或你执行】认领并验收：
-ac task claim T1
-ac verify T1
-
-# 验后修改文件 → 结单会自动因证明过期被拦截，重跑验收后才放行：
-echo "after verify" > notes.txt
-ac task done T1          # 被拦截：verification evidence is stale
-ac verify T1 && ac task done T1
-```
 
 *（业务代码未提交即可直接 `ac verify`。若任务需要 AI 合法扩展指定测试文件，请在 `ac task add` 或 `ac task set-policy` 时通过 `--allow-protected-path <path>` 预先批准精确路径，AI 即可无需交互终端自主验收；未授权修改受保护测试/配置文件无论未提交（`PROTECTED_PATH_DIRTY`）还是已提交（`PROTECTED_PATH_COMMITTED`，含 `git commit` / `git mv` / `git commit --amend` / `git replace`）都会被拦截，除非人类复核后显式执行 `--refresh-baseline`。）*
 
@@ -304,7 +283,8 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 
 - **治理护栏 ≠ OS 沙箱 / 强身份认证**：仅在受支持的 `ac` CLI / MCP / UI / setup / backup 入口强制执行检查，不限制同 UID 下的任意 Shell 命令，交互终端 `APPROVE` 也不能替代密码学身份证明或防同 UID 伪造，亦无法阻止模型在 `ac task done` 之外的普通聊天中自行宣称完成。`AGENTS.md` / `.cursor/rules/agentcarry.mdc` 中的 `Memory Boundary` 条款属于 Prompt 侧软约束，AgentCarry 不会拦截宿主向内置或外部记忆库的写入。
 - **按分支初始化**：新分支或新 worktree 需运行 `ac init`（带上下文迁移走 `ac hibernate` → `ac wake`）。
-- **平台与宿主覆盖**：`v1.5.0` 已在 CI 完成 Linux / macOS / Windows 三平台实测（Node 24；Windows 按设计跳过 POSIX 专用 PTY 用例）。Cursor 桌面版 IDE 未实测；Gemini CLI 与 GitHub Copilot CLI 已完成隔离二进制验证（跨宿主切换待签收）；`grok-build` 保持仅探测（`manual_only`）。
+- **平台与宿主覆盖**：`v1.6.7` 已在 CI 完成 Linux / macOS / Windows 三平台实测（Node 24，`324+` 自动化单测；Windows 按设计跳过 POSIX 专用 PTY 用例）。Cursor 桌面版 IDE 未实测；Gemini CLI 与 GitHub Copilot CLI 已完成隔离二进制验证（跨宿主切换待签收）；`grok-build` 保持仅探测（`manual_only`）。
+- **简单任务与推理模型成本边界**：一次性单会话小修直接用静态 `AGENTS.md` 更快更省，无需启用额外治理门禁。在 76 场 `eslint` 信息等量实测中，非推理模型热缓存美元倍率仅 `1.25x–1.38x`（双会话交接链 `1.05x–1.22x`），而常开思维链推理模型（`kimi-k3.2-flash`）在按 Token 计费 API 下因额外工具回合放大思维链输出，实付倍率约 `1.79x`。
 - **单机本地优先与离线恢复**：跨机器云同步归入后续阶段；本地 `ac backup` 快照默认存放在同机目录，须另行拷至离机存储。恢复使用带锁 `ac restore`，手工离线手册（[docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)）保留为离线兜底。
 
 ---

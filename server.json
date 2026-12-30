@@ -1,0 +1,27 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.cheah505-cyber/agentcarry",
+  "title": "AgentCarry",
+  "description": "Local-first handoffs, path-scoped rules, and snapshot-bound verify gates for coding agents.",
+  "repository": {
+    "url": "https://github.com/cheah505-cyber/AgentCarry",
+    "source": "github"
+  },
+  "version": "1.6.7",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@agentcarry/cli",
+      "version": "1.6.7",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp"
+        }
+      ]
+    }
+  ]
+}

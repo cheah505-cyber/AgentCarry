@@ -1465,4 +1465,16 @@ describe("AC-006 scoped handoff, task state machine, and content-bound ac verify
     const doneIso = captureCli(["task", "done", "task_closure_01", "--cwd", repoDir, "--home", homeDir]);
     assert.equal(doneIso.code, 0, doneIso.stderr);
   });
+
+  it("gives a direct policy hint when --allow-protected-path is mistakenly passed to ac verify", () => {
+    const res1 = captureCli(["verify", "T1", "--allow-protected-path", "test/app.test.js"]);
+    assert.equal(res1.code, 2);
+    assert.match(res1.stderr, /"ac verify" does not accept --allow-protected-path/);
+    assert.match(res1.stderr, /ac task set-policy <taskId>/);
+    assert.match(res1.stderr, /"ac task add"/);
+
+    const res2 = captureCli(["verify", "T1", "--allow-protected-path=test/app.test.js"]);
+    assert.equal(res2.code, 2);
+    assert.match(res2.stderr, /ac task set-policy <taskId>/);
+  });
 });

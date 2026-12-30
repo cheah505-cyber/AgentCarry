@@ -75,11 +75,13 @@ flowchart LR
 
 - **Node.js `>= 24.0.0`** (selected for stable built-in `node:sqlite` & online backup; no native C++ build toolchain)
 - **Git `>= 2.31`** (required for `rev-parse --path-format=absolute`)
-- **Platform status**: **`v1.5.0`** verified in GitHub Actions CI across **Linux, macOS, and Windows** (Node 24; 3/3 PASS), plus Step 7 real-model `four-cell --strict` PASS (**48** runs, `0/16` regressions; Windows skips POSIX-only PTY tests).
+- **Platform status**: **`v1.6.7`** verified in GitHub Actions CI across **Linux, macOS, and Windows** (Node 24; 3-OS CI PASS, `324+` automated tests, `100k–150k` monorepo snapshot benchmarks; Windows skips POSIX-only PTY tests), plus **76 equal-info cross-vendor runs** on `eslint/eslint` (OpenAI / DeepSeek / Kimi; [full 5-column report](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-30-stage1-eval-cross-vendor-report.md)).
 
 ---
 
 ## ⚡ Quick Start (30-Second Local Tryout)
+
+> **Prerequisite**: requires **Node.js `>= 24.0.0`** (uses built-in `node:sqlite`). Check `node -v` first.
 
 Want a zero-write check in an existing repo first? Inspect cross-tool instruction budgets and duplicate-line drift read-only (add `--skip-global-configs` to scan only the repository):
 
@@ -87,52 +89,29 @@ Want a zero-write check in an existing repo first? Inspect cross-tool instructio
 npx @agentcarry/cli doctor --verbose --skip-global-configs
 ```
 
-No AI tool setup needed to try your first handoff (CLI-first; MCP is opt-in):
+See the difference from plain `HANDOFF.md` in 30 seconds — save a handoff, verify a task, edit a file after verification, and watch `ac task done` block stale closure (works without global install via `npx @agentcarry/cli`, or install once with `npm i -g @agentcarry/cli`):
 
 ```bash
 mkdir ac-demo && cd ac-demo && git init
-npm install -g @agentcarry/cli
-ac init
-ac handoff save --done "Set up the demo repo" --next "Add install docs"
-ac prime
+ac init --local-only                    # or: npx @agentcarry/cli init --local-only
+ac handoff save --done "Set up demo" --next "Verify and ship T1"
+ac prime                                # loads stable prefix + active handoff in dynamic tail
+
+# [Human in an interactive terminal] Approve a check command once (type APPROVE):
+ac task add "Verify demo" --id T1 --acceptance "node --version" --human-approved-policy
+ac task claim T1 && ac verify T1
+
+# Edit a file after passing -> closing is automatically blocked as stale until re-verified:
+echo "after verify" > notes.txt
+ac task done T1                         # blocked: verification evidence is stale
+ac verify T1 && ac task done T1         # re-verified -> passes and closes
 ```
 
-You should see your handoff in the dynamic tail of `ac prime`:
-
-```text
-### Active Handoff
-- handoff_id: hoff_... (from=cli:local)
-- done_summary:
-  Set up the demo repo
-- next_first_action:
-  Add install docs
-```
-
-Commit `.agentcarry/project.toml` in a real repository so collaborators and worktrees share the same project ID.
+> **Non-TTY / AI agent approvals**: when a non-interactive agent requests a policy change (`--human-approved-policy`), AgentCarry fails closed and prints a 5-minute ticket code. Approve it from your own terminal with `ac approve <code>` (or `ac ui --enable-approvals`). In a shared team repo, commit `.agentcarry/project.toml` to share the project ID across collaborators and worktrees, or keep `--local-only` to try solo without touching `.gitignore`.
 
 > **Pi Coding Agent users (`pi-package`)**: install directly as a Pi package via `pi install npm:@agentcarry/cli` (loads the cache-safe AgentCarry extension with `/ac` commands, footer status, and bundled `agentcarry` skill — no global `ac` binary required). If you also installed `~/.agents/skills/agentcarry/SKILL.md` via `ac setup --apply`, run `pi config` to disable one duplicate skill entry.
 
 > **One-command onboarding for your installed AI hosts**: run `ac setup` (strictly read-only preview) inside any Git repo to detect installed hosts and shared `SKILL.md` status. Run `ac setup --apply` to create/merge missing repository configs without overwriting existing user files and optionally install user-level `SKILL.md` (`--no-skill` skips Skill installation). To register user-level global MCP entries explicitly, pass opt-in `ac setup --apply --global` (and `--uninstall --global` to undo): automatic global writes cover **7 audited hosts** (`codex-cli`, `opencode`, `antigravity`, `pi`, `claude-code`, `gemini-cli`, `github-copilot`), require interactive TTY `[y/N]` confirmation with preview, and back up existing host configs under `~/.agentcarry/backups/setup/<runId>/` (`0700`/`0600`); **`grok-build` stays probe-only (`manual_only`)** and non-TTY invocations fail closed.
-
-### Add a Verified Task Gate
-
-```bash
-# Commit .agentcarry/project.toml first (protected config files must be clean before verifying):
-git add .agentcarry && git commit -m "chore: init agentcarry"
-
-# [Human in an interactive terminal] Approve a trusted check command (requires typing APPROVE):
-# Optionally pre-authorize exact test files the agent is allowed to expand with --allow-protected-path <path>.
-ac task add "Verify demo setup" --id T1 --acceptance "node --version" --human-approved-policy
-
-# [Agent or human] Claim and verify:
-ac task claim T1
-ac verify T1
-
-# Edit a file after passing -> closing is automatically blocked as stale until re-verified:
-echo "after verify" > notes.txt
-ac task done T1          # blocked: verification evidence is stale
-ac verify T1 && ac task done T1
-```
 
 *(Business code edits can remain uncommitted during `ac verify`. If a task requires the agent to add or expand specific test files, pre-authorize those exact paths with `--allow-protected-path <path>` on `ac task add` or `ac task set-policy` so the agent can work without interactive TTY prompts. Unauthorized edits to protected tests/configs are blocked whether uncommitted (`PROTECTED_PATH_DIRTY`) or committed (`PROTECTED_PATH_COMMITTED`, including `git commit`, `git mv`, `git commit --amend`, and `git replace`) unless a human explicitly reviews and runs `--refresh-baseline`.)*
 
@@ -304,7 +283,8 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 
 - **Governance guardrail, not an OS sandbox or cryptographic identity system**: Enforces checks on supported `ac` CLI / MCP / UI / setup / backup entrypoints; does not sandbox arbitrary same-UID shell commands, cannot cryptographically authenticate who sat at an interactive TTY (`APPROVE`), and cannot prevent an agent from claiming success in plain chat outside `ac task done`. The `Memory Boundary` rule in `AGENTS.md` / `.cursor/rules/agentcarry.mdc` is prompt-level guidance—AgentCarry does not intercept host writes to built-in or external memory stores.
 - **Per-branch initialization**: New branches or worktrees require `ac init` (or `ac hibernate` → `ac wake` to transfer context).
-- **Platform & host coverage**: `v1.5.0` verified across Linux, macOS, and Windows in CI (Node 24; Windows skips POSIX-only PTY tests). Cursor Desktop IDE is untested; Gemini CLI and GitHub Copilot CLI have isolated binary checks (cross-host handoff signoff pending); `grok-build` is probe-only (`manual_only`).
+- **Platform & host coverage**: `v1.6.7` verified across Linux, macOS, and Windows in CI (Node 24; `324+` automated tests; Windows skips POSIX-only PTY tests). Cursor Desktop IDE is untested; Gemini CLI and GitHub Copilot CLI have isolated binary checks (cross-host handoff signoff pending); `grok-build` is probe-only (`manual_only`).
+- **Simple-task & reasoning-model cost bounds**: For quick single-session edits, plain `AGENTS.md` is faster and cheaper—skip extra governance steps. In our 76-run equal-info `eslint` evals, warm-cache USD overhead was `1.25x–1.38x` on non-reasoning models (`1.05x–1.22x` on 2-session handoffs), while always-on reasoning models (`kimi-k3.2-flash`) reached `1.79x` on per-token APIs because extra tool turns amplify thinking output.
 - **Local-first & offline restore**: Multi-machine cloud sync is deferred; `v1.x` is single-machine local-first. Local backups (`ac backup`) live on the same machine unless copied off-device. Restoration uses locked `ac restore` (keeping the manual offline runbook [docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md) as fallback).
 
 ---

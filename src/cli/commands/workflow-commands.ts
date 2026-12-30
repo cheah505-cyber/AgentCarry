@@ -651,6 +651,17 @@ export function handleTaskVerifySubcommand(rest: readonly string[], io: CliIo): 
       },
     });
   } catch {
+    if (
+      rest.some(
+        (arg) =>
+          arg === "--allow-protected-path" || arg.startsWith("--allow-protected-path="),
+      )
+    ) {
+      io.stderr(
+        `"ac verify" does not accept --allow-protected-path.\nHint: pre-authorize exact protected test/config paths on the task policy instead:\n  ac task set-policy <taskId> --acceptance "<cmd>" --allow-protected-path <path> --human-approved-policy\n(or pass --allow-protected-path <path> to "ac task add").\n`,
+      );
+      return 2;
+    }
     return emitInvalidArgsError("ac verify", io);
   }
 

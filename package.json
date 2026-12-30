@@ -1,6 +1,7 @@
 {
   "name": "@agentcarry/cli",
   "version": "1.6.7",
+  "mcpName": "io.github.cheah505-cyber/agentcarry",
   "description": "Hand off work between Claude Code, Codex, Cursor & Antigravity locally — with verified task completion, path-scoped memory rules, and commit provenance.",
   "license": "MIT",
   "type": "module",
