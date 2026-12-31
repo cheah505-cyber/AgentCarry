@@ -24,8 +24,14 @@
   - **唤醒条件（满足任一）**：GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需。
 - [ ] **`TASK-REOPEN-01`** | status: `suspended` | priority: `P2` | 保留已 `done` 任务原 pass 证据不可变，新增面向 `HEAD` 复检 / `ac task reopen` 路径（来源：`u/magoo0707` + Terra `A1` 自证，见 [2026-12-31 反馈归档](docs/reviews/2026-12-31-community-feedback-synthesis.md)）
   - **唤醒条件**：`STAGE1-GATE-01` 进入 Stage 2，或 ≥2 位外部试用者遇到 done 后漂移需重验。
-- [ ] **`UX-POLICY-SURFACE-01`** | status: `suspended` | priority: `P2` | 在 `ac task claim`/`show` 前置展示已批准受保护路径白名单，并纳入 Stage 2 推理模型合轮消融评估（来源：`V17-H2` + `u/Skorupinski_Jomii` + 掘金 `AI福利情报局`，见 [2026-12-31 反馈归档](docs/reviews/2026-12-31-community-feedback-synthesis.md)）
-  - **唤醒条件**：Stage 2 选中 P-B 减摩擦主线，或外部试用复现试错命令/推理回合摩擦。
+- [ ] **`UX-POLICY-SURFACE-01`** | status: `suspended` | priority: `P2` | 评估 Stage 2 推理模型合轮消融（`ac task claim` 前置展示已批准受保护路径已于 `UX-CLAIM-HINT-01` / `a973357` 落地；来源：`V17-H2` + `u/Skorupinski_Jomii` + 掘金 `AI福利情报局`，见 [2026-12-31 反馈归档](docs/reviews/2026-12-31-community-feedback-synthesis.md)）
+  - **唤醒条件**：Stage 2 选中 P-B 减摩擦主线，或外部试用复现推理回合摩擦。
+- [ ] **`SEC-CUSTOM-PROTECTED-01`** | status: `suspended` | priority: `P2` | 允许通过人类审批在 SQLite 作用域/任务策略中追加自定义受保护路径/模式（覆盖 runner config 导入的自定义 setup/mock 文件，严守 `DEC-06` 不向 `project.toml` 增破坏性新键；来源：`r/mcp` `u/milo_ashgrove` + `u/YieldinglyDistorted`，见 [2027-01-01 反馈增补](docs/reviews/2027-01-01-community-feedback-intake.md)）
+  - **唤醒条件**：`STAGE1-GATE-01` 进入 Stage 2，或 ≥2 位真实试用者遇到自定义测试 helper/setup 文件绕过默认保护集。
+- [ ] **`MCP-NAMED-GATE-01`** | status: `suspended` | priority: `P3` | 评估面向无 Shell 纯 MCP 宿主的“按名触发人类预注册门禁（禁传命令串）并写入绑定 tree hash 收据”模式（严守 `DEC-06` 7 工具上限前置评审；来源：`r/mcp` `u/Zestyclose_Smoke526`，见 [2027-01-01 反馈增补](docs/reviews/2027-01-01-community-feedback-intake.md)）
+  - **唤醒条件**：≥2 位真实无 Shell MCP 宿主用户提出直接触发预注册验收门禁需求。
+- [ ] **`AUDIT-AGENT-IDENTITY-01`** | status: `suspended` | priority: `P3` | 远期团队/合规审计观察：探索可验证 Agent 身份绑定与按 Agent 快照可用工具列表（来源：`r/mcp` `u/Embarrassed-Radio319`，见 [2027-01-01 反馈增补](docs/reviews/2027-01-01-community-feedback-intake.md)）
+  - **唤醒条件**：与 `AC-014` 团队/企业治理同层唤醒，或出现真实合规审计团队需求。
 - [ ] **`HOST-BREADCRUMB-01`** | status: `suspended` | priority: `P3` | 进程中断/强杀兜底的“未验证恢复面包屑（`UNVERIFIED_BREADCRUMB`）”，以标签与已验证状态严格解耦（来源：`u/AlbedoOfMissouri`，见 [2026-12-31 反馈归档](docs/reviews/2026-12-31-community-feedback-synthesis.md)）
   - **唤醒条件**：Stage 2 选中 P-C 宿主集成深化，或 ≥2 位真实用户反馈强杀丢 handoff。
 - [ ] **`SEC-CUSTOM-RULES-01`** | status: `suspended` | priority: `P3` | 本地自定义敏感词/内部 Token 拦截规则（复用 `secret-scanner`，不做 LLM 代理）

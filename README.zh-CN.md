@@ -134,7 +134,7 @@ ac verify T1 && ac task done T1         # 重验通过 -> 正常结单
 > ```toml
 > verify_input_paths = ["output/report.html"]
 > ```
-> [一位 Windows + Codex 用户实测](https://github.com/cheah505-cyber/AgentCarry/discussions/1#discussioncomment-20919530)：只跟踪 HTML，就能发现 `18/18` 变成 `17/18` 这一字节的改动，又不会把检查程序自己写的日志误判为报告变动。
+> [一位 Windows + Codex 用户实测](https://github.com/cheah505-cyber/AgentCarry/discussions/1#discussioncomment-20919530)：只跟踪 HTML，就能发现 `18/18` 变成 `17/18` 这一字节的改动，又不会把检查程序自己写的日志误判为报告变动。*（默认不自动监控的边界：未显式列出的 `.gitignore` 文件，以及内置受保护测试/配置清单之外被 runner 配置额外 import 的自定义 helper/setup 模块。）*
 
 > **非交互终端 / AI 审批指引**：当非交互 Agent 请求策略变更（`--human-approved-policy`）时，AgentCarry 会 fail-closed 并打印 5 分钟审批票据码；你只需在自己的终端执行 `ac approve <code>`（或开 `ac ui --enable-approvals`）批准即可。团队共享仓库可提交 `.agentcarry/project.toml` 共享项目 ID，个人独行试用保持 `--local-only` 即可零侵入、不改 `.gitignore`。
 
@@ -313,7 +313,7 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 - **治理护栏 ≠ OS 沙箱 / 强身份认证**：仅在受支持的 `ac` CLI / MCP / UI / setup / backup 入口强制执行检查，不限制同 UID 下的任意 Shell 命令，交互终端 `APPROVE` 也不能替代密码学身份证明或防同 UID 伪造，亦无法阻止模型在 `ac task done` 之外的普通聊天中自行宣称完成。`AGENTS.md` / `.cursor/rules/agentcarry.mdc` 中的 `Memory Boundary` 条款属于 Prompt 侧软约束，AgentCarry 不会拦截宿主向内置或外部记忆库的写入。
 - **按分支初始化**：新分支或新 worktree 需运行 `ac init`（带上下文迁移走 `ac hibernate` → `ac wake`）。
 - **平台与宿主覆盖**：`v1.6.8` 已在 CI 完成 Linux / macOS / Windows 三平台实测（Node 24，`324+` 自动化单测；Windows 按设计跳过 POSIX 专用 PTY 用例）。Cursor 桌面版 IDE 未实测；Gemini CLI 与 GitHub Copilot CLI 已完成隔离二进制验证（跨宿主切换待签收）；`grok-build` 保持仅探测（`manual_only`）。
-- **简单任务与推理模型成本边界**：一次性单会话小修直接用静态 `AGENTS.md` 更快更省，无需启用额外治理门禁。在 76 场 `eslint` 信息等量实测中，非推理模型热缓存美元倍率仅 `1.25x–1.38x`（双会话交接链 `1.05x–1.22x`），而常开思维链推理模型（`kimi-k3.2-flash`）在按 Token 计费 API 下因额外工具回合放大思维链输出，实付倍率约 `1.79x`。
+- **简单任务与推理模型成本边界**：一次性单会话小修直接用静态 `AGENTS.md` 更快更省，无需启用额外治理门禁。基线与受保护路径检查本身在本地 Git + SQLite 完成（`0` LLM token），额外开销来自多出的治理工具调用回合回放前缀（长任务中会被快速摊薄）。在 76 场 `eslint` 信息等量实测中，非推理模型热缓存美元倍率仅 `1.25x–1.38x`（双会话交接链 `1.05x–1.22x`），而常开思维链推理模型（`kimi-k3.2-flash`）在按 Token 计费 API 下因额外工具回合放大思维链输出，实付倍率约 `1.79x`。
 - **单机本地优先与离线恢复**：跨机器云同步归入后续阶段；本地 `ac backup` 快照默认存放在同机目录，须另行拷至离机存储。恢复使用带锁 `ac restore`，手工离线手册（[docs/offline-backup-restore.md](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/offline-backup-restore.md)）保留为离线兜底。
 
 ---
