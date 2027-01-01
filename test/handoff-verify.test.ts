@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  renameSync,
   rmSync,
+  rmdirSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -1508,6 +1511,145 @@ describe("AC-006 scoped handoff, task state machine, and content-bound ac verify
     assert.equal(many.code, 0, many.stderr);
     assert.match(many.stdout, /4 paths; see ac task show T4/);
     assert.doesNotMatch(many.stdout, /test\/d\.test\.js/);
+  });
+
+  function reportFixture(afterRead: string, inputPath = "output/report.txt") {
+    const repo = createTempDir("ac-report-");
+    const home = createTempDir("ac-report-home-");
+    initGitRepo(repo);
+    const init = core.initProject({ cwd: repo, homeDir: home, slug: "report-demo" });
+    const manifest = join(repo, ".agentcarry", "project.toml");
+    const inputs = [...new Set([inputPath, "output/report.txt"])];
+    writeFileSync(manifest, `${readFileSync(manifest, "utf8").trimEnd()}\nverify_input_paths = ${JSON.stringify(inputs)}\n`);
+    writeFileSync(join(repo, ".gitignore"), "output/\n");
+    writeFileSync(join(repo, "test", "app.test.js"), `
+      import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+      const path = "output/report.txt";
+      const observed = readFileSync(path, "utf8");
+      appendFileSync("output/log", observed + "\\n");
+      ${afterRead}
+      if (observed !== "18/18") process.exitCode = 1;
+    `);
+    runGit(repo, ["add", ".agentcarry/project.toml", ".gitignore", "test/app.test.js"]);
+    runGit(repo, ["commit", "-m", "bind report before approval"]);
+    mkdirSync(join(repo, "output"));
+    const tree = join(repo, "output", "tree");
+    mkdirSync(tree);
+    const report = join(repo, "output", "report.txt");
+    writeFileSync(report, "18/18");
+    const args = ["--cwd", repo, "--home", home];
+    const added = captureCli([
+      "task", "add", "Check report", "--id", "report01", "--acceptance", "npm test",
+      "--human-approved-policy", ...args,
+    ], { approveHumanPolicy: true });
+    assert.equal(added.code, 0, added.stderr);
+    const claim = captureCli(["task", "claim", "report01", ...args]);
+    assert.equal(claim.code, 0, claim.stderr);
+    return {
+      report,
+      tree,
+      snapshot: () => core.computeWorktreeContentSnapshot(repo, init.gitRef),
+      log: () => readFileSync(join(repo, "output", "log"), "utf8"),
+      appendMarker: () => writeFileSync(join(repo, "output", "log"), "manual\n", { flag: "a" }),
+      verify: () => captureCli(["verify", "report01", ...args]),
+      done: () => captureCli(["task", "done", "report01", ...args]),
+    };
+  }
+
+  it("rejects stale reports and failed rechecks even after byte restoration, without replaying on done", () => {
+    const f = reportFixture("");
+    const first = f.verify();
+    assert.equal(first.code, 0, first.stderr);
+    writeFileSync(f.report, "17/18");
+    const stale = f.done();
+    assert.equal(stale.code, 1);
+    assert.match(stale.stderr, /is stale/);
+    assert.equal(f.verify().code, 1);
+    writeFileSync(f.report, "18/18");
+    const failed = f.done();
+    assert.equal(failed.code, 1);
+    assert.match(failed.stderr, /latest verification failed/);
+    const fresh = f.verify();
+    assert.equal(fresh.code, 0, fresh.stderr);
+    f.appendMarker();
+    const done = f.done();
+    assert.equal(done.code, 0, done.stderr);
+    assert.equal(f.log(), "18/18\n17/18\n18/18\nmanual\n");
+  });
+
+  it("does not certify a different report written after a successful read", () => {
+    const f = reportFixture('writeFileSync(path, "17/18");');
+    assert.equal(f.verify().code, 1);
+    assert.equal(f.log(), "18/18\n");
+    assert.equal(readFileSync(f.report, "utf8"), "17/18");
+    const denied = f.done();
+    assert.equal(denied.code, 1);
+    assert.match(denied.stderr, /content mutated during verification/);
+    assert.equal(f.log(), "18/18\n");
+  });
+
+  for (const change of ["add", "remove", "rename"] as const) {
+    it(`rejects ${change} of an empty subdirectory used by the acceptance command`, () => {
+      const initiallyPresent = change !== "add";
+      const f = reportFixture(
+        `if (existsSync("output/tree/flag") !== ${initiallyPresent}) process.exitCode = 1;`,
+        "output/tree",
+      );
+      const flag = join(f.tree, "flag");
+      if (initiallyPresent) mkdirSync(flag);
+      const first = f.verify();
+      assert.equal(first.code, 0, first.stderr);
+      if (change === "add") mkdirSync(flag);
+      else if (change === "remove") rmdirSync(flag);
+      else renameSync(flag, join(f.tree, "other"));
+      const stale = f.done();
+      assert.equal(stale.code, 1, stale.stdout);
+      assert.match(stale.stderr, /is stale/);
+      assert.equal(f.log(), "18/18\n");
+      assert.equal(f.verify().code, 1);
+      assert.equal(f.log(), "18/18\n18/18\n");
+    });
+  }
+
+  it("distinguishes legacy file-only directory evidence even when no subdirectories remain", () => {
+    const f = reportFixture("", "output/tree");
+    const legacyEmpty = createHash("sha256").update("[]").digest("hex");
+    const entry = f.snapshot().inputClosureEntries.find((item) => item.path === "output/tree");
+    assert.equal(entry?.kind, "dir");
+    assert.notEqual(entry.digest, legacyEmpty);
+    const branch = join(f.tree, "branch");
+    mkdirSync(branch);
+    const first = f.verify();
+    assert.equal(first.code, 0, first.stderr);
+    mkdirSync(join(branch, "leaf"));
+    const changed = f.done();
+    assert.equal(changed.code, 1);
+    assert.match(changed.stderr, /is stale/);
+    const fresh = f.verify();
+    assert.equal(fresh.code, 0, fresh.stderr);
+    const done = f.done();
+    assert.equal(done.code, 0, done.stderr);
+  });
+
+  it("bounds empty directory enumeration separately from the file budget", () => {
+    const f = reportFixture("", "output/tree");
+    writeFileSync(join(f.tree, "file"), "ok");
+    for (let i = 0; i < 2048; i++) mkdirSync(join(f.tree, `d${i}`));
+    assert.equal(f.snapshot().inputClosureEntries.length, 2);
+    mkdirSync(join(f.tree, "overflow"));
+    assert.throws(f.snapshot, /exceeds 2048 subdirectories/);
+  });
+
+  it("explains ignored verification inputs in both verify help forms", () => {
+    for (const args of [["verify", "--help"], ["task", "verify", "--help"]]) {
+      const result = captureCli(args);
+      assert.equal(result.code, 0, result.stderr);
+      assert.match(result.stdout, /ac verify <taskId>/);
+      assert.match(result.stdout, /Git-ignored files/);
+      assert.match(result.stdout, /\.agentcarry\/project\.toml before policy approval/);
+      assert.match(result.stdout, /verify_input_paths = \["output\/report\.html"\]/);
+      assert.match(result.stdout, /--show-output/);
+    }
   });
 
   it("gives a direct policy hint when --allow-protected-path is mistakenly passed to ac verify", () => {

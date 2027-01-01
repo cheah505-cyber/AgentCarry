@@ -49,6 +49,7 @@ const MAX_TOTAL_FINGERPRINT_BYTES = 32 * 1024 * 1024;
 const MAX_SUBMODULE_RECURSION_DEPTH = 8;
 const MAX_INPUT_CLOSURE_DIR_DEPTH = 16;
 const MAX_INPUT_CLOSURE_FILES = 2048;
+const MAX_INPUT_CLOSURE_SUBDIRECTORIES = 2048;
 const RUNTIME_PROBE_TIMEOUT_MS = 3_000;
 const SNAPSHOT_SCRATCH_BYTES = 64 * 1024;
 
@@ -584,8 +585,12 @@ function fingerprintDirectoryClosure(
   relDir: string,
   budget: SnapshotWorkBudget,
 ): string {
-  const entries: Array<{ readonly path: string; readonly kind: "file"; readonly digest: string }> = [];
+  const entries: Array<
+    | { readonly path: string; readonly kind: "file"; readonly digest: string }
+    | { readonly path: string; readonly kind: "dir" }
+  > = [];
   let fileCount = 0;
+  let directoryCount = 0;
 
   function walk(currentRel: string, depth: number): void {
     assertSnapshotDeadline(budget);
@@ -613,6 +618,15 @@ function fingerprintDirectoryClosure(
           `Refusing symlink inside verify_input_paths directory: "${childRel}"`,
         );
       } else if (stat.isDirectory()) {
+        directoryCount += 1;
+        if (directoryCount > MAX_INPUT_CLOSURE_SUBDIRECTORIES) {
+          throw new VerificationGateError(
+            "VERIFICATION_SNAPSHOT_REJECTED",
+            `Refusing worktree snapshot: a verify_input_paths directory exceeds ${MAX_INPUT_CLOSURE_SUBDIRECTORIES} subdirectories.`,
+            { snapshotFailureReason: "INPUT_SUBDIRECTORY_LIMIT_EXCEEDED" },
+          );
+        }
+        entries.push({ path: childRel, kind: "dir" });
         walk(childRel, depth + 1);
       } else if (stat.isFile()) {
         fileCount += 1;
@@ -646,7 +660,8 @@ function fingerprintDirectoryClosure(
   }
 
   walk(relDir, 0);
-  return sha256Text(JSON.stringify(entries));
+  // A legacy file-only digest cannot prove that a now-missing empty directory was absent.
+  return sha256Text(JSON.stringify({ version: 2, entries }));
 }
 
 function fingerprintManifestInputClosure(

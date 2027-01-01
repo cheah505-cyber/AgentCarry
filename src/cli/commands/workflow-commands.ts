@@ -227,6 +227,12 @@ const TASK_HELP_TEXT = `Usage:
   ac task verify <taskId> [--seed <seed>] [--isolated-worktree] [--allow-dirty-path <path> --human-approved-policy] [--timeout-ms <n>] [--show-output] [--expected-revision <n>] [common]
   ac task done <taskId> [--expected-revision <n>] [common]
 
+Verification inputs (ac verify <taskId>):
+  Git-ignored files are not tracked by default. If a check reads an ignored artifact,
+  add its repo-relative path to .agentcarry/project.toml before policy approval:
+    verify_input_paths = ["output/report.html"]
+  Prefer the exact file over a directory where the check also writes logs.
+
 Verify Options:
   --show-output            Include full raw (unsanitized) stdout/stderr in "ac verify --json" output (omitted by default; applies with --json)
 
