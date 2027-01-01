@@ -15,6 +15,7 @@
 - [x] **`EVAL-HARNESS-V17-01`** | status: `done` | priority: `P0` | [Stage 0–1 · 绿轨] `evals/` 补齐 6 项硬断路器（按 HTTP attempt 原子预扣、不明占额、同命令同错指纹 `LOOP_GUARD` 及反例 mock）+ 开源中型仓 8 实例 equal-info 夹具与 4 holdout 槽位
 - [x] **`EVAL-CROSS-VENDOR-01`** | status: `done` | priority: `P0` | [Stage 1 · 绿轨 + 预算授权] 阶段一 `$50`（停跑 `$45`；实花 `$0.3670`）跑通三厂商 76 runs（OpenAI Codex `gpt-6-luna`/`gpt-6.1-terra` 32 runs + DeepSeek `deepseek-flash` 24 runs + Kimi `kimi-k3.2-flash` 20 runs）并输出五栏不合并实证报告（`docs/reviews/2026-12-30-stage1-eval-cross-vendor-report.md`）
 - [ ] **`STAGE1-GATE-01`** | status: `ready` | priority: `P0` | [Stage 1 · 绿轨] 汇总外部 8–12 人分组试用（含用户现状对照）与跨厂商实证，产出《Stage 1 决策卡》并锁死 Stage 2 唯一主线（P-A/B/C/D 之一）
+  - 2027-01-02 07:40（北京时间）后复查 [Reddit 新帖](https://www.reddit.com/user/Medium_Pomelo3166/submitted/)满 24 小时后的累计浏览与试用回访，注明采样时间；核对 GitHub / npm 统计覆盖日期，不将浏览或下载折算为试用人数。
 
 ---
 
@@ -30,8 +31,11 @@
   - **唤醒条件**：`STAGE1-GATE-01` 进入 Stage 2，或 ≥2 位真实试用者遇到自定义测试 helper/setup 文件绕过默认保护集。
 - [ ] **`HANDOFF-BRANCH-01`** | status: `suspended` | priority: `P2` | 评估显式带入带来源的跨分支笔记；默认隔离，不迁移任务状态或验收证据，先做作用域安全评审（见 [Stage 1 巡检与反馈](docs/reviews/2027-01-01-stage1-patrol.md)）。
   - **唤醒条件**：至少 2 位独立外部试用者提供实际跨分支手动交接案例，说明现有流程及成本。
+  - 2027-01-01：[Kith 维护者](https://www.reddit.com/r/SideProject/comments/1yygshq/comment/19uz8nms6bois/)也支持默认隔离、显式复制并标注来源分支和提交。两位评论者均未报告 AgentCarry 实测成本，维持挂起。
 - [ ] **`MCP-NAMED-GATE-01`** | status: `suspended` | priority: `P3` | 评估面向无 Shell 纯 MCP 宿主的“按名触发人类预注册门禁（禁传命令串）并写入绑定 tree hash 收据”模式（严守 `DEC-06` 7 工具上限前置评审；来源：`r/mcp` `u/Zestyclose_Smoke526`，见 [2027-01-01 反馈增补](docs/reviews/2027-01-01-community-feedback-intake.md)）
   - **唤醒条件**：≥2 位真实无 Shell MCP 宿主用户提出直接触发预注册验收门禁需求。
+  - 唤醒后评审[中断恢复](https://www.reddit.com/r/mcp/comments/1yygytw/comment/19uz9wmowaeow/)：先持久化运行 ID；子进程结果须校验来源及版本绑定，不凭文件或 PID 判定通过。失联且无可信结果时标为未知，不自动重跑。
+  - 现有写工具的[重放建议](https://www.reddit.com/r/mcp/comments/1yygytw/comment/19uzioglkk0rn/)独立于按名验收：客户端发送前保存幂等键，重放返回原操作快照，不应用它覆盖较新的本地状态。若复现客户端回退，单独评估区分操作版本与当前版本，不改变原收据语义。
 - [ ] **`AUDIT-AGENT-IDENTITY-01`** | status: `suspended` | priority: `P3` | 远期团队/合规审计观察：探索可验证 Agent 身份绑定与按 Agent 快照可用工具列表（来源：`r/mcp` `u/Embarrassed-Radio319`，见 [2027-01-01 反馈增补](docs/reviews/2027-01-01-community-feedback-intake.md)）
   - **唤醒条件**：与 `AC-014` 团队/企业治理同层唤醒，或出现真实合规审计团队需求。
 - [ ] **`HOST-BREADCRUMB-01`** | status: `suspended` | priority: `P3` | 进程中断/强杀兜底的“未验证恢复面包屑（`UNVERIFIED_BREADCRUMB`）”，以标签与已验证状态严格解耦（来源：`u/AlbedoOfMissouri`，见 [2026-12-31 反馈归档](docs/reviews/2026-12-31-community-feedback-synthesis.md)）

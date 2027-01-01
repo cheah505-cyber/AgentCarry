@@ -292,11 +292,12 @@ flowchart TD
 ### 操作件 3：外部试用者 1 页极简上手卡 + 第 7 天回访 6 问
 
 - **1 页上手卡（发给试用者）**：
-  1. **30 秒零写入体检**：`npx @agentcarry/cli@1.6.7 doctor --verbose`（只读估算当前仓跨工具常驻规则预算与文件漂移，不改仓库；若不想扫描 `~/.claude` 等全局配置可加 `--skip-global-configs`）。
+  1. **先体检，不改仓库**：在已有提交的 Git 仓库中运行 `npx @agentcarry/cli@1.6.7 doctor --verbose --skip-global-configs`（Node.js 24+，首次运行 npm 可能下载并缓存包）。如需检查全局宿主配置，可去掉 `--skip-global-configs`。
   2. **团队仓零污染启用（推荐 CLI-first，按需开 MCP）**：
-     - `G-handoff` 组：`npm i -g @agentcarry/cli@1.6.7 && ac setup --profile minimal --apply`，换工具时只用 `ac prime --changed` 和 `ac handoff save`；
-     - `G-evidence` 组：同上，再挑 1 个真实任务配 `ac task add ... --acceptance "<test-cmd>"` 走通 `ac verify` → `ac task done`（`ac approve` 仅由人在终端确认，不交给 Agent）。
-  3. **退出零残留**：随时 `ac setup --uninstall`，不碰 `.gitignore`，离开后项目测试与 CI 照常运行。
+     - 两组均可用 `npx @agentcarry/cli@1.6.7` 代替下文的 `ac`，无需全局安装。先运行 `ac setup --profile minimal --no-skill --json` 预览，确认后运行 `ac setup --profile minimal --no-skill --apply`。保留原有工具、Hook 和 CI，记录原先手动核对的步骤及耗时。
+     - `G-handoff` 组：换工具前运行 `ac handoff save --done "已完成的工作" --next "下一步"`（替换为真实内容）；在同一克隆、工作树和分支换工具后运行 `ac prime --changed`，记录仍需人工核对的内容及耗时。
+     - `G-evidence` 组：在上述流程外，挑一个真实任务。由本人在交互终端运行 `ac task add "任务标题" --id TRIAL-1 --acceptance "<test-cmd>" --human-approved-policy`（替换标题、未占用的 ID 和可信的项目测试命令），核对并亲自确认策略。创建成功后运行 `ac task claim TRIAL-1`，完成工作后运行 `ac verify TRIAL-1`，通过且未再改动时才运行 `ac task done TRIAL-1`。全程使用同一 ID，不让 Agent 代为审批。
+  3. **停止试用**：可直接停用 CLI。若另行接入过宿主，`ac setup --uninstall` 用于移除 AgentCarry 管理的配置块和 MCP 条目，不等于清空本地数据库或卸载 npm 包。
   4. **可选脱敏账单互助**：若愿协助我们统计真实一周消耗，可在本机运行只读聚合脚本仅导出 `usage` 数字（不含任何聊天正文、代码或密钥）；不提供完全不影响试用。
 - **第 7 天 15 分钟回访 6 问**（沿用 `v3.0` 不增问）：
   1. 这周在哪些 AI 工具间切换了？发生几次真实“需要接班”的瞬间？上次换工具前你原本自己要手动核对哪几件事？
