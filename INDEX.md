@@ -4,4 +4,6 @@
 
 - 核心入口：[AGENTS.md](AGENTS.md) · [PROJECT_SUMMARY.md](PROJECT_SUMMARY.md) · [HANDOFF.md](HANDOFF.md)（永久交接导航） · [TASKS.md](TASKS.md)（活跃路线图） · [README.md](README.md) · [SECURITY.md](SECURITY.md)
 - 专题与规划：[docs/CAPABILITIES.md](docs/CAPABILITIES.md) · [docs/roadmap-post-v167.md](docs/roadmap-post-v167.md) · [docs/offline-backup-restore.md](docs/offline-backup-restore.md) · [docs/ac-onboarding-scenarios.md](docs/ac-onboarding-scenarios.md) · [docs/ac-adoption-risk-register.md](docs/ac-adoption-risk-register.md) · [docs/project-management-standard.md](docs/project-management-standard.md)（可选重治理参考）
+- [可靠性整改策划书与八批排期](docs/reliability-delivery-plan.md) · [全局盲评交叉复核](docs/reviews/2027-01-01-global-synthesis.md)
+- 可靠性合格判据：[AC 核心可靠性合格标准与整改实施方案](docs/core-reliability-standard.md)
 - 历史与评审：[docs/reviews/](docs/reviews/) · [docs/project_proposal.md](docs/project_proposal.md) · [docs/research_report.md](docs/research_report.md) · [docs/sessions/2026-12-08-kickoff.md](docs/sessions/2026-12-08-kickoff.md)

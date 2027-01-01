@@ -14,7 +14,20 @@
 - [x] **`REPLAY-AUDIT-01`** | status: `done` | priority: `P0` | [Stage 0 · 绿轨] `v1.6.7` `handoff save` 外围分母重测 + 10 交接/5 短任务回放（含轮数/AC 调用/usage 列）+ 证据可读性审计
 - [x] **`EVAL-HARNESS-V17-01`** | status: `done` | priority: `P0` | [Stage 0–1 · 绿轨] `evals/` 补齐 6 项硬断路器（按 HTTP attempt 原子预扣、不明占额、同命令同错指纹 `LOOP_GUARD` 及反例 mock）+ 开源中型仓 8 实例 equal-info 夹具与 4 holdout 槽位
 - [x] **`EVAL-CROSS-VENDOR-01`** | status: `done` | priority: `P0` | [Stage 1 · 绿轨 + 预算授权] 阶段一 `$50`（停跑 `$45`；实花 `$0.3670`）跑通三厂商 76 runs（OpenAI Codex `gpt-6-luna`/`gpt-6.1-terra` 32 runs + DeepSeek `deepseek-flash` 24 runs + Kimi `kimi-k3.2-flash` 20 runs）并输出五栏不合并实证报告（`docs/reviews/2026-12-30-stage1-eval-cross-vendor-report.md`）
-- [ ] **`STAGE1-GATE-01`** | status: `ready` | priority: `P0` | [Stage 1 · 绿轨] 汇总外部 8–12 人分组试用（含用户现状对照）与跨厂商实证，产出《Stage 1 决策卡》并锁死 Stage 2 唯一主线（P-A/B/C/D 之一）
+> [AC 核心可靠性合格标准与整改实施方案](docs/core-reliability-standard.md)：六项不变量、R01–R26 与 R27–R48 补充场景。[八批整改策划书与排期](docs/reliability-delivery-plan.md)。未通过完整合格评定；既有测试通过不替代逐项证据。
+>
+> [可靠性开工卡：实验、验收条件与停止线](docs/reviews/2027-01-01-reliability-plan.md) · [四份盲评交叉复核](docs/reviews/2027-01-01-independent-review-synthesis.md)。先推进在研验收对照；独立安排摘要预算测试与策略续接实验，不等待招募。就绪不代表获准调整安全策略或调用付费模型。
+
+- [ ] **`VERIFY-COVERAGE-01`** | status: `in_progress` | priority: `P0` | 固化已跟踪/忽略 × 声明/未声明、旁路日志、目录成员与运行期变化对照；验收失败后不能沿用旧通过结果。
+- [ ] **`PRIME-BUDGET-01`** | status: `ready` | priority: `P0` | 固定负载升降预算，对照焦点、交接与规则交付；核对静态前缀、裁剪告警和作用域隔离。
+- [ ] **`POLICY-CONSISTENCY-01`** | status: `ready` | priority: `P0` | 区分策略交付、实际读取与行动；以合格任务有无、局部门槛、撤回及分支隔离为对照，按证据决定是否需要投影或版本依赖改造。
+- [ ] **`RELIABILITY-RACE-01`** | status: `ready` | priority: `P0` | 并发与中断：认领、撤销、关闭交错及未知副作用对账。
+- [ ] **`RELIABILITY-RESTORE-01`** | status: `ready` | priority: `P0` | 恢复与兼容：旧备份撤销、混版写入、收据及时钟回退。
+- [ ] **`RELIABILITY-HOST-01`** | status: `ready` | priority: `P1` | 入口一致性与宿主故障：对照无 Hook、异常、超时和真实阻断。
+- [ ] **`RELIABILITY-COST-01`** | status: `ready` | priority: `P1` | 规模、隐私与成本：独立清单、合成标记及强基线对照。
+- [ ] **`RELIABILITY-ASSESS-01`** | status: `ready` | priority: `P1` | 独立合格评定：复核前七批及 R01–R48，列出未测和阻断项。
+- [ ] **`UX-VERIFY-INPUT-01`** | status: `in_progress` | priority: `P2` | 两种 `verify --help` 显示精确路径配置和审批时机，仅改善可发现性。
+- [ ] **`STAGE1-GATE-01`** | status: `ready` | priority: `P0` | [仅 Stage 2 选线] 汇总外部 8–12 人分组试用（含用户现状对照）与跨厂商实证，产出《Stage 1 决策卡》并确定 Stage 2 唯一主线（P-A/B/C/D 之一）
   - 2027-01-02 07:40（北京时间）后复查 [Reddit 新帖](https://www.reddit.com/user/Medium_Pomelo3166/submitted/)满 24 小时后的累计浏览与试用回访，注明采样时间；核对 GitHub / npm 统计覆盖日期，不将浏览或下载折算为试用人数。
 
 ---
