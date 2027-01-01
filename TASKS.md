@@ -28,6 +28,8 @@
   - **唤醒条件**：Stage 2 选中 P-B 减摩擦主线，或外部试用复现推理回合摩擦。
 - [ ] **`SEC-CUSTOM-PROTECTED-01`** | status: `suspended` | priority: `P2` | 允许通过人类审批在 SQLite 作用域/任务策略中追加自定义受保护路径/模式（覆盖 runner config 导入的自定义 setup/mock 文件，严守 `DEC-06` 不向 `project.toml` 增破坏性新键；来源：`r/mcp` `u/milo_ashgrove` + `u/YieldinglyDistorted`，见 [2027-01-01 反馈增补](docs/reviews/2027-01-01-community-feedback-intake.md)）
   - **唤醒条件**：`STAGE1-GATE-01` 进入 Stage 2，或 ≥2 位真实试用者遇到自定义测试 helper/setup 文件绕过默认保护集。
+- [ ] **`HANDOFF-BRANCH-01`** | status: `suspended` | priority: `P2` | 评估显式带入带来源的跨分支笔记；默认隔离，不迁移任务状态或验收证据，先做作用域安全评审（见 [Stage 1 巡检与反馈](docs/reviews/2027-01-01-stage1-patrol.md)）。
+  - **唤醒条件**：至少 2 位独立外部试用者提供实际跨分支手动交接案例，说明现有流程及成本。
 - [ ] **`MCP-NAMED-GATE-01`** | status: `suspended` | priority: `P3` | 评估面向无 Shell 纯 MCP 宿主的“按名触发人类预注册门禁（禁传命令串）并写入绑定 tree hash 收据”模式（严守 `DEC-06` 7 工具上限前置评审；来源：`r/mcp` `u/Zestyclose_Smoke526`，见 [2027-01-01 反馈增补](docs/reviews/2027-01-01-community-feedback-intake.md)）
   - **唤醒条件**：≥2 位真实无 Shell MCP 宿主用户提出直接触发预注册验收门禁需求。
 - [ ] **`AUDIT-AGENT-IDENTITY-01`** | status: `suspended` | priority: `P3` | 远期团队/合规审计观察：探索可验证 Agent 身份绑定与按 Agent 快照可用工具列表（来源：`r/mcp` `u/Embarrassed-Radio319`，见 [2027-01-01 反馈增补](docs/reviews/2027-01-01-community-feedback-intake.md)）

@@ -10,21 +10,100 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/cheah505-cyber/AgentCarry/blob/main/LICENSE)
 [![Glama MCP Server](https://glama.ai/mcp/servers/cheah505-cyber/AgentCarry/badges/score.svg)](https://glama.ai/mcp/servers/cheah505-cyber/AgentCarry)
 
-**Claude Code 说测试通过了。换到 Codex 接手时，这个结果还算数吗？**
+**从 Claude Code 换到 Codex，不用复制聊天记录就能接着做。**
 
-AgentCarry 是一个本地命令行工具，让 **Claude Code**、**Codex CLI**、**Cursor** 和 **Google Antigravity** 共享待办、下一步和验收状态，不用复制聊天记录。每个 Git 克隆、工作树和分支的记录彼此隔离。
+AgentCarry 是一个本地命令行工具，按 Git 克隆、工作树和分支分别保存待办和下一步。你还可以检查上次通过验收的结果是否仍适用于当前文件。
 
-小改动用 `AGENTS.md` 和现有测试往往就够了。高风险任务可以要求**跑通你批准的检查才能结单**。AgentCarry 会拒绝过期的验收结果，还会对照任务开始时的提交检查受保护文件。
-
-**为什么要对照起始提交？** 在[一组对照实验](#hook-comparison)中，我们模拟上一轮助手放宽测试断言并提交。工作区干净，测试全绿。52 行 Git 钩子和脚本在 4 次试验中全部误放行，使用 AgentCarry 的 4 次试验均未误放行。
-
-[动手试一次交接和拦截](#try-it) · [什么时候 Git Hook 就够了？](#hook-comparison) · [60 次对照实验](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-30-route-a-three-arm-pilot-report.md)
+[试一次交接](#try-it) · [接入编程工具](#connect) · [体验验收拦截](#verify-demo) · [什么时候 Git Hook 就够了](#hook-comparison)
 
 ### 实际工作流一览
 
 ![AgentCarry 60 秒隔离沙箱实跑演示](https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.6.4/agentcarry-demo-v16-60s.gif)
 
-*（60 秒隔离沙箱实跑演示 — [下载 720p 高清 MP4](https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.6.4/agentcarry-demo-v16-60s.mp4)，本地可运行 `npm run demo` 一键复现，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 投票反馈后续路线图。）*
+*（60 秒隔离沙箱实跑演示 — [下载 720p 高清 MP4](https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.6.4/agentcarry-demo-v16-60s.mp4)，在已安装依赖的源码仓库中运行 `npm run demo` 一键复现，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 投票反馈后续路线图。）*
+
+<a id="try-it"></a>
+
+## 不用全局安装，先试一次交接
+
+需要 **Git 2.31+**、**Node.js 24+** 和 npm。请在没有同名 `ac-demo` 文件夹的临时目录里运行。首次运行 `npx` 可能会提示下载包，无需 AI 账号或编辑器配置。
+
+```bash
+git init -q ac-demo && cd ac-demo
+npx @agentcarry/cli init --local-only
+npx @agentcarry/cli handoff save --done "已复现舍入错误" --next "补一个半分金额的测试"
+npx @agentcarry/cli handoff show
+```
+
+在输出中找到这两行：
+
+```text
+Done: 已复现舍入错误
+Next: 补一个半分金额的测试
+```
+
+另开终端，进入同一工作树的同一分支，再运行最后一条命令，仍能看到这条笔记。它记录了你说的进展，**不能证明测试已通过**。`--local-only` 使用 Git 本地排除规则，让 AgentCarry 的项目文件不出现在 Git 状态中。
+
+想先检查已有仓库？在仓库里运行 `npx @agentcarry/cli doctor --verbose --skip-global-configs`，只读检查仓库内的指令预算和重复行，不写入项目文件。npm 仍可能缓存包。
+
+<a id="connect"></a>
+
+## 在编程工具中接手任务
+
+日常使用可运行 `npm i -g @agentcarry/cli` 安装 `ac` 命令。在已初始化的仓库里，让能执行 Shell 的助手运行 `ac prime --changed`（或 `npx @agentcarry/cli prime --changed`）。除了交接笔记，助手还能看到待办和改动文件对应的规则。
+
+- **Claude Code**：[配置 SessionStart 钩子](#claude-code)，让新会话自动加载上下文。
+- **Codex CLI / Antigravity**：[添加仓库指令](#cli-agents)，告诉助手何时加载上下文。
+- **Cursor**：[使用项目规则或 MCP](#cursor)。其他工具见[接入指南](#host-setup)。
+
+只查看接入计划、不应用配置，用 `ac setup --json`。在交互终端中直接运行 `ac setup` 还会询问是否应用计划。
+
+<a id="verify-demo"></a>
+
+## 可选：看一次验收结果如何过期
+
+继续使用刚才的临时仓库。小改动只用交接即可；想看验收如何工作，请**逐段运行**。若未全局安装，把每条命令中的 `ac` 换成 `npx @agentcarry/cli`。
+
+**1. 审批并运行检查。** 请本人在交互终端查看命令，确认后输入 `APPROVE`。这里用 `node --version` 只演示验收结果何时过期，实际项目应批准真正的测试命令。
+
+```bash
+ac task add "验证示例环境" --id T1 --acceptance "node --version" --human-approved-policy
+ac task claim T1
+ac verify T1
+```
+
+**2. 验收后改动文件。** 最后一条命令应当失败，因为当前工作树与验收时的快照已不一致。
+
+```bash
+echo "after verify" > notes.txt
+ac task done T1
+```
+
+预期失败错误码：`VERIFICATION_EVIDENCE_STALE`。
+
+**3. 重新验收当前快照。** 验收通过后再结单。
+
+```bash
+ac verify T1 && ac task done T1
+```
+
+> **非交互终端 / AI 审批指引**：当非交互 Agent 请求策略变更（`--human-approved-policy`）时，AgentCarry 会 fail-closed 并打印 5 分钟审批票据码；你只需在自己的终端执行 `ac approve <code>`（或开 `ac ui --enable-approvals`）批准即可。团队共享仓库可提交 `.agentcarry/project.toml` 共享项目 ID，个人独行试用保持 `--local-only` 即可零侵入、不改 `.gitignore`。
+
+<details>
+<summary>受保护文件和被 Git 忽略的验收输入</summary>
+
+*（业务代码未提交即可直接 `ac verify`。若任务需要 AI 合法扩展指定测试文件，请在 `ac task add` 或 `ac task set-policy` 时通过 `--allow-protected-path <path>` 预先批准精确路径，AI 即可无需交互终端自主验收；未授权修改受保护测试/配置文件无论未提交（`PROTECTED_PATH_DIRTY`）还是已提交（`PROTECTED_PATH_COMMITTED`，含 `git commit` / `git mv` / `git commit --amend` / `git replace`）都会被拦截，除非人类复核后显式执行 `--refresh-baseline`。）*
+
+> **在 `ac verify` 中纳入被 `.gitignore` 忽略的构建/报告产物**：快照默认仅跟踪 Git 可见文件。如果验收命令依赖某个被 Git 忽略的生成文件，可在 `.agentcarry/project.toml` 中精确指定单个相对路径（不支持 glob），既能捕获 1 字节改动，又能避免盯整个目录时被检查自身写入的日志误触发失效：
+> ```toml
+> verify_input_paths = ["output/report.html"]
+> ```
+> [一位 Windows + Codex 用户实测](https://github.com/cheah505-cyber/AgentCarry/discussions/1#discussioncomment-20919530)：只跟踪 HTML，就能发现 `18/18` 变成 `17/18` 这一字节的改动，又不会把检查程序自己写的日志误判为报告变动。*（默认不自动监控的边界：未显式列出的 `.gitignore` 文件，以及内置受保护测试/配置清单之外被 runner 配置额外 import 的自定义 helper/setup 模块。）*
+
+</details>
+
+<details>
+<summary>实例：从 Claude Code 交接给 Codex CLI</summary>
 
 ```text
 # 会话 1 — Claude Code（完成 T1、验收、留交接）
@@ -41,13 +120,7 @@ $ ac task claim T2      # 实现 formatMoney -> ac verify T2 -> ac task done T2
 
 *（时间线改写自 [Claude Code ↔ Codex CLI 实机签收报告](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-09-ac008-live-signoff.md)：3 次真实切换、5/5 任务结单、0 次手工复制粘贴。）*
 
-回归示例——如果 AI 测完后又偷偷改了代码？
-
-```text
-$ ac verify T3          # Verification PASSED for task T3
-  （AI 修改了 src/sum.ts）
-$ ac task done T3       # failed: Verification evidence for task T3 is stale（必须重跑 ac verify T3）
-```
+</details>
 
 ---
 
@@ -100,52 +173,6 @@ flowchart LR
 
 ---
 
-<a id="try-it"></a>
-
-## ⚡ 快速开始（30 秒本地试跑）
-
-> **前置条件**：需要 **Node.js `>= 24.0.0`**（依赖内置 `node:sqlite`），请先确认 `node -v`。
-
-想在已有仓库里先做一次零写入体检？30 秒只读估算跨工具常驻规则预算与跨文件重复漂移（加 `--skip-global-configs` 可仅扫描当前仓库）：
-
-```bash
-npx @agentcarry/cli doctor --verbose --skip-global-configs
-```
-
-在新仓库里试一次交接，再看验收后改文件会发生什么。可以用 `npm i -g @agentcarry/cli` 全局安装，也可以把下方**每个** `ac` 换成 `npx @agentcarry/cli`。这里用 `node --version` 演示验收结果何时失效；实际任务请批准真正的测试命令。
-
-```bash
-mkdir ac-demo && cd ac-demo && git init
-ac init --local-only
-ac handoff save --done "初始化示例仓库" --next "验收并结单 T1"
-ac prime                                # 输出稳定静态前缀 + 动态尾活跃交接
-
-# 【由你本人在真实终端执行】批准一次校验命令（键入 APPROVE 回车）：
-ac task add "验证示例环境" --id T1 --acceptance "node --version" --human-approved-policy
-ac task claim T1 && ac verify T1
-
-# 验后修改文件 → 结单会自动因证明过期被拦截，重跑验收后才放行：
-echo "after verify" > notes.txt
-ac task done T1                         # 被拦截：verification evidence is stale
-ac verify T1 && ac task done T1         # 重验通过 -> 正常结单
-```
-
-> **在 `ac verify` 中纳入被 `.gitignore` 忽略的构建/报告产物**：快照默认仅跟踪 Git 可见文件。如果验收命令依赖某个被 Git 忽略的生成文件，可在 `.agentcarry/project.toml` 中精确指定单个相对路径（不支持 glob），既能捕获 1 字节改动，又能避免盯整个目录时被检查自身写入的日志误触发失效：
-> ```toml
-> verify_input_paths = ["output/report.html"]
-> ```
-> [一位 Windows + Codex 用户实测](https://github.com/cheah505-cyber/AgentCarry/discussions/1#discussioncomment-20919530)：只跟踪 HTML，就能发现 `18/18` 变成 `17/18` 这一字节的改动，又不会把检查程序自己写的日志误判为报告变动。*（默认不自动监控的边界：未显式列出的 `.gitignore` 文件，以及内置受保护测试/配置清单之外被 runner 配置额外 import 的自定义 helper/setup 模块。）*
-
-> **非交互终端 / AI 审批指引**：当非交互 Agent 请求策略变更（`--human-approved-policy`）时，AgentCarry 会 fail-closed 并打印 5 分钟审批票据码；你只需在自己的终端执行 `ac approve <code>`（或开 `ac ui --enable-approvals`）批准即可。团队共享仓库可提交 `.agentcarry/project.toml` 共享项目 ID，个人独行试用保持 `--local-only` 即可零侵入、不改 `.gitignore`。
-
-> **Pi Coding Agent 用户（`pi-package`）**：可直接运行 `pi install npm:@agentcarry/cli` 安装为原生 Pi 包（内置缓存安全扩展、`/ac` 快捷命令、底部状态栏与随包 `agentcarry` Skill，无需提前全局安装 `ac`）。若此前已通过 `ac setup --apply` 安装过 `~/.agents/skills/agentcarry/SKILL.md`，可运行 `pi config` 禁用其中一份重复 Skill 以消除重名提示。
-
-> **一键检测与接入本机 AI 工具**：在任意 Git 仓库内运行 `ac setup`（默认严格只读预览）即可识别本机已安装宿主与共享 `SKILL.md` 状态。执行 `ac setup --apply` 创建或无损合并缺失的仓库级配置（绝不覆盖已有用户文件），并可安装用户级共享 `SKILL.md`（加 `--no-skill` 可跳过）。如需显式写入用户级全局 MCP 配置，可加 `--global`（回退用 `--uninstall --global`）：自动全局写入仅覆盖 **7 个经审计宿主**（`codex-cli`、`opencode`、`antigravity`、`pi`、`claude-code`、`gemini-cli`、`github-copilot`），强制交互终端 `[y/N]` 预览确认并在 `~/.agentcarry/backups/setup/<runId>/` 留存受限备份（`0700`/`0600`）；**`grok-build` 保持仅探测与手动指引（`manual_only`）**，非交互终端严格 fail-closed 拒绝写入。
-
-*（业务代码未提交即可直接 `ac verify`。若任务需要 AI 合法扩展指定测试文件，请在 `ac task add` 或 `ac task set-policy` 时通过 `--allow-protected-path <path>` 预先批准精确路径，AI 即可无需交互终端自主验收；未授权修改受保护测试/配置文件无论未提交（`PROTECTED_PATH_DIRTY`）还是已提交（`PROTECTED_PATH_COMMITTED`，含 `git commit` / `git mv` / `git commit --amend` / `git replace`）都会被拦截，除非人类复核后显式执行 `--refresh-baseline`。）*
-
----
-
 ## 安装之后，你能用它做什么？
 
 装好 `@agentcarry/cli`、在仓库里跑一次 `ac init`，这 7 件事就能直接用：
@@ -189,9 +216,15 @@ AgentCarry 严守 **质量零退化前提（`DEC-07`）**：所有省 Token 机�
 
 ---
 
+<a id="host-setup"></a>
+
 ## 接入你的 AI 编程工具
 
 > **CLI 优先、MCP 按需开启**：如果你的 AI 编程助手能直接执行 Shell 命令，纯 CLI + Hook / Skill 即可完整工作，且**零常驻 MCP Schema 开销**（每会话省约 `~1.2k` tokens）。仅在无 Shell 宿主或明确需要结构化工具协议时再注册 `ac mcp`。
+
+> **一键检测与接入本机 AI 工具**：在任意 Git 仓库内运行 `ac setup --json`（只读预览）即可识别本机已安装宿主与共享 `SKILL.md` 状态。执行 `ac setup --apply` 创建或无损合并缺失的仓库级配置（绝不覆盖已有用户文件），并可安装用户级共享 `SKILL.md`（加 `--no-skill` 可跳过）。如需显式写入用户级全局 MCP 配置，可加 `--global`（回退用 `--uninstall --global`）：自动全局写入仅覆盖 **7 个经审计宿主**（`codex-cli`、`opencode`、`antigravity`、`pi`、`claude-code`、`gemini-cli`、`github-copilot`），强制交互终端 `[y/N]` 预览确认并在 `~/.agentcarry/backups/setup/<runId>/` 留存受限备份（`0700`/`0600`）；**`grok-build` 保持仅探测与手动指引（`manual_only`）**，非交互终端严格 fail-closed 拒绝写入。
+
+> **Pi Coding Agent 用户（`pi-package`）**：可直接运行 `pi install npm:@agentcarry/cli` 安装为原生 Pi 包（内置缓存安全扩展、`/ac` 快捷命令、底部状态栏与随包 `agentcarry` Skill，无需提前全局安装 `ac`）。若此前已通过 `ac setup --apply` 安装过 `~/.agents/skills/agentcarry/SKILL.md`，可运行 `pi config` 禁用其中一份重复 Skill 以消除重名提示。
 
 `ac adapter` 只向终端**打印**配置片段，绝不自动修改你的宿主配置文件。
 
@@ -222,6 +255,8 @@ cp "$(npm root -g)/@agentcarry/cli/skills/agentcarry/SKILL.md" ~/.zcode/skills/a
 New-Item -ItemType Directory -Force "$HOME\.agents\skills\agentcarry" | Out-Null
 Copy-Item "$(npm root -g)\@agentcarry\cli\skills\agentcarry\SKILL.md" "$HOME\.agents\skills\agentcarry\SKILL.md"
 ```
+
+<a id="cli-agents"></a>
 
 ### Codex CLI / Antigravity / 其他 CLI 助手
 ```bash
@@ -295,7 +330,7 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 5. **如何检查更新并升级到最新版？**
    因为 AgentCarry 零后台联网，不会自动更新。随时可通过 `npm outdated -g @agentcarry/cli` 查看最新版本，并用 `npm install -g @agentcarry/cli@latest` 升级（或在 GitHub 点击 **Watch → Releases** 接收发版通知）。
 6. **会和 RTK 或已有的全局 Hooks（`SessionStart` / `PreToolUse` / `PostToolUse` / `Stop`）冲突吗？**
-   绝大多数场景兼容。`ac setup` 默认只读预览接入计划；`ac setup --apply` 仅创建/合并仓库级文件并可安装用户级共享 `SKILL.md`（加 `--no-skill` 可跳过），除非显式传 `--global` 并在交互终端确认 `[y/N]`，绝不修改宿主全局配置。项目级 `SessionStart` Hook 在含 `.agentcarry/project.toml` 的未绑定 worktree 输出单行提示，在无 manifest 目录保持静默（`suppressOutput: true`）。`ac verify` 由 Node 直接执行、不经过宿主 Bash Hook。RTK 这类命令输出压缩插件可与 AgentCarry 互补共存（保持 `ac` 命令透传或改走 `ac mcp`）。需注意：若 `PostToolUse` 自动格式化在 `ac verify` 之后改了文件，快照门禁会按设计要求重验；关于与内置记忆或外部记忆 MCP 的分层共存方式，请见下方 FAQ #7。
+   绝大多数场景兼容。`ac setup --json` 只读预览接入计划；`ac setup --apply` 仅创建/合并仓库级文件并可安装用户级共享 `SKILL.md`（加 `--no-skill` 可跳过），除非显式传 `--global` 并在交互终端确认 `[y/N]`，绝不修改宿主全局配置。项目级 `SessionStart` Hook 在含 `.agentcarry/project.toml` 的未绑定 worktree 输出单行提示，在无 manifest 目录保持静默（`suppressOutput: true`）。`ac verify` 由 Node 直接执行、不经过宿主 Bash Hook。RTK 这类命令输出压缩插件可与 AgentCarry 互补共存（保持 `ac` 命令透传或改走 `ac mcp`）。需注意：若 `PostToolUse` 自动格式化在 `ac verify` 之后改了文件，快照门禁会按设计要求重验；关于与内置记忆或外部记忆 MCP 的分层共存方式，请见下方 FAQ #7。
 7. **如果我已经重度依赖宿主内置记忆（Claude Auto-Memory / Cursor Memories）或外部记忆（Mem0 / Hindsight），怎么和 AgentCarry 共存？**
    不需要卸载或清空个人记忆，按分层切清职责即可：**跨项目个人偏好与泛背景回忆**留在宿主/外部记忆，**项目硬规范、任务状态、版本化验收与跨宿主交接**由仓库文档与 AgentCarry 负责。三步完成：
    1. **一次性提纯**：把确属当前项目的规范手工摘录进仓库 `AGENTS.md`（或用 `ac import --file <仓内相对路径>` / `ac memory add --propose` 提议并经人工审批），再从原有记忆中清理过时的项目规则与任务进度。
@@ -346,7 +381,7 @@ ac adapter cursor-rules         # -> 保存为 .cursor/rules/agentcarry.mdc
 | 分组 | 命令 | 用途 |
 | :--- | :--- | :--- |
 | **连续性** | `ac init [--local-only]` | 生成 `.agentcarry/project.toml` 并绑定当前 Git clone/worktree/branch 作用域（`--local-only` 在未跟踪时写入 `.git/info/exclude`） |
-| | `ac setup [--apply] [--profile minimal\|repo] [--global]` / `ac setup --uninstall [--global]` | 默认只读检测宿主/仓库/Skill 状态；`--apply` 无损创建/合并仓库配置与通用 `SKILL.md`（`minimal` 保持 `.agentcarry/` 仅本地生效；`--profile` 与 `--uninstall` 互斥）；显式 `--global` 经 TTY `[y/N]` + 备份配置 7 个已审计宿主（`grok-build` 仅探测） |
+| | `ac setup [--apply] [--profile minimal\|repo] [--global]` / `ac setup --uninstall [--global]` | 用 `--json` 只读检查，交互式 `ac setup` 在应用前询问；`--apply` 无损创建/合并仓库配置与通用 `SKILL.md`（`minimal` 保持 `.agentcarry/` 仅本地生效；`--profile` 与 `--uninstall` 互斥）；显式 `--global` 经 TTY `[y/N]` + 备份配置 7 个已审计宿主（`grok-build` 仅探测） |
 | | `ac backup [verify <backup-file>]` | 创建或校验 WAL 一致单文件 SQLite 备份 + SHA-256 manifest（`0700`/`0600`，禁止写入 Git 仓内） |
 | | `ac restore <backup-file> [--force]` | 在 `.ac-restore.lock` 加锁保护与强制前置备份下恢复已校验快照（`--force` 覆盖已有库须交互终端确认，与 `--json` 互斥） |
 | | `ac prime [--path\|--changed] [--task <id>] [--rules-page <n>]` | 编译缓存友好静态前缀 + 动态尾部，优先注入命中路径 L2 规则、披露被裁 ID，或只读分页补全密集 L2 规则 |

@@ -50,6 +50,17 @@
       "https://www.reddit.com/r/LLMDevs/comments/1yxnluu/we_tested_plain_agentsmd_vs_a_52loc_git_hook/",
       "https://www.reddit.com/r/codex/comments/1yygld9/a_clean_git_status_missed_a_weakened_test_in_my/"
     ],
+    "reddit_stage1_feedback": [
+      "https://www.reddit.com/r/mcp/comments/1yxpqtw/",
+      "https://www.reddit.com/r/mcp/comments/1yygytw/",
+      "https://www.reddit.com/r/SideProject/comments/1yxpmc7/",
+      "https://www.reddit.com/r/SideProject/comments/1yygshq/",
+      "https://www.reddit.com/r/SideProject/comments/1yygshq/comment/19uz7hmynfug0/",
+      "https://www.reddit.com/r/AgentsOfAI/comments/1yx30r8/comment/19uz483p5dmyp/",
+      "https://www.reddit.com/r/ClaudeCoding/comments/1yxpafe/",
+      "https://www.reddit.com/r/IMadeThis/comments/1yygw5h/",
+      "https://www.reddit.com/user/Medium_Pomelo3166/comments/1yyh17t/"
+    ],
     "reddit_weekly_showcase": [
       "https://www.reddit.com/r/ClaudeCode/comments/1yvjgtd/comment/19uz3spmd7d6r/"
     ],
@@ -141,7 +152,7 @@
     ]
   },
   "last_patrol": {
-    "date": "2026-12-31",
+    "date": "2027-01-01",
     "platforms_checked": [
       "github",
       "dev_to",
@@ -150,17 +161,19 @@
       "oschina",
       "hacker_news",
       "reddit",
-      "x_twitter"
+      "x_twitter",
+      "npm"
     ],
     "summary": {
-      "github": "1 star, 0 forks, 0 open issues; 最新 main CI & CodeQL 全绿; AgentCarry Discussion #1 收到真实 Windows+Codex 用户 mattbaconz 实测反馈并已完成 Veyset 互测与回复; zernie/testbud Issue #1694 收到维护者回复待跟进 --harness=codex; config-drift-checker Disc #30 与 PR #25243/#1675 暂无更新",
-      "dev_to": "76-run 实测文 0 评论; 已回复旧文 Heinrich Neb 新跟进评论（验证 Replied）",
-      "juejin": "76-run 实测文 7 阅读，已回复 AI福利情报局 评论（验证 评论 2）; badhope 私信暂无新回复",
-      "csdn": "76-run 实测文 0 评论，消息中心空",
-      "oschina": "人工确认无新评论与私信",
-      "hacker_news": "item 51082345 官方 API 复查仍为 dead:true（score 1, 0 评论）",
-      "reddit": "9 条未读评论全部回复并验证落盘（r/AgentsOfAI 1yx30r8 x6 + r/AI_Agents 1yx3qp3 x3）; 已按版规在 r/LLMDevs 发布 60-run 3-arm 对抗实测帖（1yxnluu，Resource Flair）并验证存活; r/LocalLLaMA 本版评论 karma 仍 <5（4 条评论均 1 分）",
-      "x_twitter": "人工确认无新评论与加密私信; @NNaumovsky 暂无回复; 已完成今日 3 条 0 外链技术回复（@GonnabeNikhil、@sedibuilds、@BIANHAI123）并全部验证送达"
+      "github": "1 star、0 forks、0 open issues；Discussion #1 4 条评论。26a3cd8 CI 和 CodeQL 通过。12 月 17–30 日 UTC 浏览 18（独立 14），克隆 1228（独立 300）。",
+      "npm": "@agentcarry/cli 12 月 24–30 日 2046 次下载，前周 540；30 天 4636。统计窗口尚未覆盖本轮新帖。",
+      "dev_to": "76-run 文章 0 评论。",
+      "juejin": "76-run 文章 25 阅读、4 评论；资料仍在审核。",
+      "csdn": "76-run 文章 280 阅读、0 评论。",
+      "oschina": "76-run 文章 76 阅读、1 评论，新头像和简介已公开。",
+      "hacker_news": "51082345 仍为 dead:true。",
+      "reddit": "08:29 UTC+8 快照见 docs/reviews/2027-01-01-stage1-patrol.md。Karma 23+2。快照后回复 SideProject 19uz51ayjhmg5 并邀请试用（19uz7hmynfug0）；尚非试用证据。node 1yygsme 及 indiehackers 1yygtmj 已移除。",
+      "x_twitter": "76-run 可见主题串未见外部回复；未检查私信。"
     }
   },
   "retention_policy": {

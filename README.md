@@ -10,21 +10,100 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/cheah505-cyber/AgentCarry/blob/main/LICENSE)
 [![Glama MCP Server](https://glama.ai/mcp/servers/cheah505-cyber/AgentCarry/badges/score.svg)](https://glama.ai/mcp/servers/cheah505-cyber/AgentCarry)
 
-**Claude Code says the tests passed. Can Codex still trust that result?**
+**Pick up a Claude Code task in Codex without pasting the chat.**
 
-AgentCarry is a local CLI that hands off open tasks, the next step and verification status between **Claude Code**, **Codex CLI**, **Cursor** and **Google Antigravity**. Each Git clone, worktree and branch gets its own history. No chat transcript to paste.
+AgentCarry is a local CLI that remembers the next step and open tasks for each Git clone, worktree and branch. You can also check whether a passing result still applies to the files you have now.
 
-For a quick fix, `AGENTS.md` and your tests may be enough. For higher-risk tasks, **require a check you approve before the agent can close the task**. AgentCarry rejects stale results and checks protected files against the task’s starting commit.
-
-**Why check the commit?** In [one pilot scenario](#hook-comparison), a previous session weakened a test and committed it. The tree was clean. Tests passed. The 52-line Git hook and script accepted the change in 4 of 4 runs; AgentCarry workflows accepted it in 0 of 4.
-
-[Try a handoff and a blocked completion](#try-it) · [When a Git hook is enough](#hook-comparison) · [60-run comparison](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-30-route-a-three-arm-pilot-report.md)
+[Try a handoff](#try-it) · [Connect your tools](#connect) · [Try verification](#verify-demo) · [When a Git hook is enough](#hook-comparison)
 
 ### See it in action
 
 ![AgentCarry 60-second live sandbox demo](https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.6.4/agentcarry-demo-v16-60s.gif)
 
-*(60-second live sandbox demo — [download 720p MP4](https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.6.4/agentcarry-demo-v16-60s.mp4), reproduce locally with `npm run demo`, or share roadmap feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1).)*
+*(60-second live sandbox demo — [download 720p MP4](https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.6.4/agentcarry-demo-v16-60s.mp4), reproduce from a source checkout with `npm run demo`, or share roadmap feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1).)*
+
+<a id="try-it"></a>
+
+## Try a handoff without installing globally
+
+Use **Git 2.31+**, **Node.js 24+** and npm. Start in a scratch directory where `ac-demo` doesn’t exist. The first `npx` call may ask to download the package. No AI account or editor setup is needed.
+
+```bash
+git init -q ac-demo && cd ac-demo
+npx @agentcarry/cli init --local-only
+npx @agentcarry/cli handoff save --done "Reproduced the rounding bug" --next "Add a half-cent test"
+npx @agentcarry/cli handoff show
+```
+
+Look for these two lines:
+
+```text
+Done: Reproduced the rounding bug
+Next: Add a half-cent test
+```
+
+Open another terminal in the same checkout and branch and repeat the last command. The note is still there. It records what you told AgentCarry, **not proof that a test passed**. `--local-only` keeps the project files out of Git status using Git’s local exclude file.
+
+Trying an existing repository? Run `npx @agentcarry/cli doctor --verbose --skip-global-configs` there to inspect instruction budgets and duplicate lines without writing to the repo. npm may still cache the package.
+
+<a id="connect"></a>
+
+## Pick up the task in your coding tool
+
+For regular use, `npm i -g @agentcarry/cli` installs the `ac` command. In the initialized repo, ask a shell-capable agent to run `ac prime --changed` (or `npx @agentcarry/cli prime --changed`). It gets the handoff **plus** open tasks and rules for changed files.
+
+- **Claude Code:** [configure the SessionStart hook](#claude-code) to load context when a session starts.
+- **Codex CLI / Antigravity:** [add repository instructions](#cli-agents) for when to load context.
+- **Cursor:** [use project rules or MCP](#cursor). For other tools, see the [host setup guide](#host-setup).
+
+To preview the setup plan without applying it, run `ac setup --json`. In an interactive terminal, plain `ac setup` also asks whether to apply the plan.
+
+<a id="verify-demo"></a>
+
+## Optional: see why an earlier pass can expire
+
+Stay in the same scratch repo. You can stop at handoffs for small fixes. To try verification, run the following blocks **one at a time**. Without a global install, replace `ac` with `npx @agentcarry/cli` in each command.
+
+**1. Approve a check and run it.** Review the command yourself in an interactive terminal and type `APPROVE` if you agree. Here `node --version` only demonstrates when a result expires. For real work, approve your actual test command.
+
+```bash
+ac task add "Verify demo" --id T1 --acceptance "node --version" --human-approved-policy
+ac task claim T1
+ac verify T1
+```
+
+**2. Change a file after the check.** The last command should fail because the working tree no longer matches the verified snapshot.
+
+```bash
+echo "after verify" > notes.txt
+ac task done T1
+```
+
+Expected failure code: `VERIFICATION_EVIDENCE_STALE`.
+
+**3. Verify the new snapshot.** Once verification passes, close the task.
+
+```bash
+ac verify T1 && ac task done T1
+```
+
+> **Non-TTY / AI agent approvals**: when a non-interactive agent requests a policy change (`--human-approved-policy`), AgentCarry fails closed and prints a 5-minute ticket code. Approve it from your own terminal with `ac approve <code>` (or `ac ui --enable-approvals`). In a shared team repo, commit `.agentcarry/project.toml` to share the project ID across collaborators and worktrees, or keep `--local-only` to try solo without touching `.gitignore`.
+
+<details>
+<summary>Protected files and ignored verification inputs</summary>
+
+*(Business code edits can remain uncommitted during `ac verify`. If a task requires the agent to add or expand specific test files, pre-authorize those exact paths with `--allow-protected-path <path>` on `ac task add` or `ac task set-policy` so the agent can work without interactive TTY prompts. Unauthorized edits to protected tests/configs are blocked whether uncommitted (`PROTECTED_PATH_DIRTY`) or committed (`PROTECTED_PATH_COMMITTED`, including `git commit`, `git mv`, `git commit --amend`, and `git replace`) unless a human explicitly reviews and runs `--refresh-baseline`.)*
+
+> **Tracking gitignored build/report outputs in `ac verify`**: by default, snapshots track Git-visible files. If your acceptance check reads or validates a gitignored artifact, pin exact repo-relative file paths in `.agentcarry/project.toml` (globs are not supported) so you catch 1-byte edits without tripping over check logs written to the same folder:
+> ```toml
+> verify_input_paths = ["output/report.html"]
+> ```
+> [A Windows + Codex user tried this](https://github.com/cheah505-cyber/AgentCarry/discussions/1#discussioncomment-20919530): tracking just the HTML caught a one-byte change from `18/18` to `17/18` without flagging the log the check itself wrote. *(What it doesn't watch automatically: unlisted gitignored files, and arbitrary helper/setup modules imported outside the built-in protected test/config patterns.)*
+
+</details>
+
+<details>
+<summary>Example: Claude Code hands off to Codex CLI</summary>
 
 ```text
 # Session 1 — Claude Code (implements T1, verifies, saves handoff)
@@ -41,13 +120,7 @@ $ ac task claim T2      # implements formatMoney -> ac verify T2 -> ac task done
 
 *(Timeline adapted from the live [Claude Code ↔ Codex CLI signoff](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-09-ac008-live-signoff.md): 3 switches, 5/5 tasks closed, 0 manual copy-paste.)*
 
-Regression check — what if an agent edits code after tests pass?
-
-```text
-$ ac verify T3          # Verification PASSED for task T3
-  (agent edits src/sum.ts)
-$ ac task done T3       # failed: Verification evidence for task T3 is stale (re-run ac verify T3)
-```
+</details>
 
 ---
 
@@ -100,52 +173,6 @@ flowchart LR
 
 ---
 
-<a id="try-it"></a>
-
-## ⚡ Quick Start (30-Second Local Tryout)
-
-> **Prerequisite**: requires **Node.js `>= 24.0.0`** (uses built-in `node:sqlite`). Check `node -v` first.
-
-Want a zero-write check in an existing repo first? Inspect cross-tool instruction budgets and duplicate-line drift read-only (add `--skip-global-configs` to scan only the repository):
-
-```bash
-npx @agentcarry/cli doctor --verbose --skip-global-configs
-```
-
-Try a handoff and a stale check in a new repo. Install once with `npm i -g @agentcarry/cli`, or replace **each** `ac` below with `npx @agentcarry/cli`. The demo uses `node --version` to show when a pass expires; for a real task, approve your actual test command.
-
-```bash
-mkdir ac-demo && cd ac-demo && git init
-ac init --local-only
-ac handoff save --done "Set up demo" --next "Verify and ship T1"
-ac prime                                # loads stable prefix + active handoff in dynamic tail
-
-# [Human in an interactive terminal] Approve a check command once (type APPROVE):
-ac task add "Verify demo" --id T1 --acceptance "node --version" --human-approved-policy
-ac task claim T1 && ac verify T1
-
-# Edit a file after passing -> closing is automatically blocked as stale until re-verified:
-echo "after verify" > notes.txt
-ac task done T1                         # blocked: verification evidence is stale
-ac verify T1 && ac task done T1         # re-verified -> passes and closes
-```
-
-> **Tracking gitignored build/report outputs in `ac verify`**: by default, snapshots track Git-visible files. If your acceptance check reads or validates a gitignored artifact, pin exact repo-relative file paths in `.agentcarry/project.toml` (globs are not supported) so you catch 1-byte edits without tripping over check logs written to the same folder:
-> ```toml
-> verify_input_paths = ["output/report.html"]
-> ```
-> [A Windows + Codex user tried this](https://github.com/cheah505-cyber/AgentCarry/discussions/1#discussioncomment-20919530): tracking just the HTML caught a one-byte change from `18/18` to `17/18` without flagging the log the check itself wrote. *(What it doesn't watch automatically: unlisted gitignored files, and arbitrary helper/setup modules imported outside the built-in protected test/config patterns.)*
-
-> **Non-TTY / AI agent approvals**: when a non-interactive agent requests a policy change (`--human-approved-policy`), AgentCarry fails closed and prints a 5-minute ticket code. Approve it from your own terminal with `ac approve <code>` (or `ac ui --enable-approvals`). In a shared team repo, commit `.agentcarry/project.toml` to share the project ID across collaborators and worktrees, or keep `--local-only` to try solo without touching `.gitignore`.
-
-> **Pi Coding Agent users (`pi-package`)**: install directly as a Pi package via `pi install npm:@agentcarry/cli` (loads the cache-safe AgentCarry extension with `/ac` commands, footer status, and bundled `agentcarry` skill — no global `ac` binary required). If you also installed `~/.agents/skills/agentcarry/SKILL.md` via `ac setup --apply`, run `pi config` to disable one duplicate skill entry.
-
-> **One-command onboarding for your installed AI hosts**: run `ac setup` (strictly read-only preview) inside any Git repo to detect installed hosts and shared `SKILL.md` status. Run `ac setup --apply` to create/merge missing repository configs without overwriting existing user files and optionally install user-level `SKILL.md` (`--no-skill` skips Skill installation). To register user-level global MCP entries explicitly, pass opt-in `ac setup --apply --global` (and `--uninstall --global` to undo): automatic global writes cover **7 audited hosts** (`codex-cli`, `opencode`, `antigravity`, `pi`, `claude-code`, `gemini-cli`, `github-copilot`), require interactive TTY `[y/N]` confirmation with preview, and back up existing host configs under `~/.agentcarry/backups/setup/<runId>/` (`0700`/`0600`); **`grok-build` stays probe-only (`manual_only`)** and non-TTY invocations fail closed.
-
-*(Business code edits can remain uncommitted during `ac verify`. If a task requires the agent to add or expand specific test files, pre-authorize those exact paths with `--allow-protected-path <path>` on `ac task add` or `ac task set-policy` so the agent can work without interactive TTY prompts. Unauthorized edits to protected tests/configs are blocked whether uncommitted (`PROTECTED_PATH_DIRTY`) or committed (`PROTECTED_PATH_COMMITTED`, including `git commit`, `git mv`, `git commit --amend`, and `git replace`) unless a human explicitly reviews and runs `--refresh-baseline`.)*
-
----
-
 ## What You Can Do With AgentCarry
 
 Install `@agentcarry/cli`, run `ac init` once in your repo, and these seven workflows are ready:
@@ -189,9 +216,15 @@ AgentCarry follows a strict **Quality-First (`DEC-07`)** rule: token reductions 
 
 ---
 
+<a id="host-setup"></a>
+
 ## Connect Your AI Tools
 
 > **CLI-first, MCP opt-in**: If your coding agent can run shell commands, plain CLI + Hooks / Skill uses **0 always-loaded MCP schema tokens** (`~1.2k` tokens saved per session). Register `ac mcp` only when a host lacks shell access or you explicitly prefer structured MCP tools.
+
+> **One-command onboarding for your installed AI hosts**: run `ac setup --json` (read-only preview) inside any Git repo to detect installed hosts and shared `SKILL.md` status. Run `ac setup --apply` to create/merge missing repository configs without overwriting existing user files and optionally install user-level `SKILL.md` (`--no-skill` skips Skill installation). To register user-level global MCP entries explicitly, pass opt-in `ac setup --apply --global` (and `--uninstall --global` to undo): automatic global writes cover **7 audited hosts** (`codex-cli`, `opencode`, `antigravity`, `pi`, `claude-code`, `gemini-cli`, `github-copilot`), require interactive TTY `[y/N]` confirmation with preview, and back up existing host configs under `~/.agentcarry/backups/setup/<runId>/` (`0700`/`0600`); **`grok-build` stays probe-only (`manual_only`)** and non-TTY invocations fail closed.
+
+> **Pi Coding Agent users (`pi-package`)**: install directly as a Pi package via `pi install npm:@agentcarry/cli` (loads the cache-safe AgentCarry extension with `/ac` commands, footer status, and bundled `agentcarry` skill — no global `ac` binary required). If you also installed `~/.agents/skills/agentcarry/SKILL.md` via `ac setup --apply`, run `pi config` to disable one duplicate skill entry.
 
 `ac adapter` only **prints** configuration snippets to stdout and never modifies your host config files.
 
@@ -222,6 +255,8 @@ cp "$(npm root -g)/@agentcarry/cli/skills/agentcarry/SKILL.md" ~/.zcode/skills/a
 New-Item -ItemType Directory -Force "$HOME\.agents\skills\agentcarry" | Out-Null
 Copy-Item "$(npm root -g)\@agentcarry\cli\skills\agentcarry\SKILL.md" "$HOME\.agents\skills\agentcarry\SKILL.md"
 ```
+
+<a id="cli-agents"></a>
 
 ### Codex CLI / Antigravity / Other CLI Agents
 ```bash
@@ -295,7 +330,7 @@ ac adapter cursor-rules         # -> save as .cursor/rules/agentcarry.mdc
 5. **How do I check for updates and upgrade?**
    Because AgentCarry makes zero background network calls, it never auto-updates. Check or upgrade anytime with `npm outdated -g @agentcarry/cli` and `npm install -g @agentcarry/cli@latest` (or watch **Releases** on GitHub).
 6. **Does AgentCarry conflict with RTK or existing hooks (`SessionStart` / `PreToolUse` / `PostToolUse` / `Stop`)?**
-   No for most setups. `ac setup` previews the onboarding plan read-only; `ac setup --apply` creates/merges repo files (plus optional user-level `SKILL.md`, skippable with `--no-skill`) without touching global host configs unless you explicitly pass `--global` and confirm in an interactive TTY (`[y/N]`). The project-local `SessionStart` hook emits a single-line reminder when an unbound worktree contains `.agentcarry/project.toml` and stays silent (`suppressOutput: true`) when no manifest exists. `ac verify` runs directly in Node outside host Bash hooks. Output compressors like RTK coexist well (keep `ac` commands pass-through or use `ac mcp`). Just note that `PostToolUse` auto-formatters editing files after `ac verify` will expire the snapshot proof until you re-verify (by design). For coexisting with built-in memory or external memory MCPs, see FAQ #7 below.
+   No for most setups. `ac setup --json` previews the onboarding plan without applying it; `ac setup --apply` creates/merges repo files (plus optional user-level `SKILL.md`, skippable with `--no-skill`) without touching global host configs unless you explicitly pass `--global` and confirm in an interactive TTY (`[y/N]`). The project-local `SessionStart` hook emits a single-line reminder when an unbound worktree contains `.agentcarry/project.toml` and stays silent (`suppressOutput: true`) when no manifest exists. `ac verify` runs directly in Node outside host Bash hooks. Output compressors like RTK coexist well (keep `ac` commands pass-through or use `ac mcp`). Just note that `PostToolUse` auto-formatters editing files after `ac verify` will expire the snapshot proof until you re-verify (by design). For coexisting with built-in memory or external memory MCPs, see FAQ #7 below.
 7. **How do I use AgentCarry if I already rely on built-in memory (Claude Auto-Memory / Cursor Memories) or external memory MCPs (Mem0 / Hindsight)?**
    You do not need to uninstall them—split responsibilities cleanly across two planes: keep **personal cross-project preferences and informal background recall** in host/external memory, and let **AgentCarry + repo docs** own authoritative project rules, task state, version-bound verification, and cross-host handoffs. Three steps:
    1. **Triage once**: Move real repo conventions into `AGENTS.md` (or run `ac import --file <repo-path>` / `ac memory add --propose`) and remove stale repo rules/task progress from host or external memory.
@@ -346,7 +381,7 @@ Most day-to-day workflows only need **4 core primitives** plus **1 human-only te
 | Group | Command | Purpose |
 | :--- | :--- | :--- |
 | **Continuity** | `ac init [--local-only]` | Create `.agentcarry/project.toml` and bind current Git clone/worktree/branch scope (`--local-only` writes `.git/info/exclude` when untracked) |
-| | `ac setup [--apply] [--profile minimal\|repo] [--global]` / `ac setup --uninstall [--global]` | Read-only host/repo/skill inspection; `--apply` safely creates/merges repo configs & universal `SKILL.md` (`minimal` keeps `.agentcarry/` local-only; `--profile` and `--uninstall` are mutually exclusive); opt-in `--global` configures 7 audited hosts behind TTY `[y/N]` + backups (`grok-build` probe-only) |
+| | `ac setup [--apply] [--profile minimal\|repo] [--global]` / `ac setup --uninstall [--global]` | Use `--json` for read-only inspection; interactive `ac setup` asks before applying; `--apply` safely creates/merges repo configs & universal `SKILL.md` (`minimal` keeps `.agentcarry/` local-only; `--profile` and `--uninstall` are mutually exclusive); opt-in `--global` configures 7 audited hosts behind TTY `[y/N]` + backups (`grok-build` probe-only) |
 | | `ac backup [verify <backup-file>]` | Create or verify a WAL-consistent single-file SQLite snapshot + SHA-256 manifest (`0700`/`0600`, out-of-Git) |
 | | `ac restore <backup-file> [--force]` | Restore a verified backup under `.ac-restore.lock` with mandatory pre-restore backup (`--force` overwrites existing state after interactive TTY confirmation; incompatible with `--json`) |
 | | `ac prime [--path\|--changed] [--task <id>] [--rules-page <n>]` | Compile cache-friendly static prefix + dynamic scope tail, prioritize matched L2 rules, disclose pruned IDs, or paginate dense L2 rules read-only |
