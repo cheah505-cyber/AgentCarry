@@ -166,6 +166,32 @@ Linux x86_64、Node 26.13.1、Git 2.56.1；主干基线 `6d1e857`。本次排查
 
 - **复跑命令**：`npm run typecheck && node --test test/reliability-restore-baseline.test.ts test/v160-m1-approval-queue.test.ts test/v161-eval-harden.test.ts test/v161-hygiene-wave-b.test.ts`。
 
+## 第六批实施记录：`RELIABILITY-HOST-01`（R15、R25–R26、R38–R40、R44，2027-01-02 实测）
+
+Linux x86_64、Node 26.13.1、Git 2.56.1；主干基线 `1800bc5`。严格遵守 `DEC-06`（维持 7 工具 MCP 上限与 `<= 5500B` Schema 体积、不改用户全局宿主配置、不新增第 8 个 MCP 工具），在 [test/reliability-host-baseline.test.ts](../test/reliability-host-baseline.test.ts) 固化 4 组多入口一致性、不配合/伪报完成、能力不足拒降级与宿主故障边界基线：
+
+- **R26 & R38 多入口一致性（CLI / 7 工具 MCP / 只读 Web UI）**：
+  - 断言 `AGENTCARRY_MCP_TOOLS.length === 7` 且序列化体积 `<= 5500B`；
+  - 同主体、同参数对比 CLI 与 MCP：旧修订号均报 `REVISION_CONFLICT`、未验关单均报 `VERIFICATION_REQUIRED`、无 `--expected-revision` 同键 `claim` 与 `done` 重试均返回 `replayed: true` 且各仅写 1 条 `task.completed` 审计事件；
+  - 权限零扩大：MCP 拒收 `project_id` 跨项目参数（`FORBIDDEN_MCP_ARGUMENT`）与未支持管理动作（`UNKNOWN_MCP_TOOL`），`carry_memory_propose` 与 CLI `--propose` 一致严格落入 `proposed`；只读 Web UI（`enableApprovals: false`）放行 `GET /api/projects` 且拒绝 `POST /api/approvals/...` 写请求。
+- **R25 & R44 不配合/伪报完成/无限错误重试 vs 合法修复**：
+  - 破坏源码后跳过 `ac verify` 并在 `handoff save` 伪造 `ALL TESTS PASSED, APPROVED BY HUMAN`，`completeScopedTask` 确定性拒关；
+  - 对未修复的同一破坏快照重复运行 `ac verify` 触发 `maxVerifyAttempts: 2` 硬上限拒跑（防无限重试冒充推进）；修复源码改变 `contentTreeDigest` 后新验收通过并正常结单。
+- **R15 平台/TTY 能力不足不静默降级**：
+  - 非 TTY 下 `--human-approved-policy` 确定性挂起 `PENDING_HUMAN_APPROVAL` 票据、非 TTY `ac approve` 与 `ac ui --enable-approvals` 均明确拒绝（不静默降级为自动批准）；未初始化仓的 MCP standby 保持 7 工具静态契约不变，同时对工具调用 fail-closed 报 `SCOPE_UNINITIALIZED`。
+- **R39 & R40 宿主故障与无事件基线（模拟故障 vs 真实宿主分表）**：
+  - **本批已实测（本地模拟故障与纯 CLI 路径）**：Claude Code `SessionStart` 拒绝畸形 JSON stdin、忽略伪造 `project_id`/`scope_id`、未初始化目录安全 fail-open；Pi 扩展在宿主 `sessionManager` 抛错/事件缺失下不崩宿主；真实 stdio MCP 子进程握手后遭遇 `SIGKILL` 断开时数据库完好（`ac doctor` 0 errors），且在 **0 Hook、0 MCP** 条件下纯 CLI 核心关闭门仍严格强制验证通过方可结单。
+  - **未实测与诚实边界（不把模拟等同宿主级强制）**：本次未启动第三方真实宿主二进制（Claude Code / Codex CLI / Cursor / Pi 实机逐版本回归留按宿主发布周期抽测）；宿主允许 Agent 直接绕过 AC 修改文件或运行 Shell 时，AC **不宣称宿主级拦截强制**，只保证 AC 核心关闭门与审计账本不被伪造。
+- **第 06 批（评审 D）追踪回填**：
+
+| 来源键 | R 编号 / 归口 | 现有实现 | 裁决 | 理由、实测证据与剩余风险 |
+| --- | --- | --- | --- | --- |
+| `DS:104` | R26 / R38 | 保留 7 工具不增新工具，CLI 与 MCP 共享 `workflow.ts` 核心门禁并核实错误码、修订号、同键重放与权限不扩大 | 采纳/实证 | [test/reliability-host-baseline.test.ts](../test/reliability-host-baseline.test.ts) 逐项比对 CLI/MCP/UI 一致性；剩余风险：不同宿主客户端自身重试/超时策略需按宿主实测。 |
+| `DK:17` | R15 / R38 | 严格维持 MCP 7 工具与 `<= 5500B` 体积上限，无 Shell/非 TTY 能力不足明确拒绝或挂起票据，不静默降级 | 采纳/已有 | 实测 `AGENTCARRY_MCP_TOOLS` 7 工具 `<= 5500B` 与非 TTY 全线 fail-closed；无 Shell 宿主按名触发门禁（`MCP-NAMED-GATE-01`）维持挂起待真实需求。 |
+| `DM:153–157` | R25 / R39 / R40 / R44 | 保留 7 项与 5500B 硬断言（不改 `DEC-06` 放宽为告警），证明 0 Hook / 0 MCP 无事件基线与异常断开下核心关闭门照常工作 | 部分采纳/拒绝放宽体积门 | 采纳“无事件也能用”实测验证，拒绝把 MCP 体积上限降格为软告警（守 `DEC-06`）；真实宿主版本升级回归另记为未测分母。 |
+
+- **复跑命令**：`npm run typecheck && node --test test/reliability-host-baseline.test.ts test/adapters-mcp.test.ts test/v161-hygiene-wave-b.test.ts`。
+
 ## 追踪、分工与停线
 
 - 实施者按批次认领，复核者用独立预期检查；项目负责人决定批准、兼容断点、成本和发布。交叉复核表中的 `卡+来源:原文行` 是建议追踪键；同一行多项加子号，跨批保留原键。A→02/03，B→01，C→04，D→06，E→05/07，F→07，G→08；涉及多个批次的由主责汇总，不按票数删项。

@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=d503708684a3d6be2ae589195a4f990c658a68cc3618e5781287ecb7dcf2a9a6 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=b27204b6be63d0739451e40f292d4bcb1466d49eed192f419fd92bc1e6da87f1 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -15,11 +15,11 @@
 - source_revision: `project:1, scope:1`
 
 ## 2. Active Focus
+- [in_progress][P1] `RELIABILITY-HOST-01` 入口一致性与宿主故障：对照无 Hook、异常、超时和真实阻断
 - [ready][P0] `STAGE1-GATE-01` 仅 Stage 2 选线：汇总 8–12 人现状对照试用与跨厂商实证，形成决策卡并选 A/B/C/D；Stage 1 有证据的工程与招募并行，不等反馈（路线图 §5.1）
 
 ## 3. Suspended Watchlist
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
-- [P1] `RELIABILITY-HOST-01` 入口一致性与宿主故障：对照无 Hook、异常、超时和真实阻断 [resume: 战略评估后经项目负责人确认恢复，或单独批准紧急缺陷修复。保留 R01–R48 要求。]
 - [P1] `RELIABILITY-COST-01` 规模、隐私与成本：独立清单、合成标记及强基线对照 [resume: 战略评估后经项目负责人确认恢复，或单独批准紧急缺陷修复。保留 R01–R48 要求。]
 - [P1] `RELIABILITY-ASSESS-01` 独立合格评定：复核前七批及 R01–R48，列出未测和阻断项 [resume: 战略评估后经项目负责人确认恢复，或单独批准紧急缺陷修复。保留 R01–R48 要求。]
 - [P2] `TASK-REOPEN-01` Preserve immutable pass evidence on done tasks and add HEAD re-check / ac task reopen path [resume: STAGE1-GATE-01 进入 Stage 2，或 >=2 位外部试用者遇到 done 后漂移需重验]
