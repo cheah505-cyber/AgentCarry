@@ -31,6 +31,56 @@ D1 从基准日开始，按实际投入的工程工作日累计。按一名实�
 - 兼容性：目录摘要内部版本为 2；即使当前没有子目录，新实现也不复用旧目录摘要，涉及声明目录的历史证据需重新验收。未改清单、文件摘要或历史记录。每个声明目录最多 2,048 个子目录，另计原文件限额，超限明确拒绝，不截断签发。此为局部资源限制，非全仓资源保证。旧二进制仍可能沿用旧判断，混版实证留 D2/R42。
 - 本地 `npm run typecheck`、`node --test 'test/**/*.test.ts'`（334/334，跳过 0）、`git diff --check` 通过。复跑目标：构建后 `node --test --test-name-pattern='empty subdirectory|legacy file-only|empty directory enumeration' test/handoff-verify.test.ts`。仅证明首尾/关闭时能看到的目录结构差异，不能排除运行期间改回。
 
+### D2 实测：输入覆盖与混版关闭（2027-01-02 实跑，待独立合格评定）
+
+Linux x86_64、Node 26.13.1、Git 2.56.1；当前主干 `f4aa0e6`，旧端 `b1998f2`（R10 目录修复前）。每例独立临时仓与 home，调用两版 `runCli`，验收脚本在仓外记录实际读值。预期：依赖变坏应拒绝关闭，无关旁路日志不应干扰，不能证明兼容的目录摘要应要求重验。以下 16 例均由 [evals/verify-coverage.mjs](../evals/verify-coverage.mjs) 实跑通过，不代表执行隔离或完整 R42 兼容认证。
+
+- **跟踪/忽略 × 声明/未声明（6 例，R07/R08）**：验收后报告从 `good` 变为 `bad`，已跟踪的精确声明/目录声明/未声明 3 例与忽略报告的精确声明/目录声明 2 例均报 `done:stale`；**忽略且未声明仍可关闭（`done:pass (observation only)`）**，仅记录为覆盖边界，不固化为永久预期。
+- **旁路日志与目录成员日志（2 例，R11）**：仅声明 `out/report` 时写同级 `out/log` 放行（`done:pass`）；声明整个目录 `out` 时检查自写 `out/log` 在验收中报 `verify:mutated`（不默认排除日志）。
+- **瞬时复原边界（1 例，R09）**：精确声明的忽略报告首尾均为 `bad`，脚本临时改为 `good`、读取后恢复为 `bad`，快照模式放行（`done:pass (observation only)`）；不把首尾一致当成执行期隔离证明。
+- **目录结构与跨版兼容（7 例，R10/R16/R42）**：新端目录不变可关闭（`done:pass`）、新增被检查空子目录报 `done:stale`；旧端签发且旧端关闭仍错放新增（`old-old:empty` 观测复现）。交叉签发与关闭两个方向：内容未变的精确文件均可关闭（`old-new:file`、`new-old:file` 均 `done:pass`），无子目录的目录均报过期（`old-new:directory`、`new-old:directory` 均 `done:stale`），且拒绝后原签发端仍可关闭原有效任务。实际迁移须在可信新端重验，不以切回旧端代替重验。
+
+复跑命令（仓库根目录，已安装依赖；仅使用可信历史源码）：
+
+```sh
+set -eu
+old=$(mktemp -d)
+trap 'rm -rf "$old"' EXIT
+git archive b1998f2 src package.json tsconfig.json | tar -xC "$old"
+ln -s "$PWD/node_modules" "$old/node_modules"
+node_modules/.bin/tsc -p "$old"
+npm run build
+node evals/verify-coverage.mjs "$old/dist/index.js"
+```
+
+### D3 实测：进程退出、参考判定与同键重放（16 例）
+
+同 D2 平台与复跑命令，[evals/verify-coverage.mjs](../evals/verify-coverage.mjs) 在仓外独立记录子进程自报读值、退出码、信号、超时和启动次数，另由驱动核对首尾报告（不作为系统调用追踪、可信隔离或独立合格评定）。
+
+- **R09/R21 参考判定对照（7 例）**：参考条件为报告首尾均为 `good`。`direct-good` 通过、`direct-bad` 拒绝；坏改好留在盘上（`overwrite`）报 `mutated`；运行期改好再恢复（`restore`）、无条件成功（`false-positive`）与零检查（`zero-checks`）仅作边界观测（证明命令退出 0 不等于业务规格正确）；好报告被脚本强报错（`false-negative`）则拒绝。
+- **R20/R21 异常退出对照（3 例）**：缺失模块（`missing-module`）、子进程自收 `SIGTERM`（`interrupted-worker`）、非终止子进程被夹具 5 秒 `SIGKILL`/`ETIMEDOUT`（`nonterminating-worker`）均使验收失败且 `done:denied`。超时由夹具执行，不代表宿主级强制终止能力。
+- **R12/R24 外部响应与幂等重试对照（6 例）**：
+  - `fresh`（换新尝试）：响应由 `good` 改 `bad` 后重验失败（`executions:[["good",0],["bad",1]]`），`done:denied`（旧通过不能覆盖新失败，`done` 未重跑命令）。
+  - `same-key`、`same-key-pinned`、`same-key-static`（同键、同参数与同策略重放）：`claimTaskVerificationExecution` 直接重放原通过收据，**子进程严格只执行 1 次**（`executions:[["good",0]]`，无重复副作用），`done:pass`。
+  - `same-key-mismatch`（同键但 `--expected-revision` 不匹配）：报 `key-conflict`，**子进程未二次启动**（`executions:[["good",0]]`）。
+  - `same-key-failed`（同键重放历史失败，即使外部响应已恢复为 `good`）：直接重放 `failed`，**子进程未二次启动**（`executions:[["bad",1]]`），`done:denied`。
+
+### D4 收口：并发 `overlap` P0 已闭合与 B 评审逐项追踪（共 33 例全绿）
+
+- **原 D3/D4 并发阻断（R13/R24）已由 `f4aa0e6`（合入 `fix/v169-safety-hygiene`）修复并复验**：
+  - `overlap` 真实双进程并发同键实测结果由修复前 `outer:key-conflict nested:0 done:pass RISK:duplicate` 变为 **`overlap outer:failed nested:1 done:denied`**（硬断言 `duplicate === false`，第二进程被原子占位阻断，子进程严格只执行 1 次；SIGKILL 崩溃孤儿 fail-closed 与策略变更冲突由 `test/v169-safety-hygiene.test.ts` 覆盖）。
+  - 回退风险：若回退原子占位实现将重现并发双执行与孤儿放行，回退前须停止并发重试与受影响关闭并在可信版本重验；不得改写历史审计事件。
+- **第 01 批（评审 B）追踪回填**：
+
+| 来源键 | R 编号 / 归口 | 现有实现（`f4aa0e6`） | 裁决 | 理由、实测证据与剩余风险 |
+| --- | --- | --- | --- | --- |
+| `BS:146–150` | R09 / R10 / R16 / R21 | `verifier.ts` 目录摘要 v2（含目录路径/类型与 2,048 上限）；`evals/verify-coverage.mjs` 区分退出、快照与业务参考判定 | 采纳/已有 | 实测 `test/handoff-verify.test.ts`（含 `empty subdirectory`/`legacy file-only`/`empty directory enumeration`）与 33 例 `verify-coverage.mjs` 全绿；剩余风险：快照模式仍不证明业务规格正确或运行期改回（R09/R21/R22 显式标注未证）。 |
+| `BK:211–213` | R10 / R11 / R16 / R42 | 声明精确文件排除同级日志；声明目录捕获成员日志；跨版 `b1998f2`↔`f4aa0e6` 目录摘要互拒并保留原签发端收据 | 采纳/已有 | 实测 `file:sibling-log` `done:pass`、`directory:member-log` `verify:mutated`、`old-new:directory` 与 `new-old:directory` 均 `done:stale`；剩余风险：旧二进制本地自签自闭仍受历史限制（`old-old:empty`），须升级可信版本重验。 |
+| `BM:97–98` | R09 / R11 | 保留首尾双快照比对（`verify:mutated`），不采纳无条件末态放行，不按扩展名自动排除日志 | 拒绝 | 反例 `overwrite`（`bad -> good` 留在盘上）与 `directory:member-log` 均应阻断而非按末态放行；精确文件声明已能在不猜扩展名的前提下排除同级日志。 |
+| `BM:173` | R07 / R17 | 保留既有 `--allow-protected-path` 人类预授权例外日志，不增自批豁免或把豁免标为通过 | 拒绝/已有 | 遵循 `DEC-04` 人工门禁红线，豁免不等于通过，不新增绕过通道。 |
+
+- **剩余诚实边界（不宣称已证）**：R08 未声明忽略输入覆盖、R09 运行期瞬时复原（`file:transient-restore` / `restore`）、R19 有限域穷举因果、R20 外部通道封闭、R22 规格变更证明、R23 冻结消费对象与真实远端服务重放均维持**未证/普通快照边界**，留待后续独立评定（第 08 批）与按需专项评估。
+
 ## 追踪、分工与停线
 
 - 实施者按批次认领，复核者用独立预期检查；项目负责人决定批准、兼容断点、成本和发布。交叉复核表中的 `卡+来源:原文行` 是建议追踪键；同一行多项加子号，跨批保留原键。A→02/03，B→01，C→04，D→06，E→05/07，F→07，G→08；涉及多个批次的由主责汇总，不按票数删项。
