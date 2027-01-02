@@ -68,4 +68,5 @@ ac handoff save --done "Completed X; verified tests" --next "Start Y on T2" \
 ```
 
 - With MCP `carry_handoff_save`, pass `expected_handoff_id` (`<id>` or `"none"`) and `idempotency_key`; explicitly preserve, resolve with evidence, or hand over prior `open_questions`/`blockers` (on CAS conflict, re-read the active handoff and merge before retrying).
+- On strategy/plan pivots or before saving a handoff that supersedes an existing plan, check for conflicting active plan docs, tasks, or `decision` rules and ask the user once whether to archive old docs (e.g. `docs/archive/`), suspend/update old tasks, or supersede old rules (`ac memory revise` / `--replace`); never move or edit old docs without confirmation.
 - Multi-project pause/resume: `ac hibernate` / `ac wake`. Health & diagnostics: `ac stats` / `ac doctor --strict`.

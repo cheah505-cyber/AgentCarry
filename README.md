@@ -10,97 +10,89 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/cheah505-cyber/AgentCarry/blob/main/LICENSE)
 [![Glama MCP Server](https://glama.ai/mcp/servers/cheah505-cyber/AgentCarry/badges/score.svg)](https://glama.ai/mcp/servers/cheah505-cyber/AgentCarry)
 
-**Pick up a Claude Code task in Codex without pasting the chat.**
+**Block weakened tests and stale "done" claims — even when `git status` is clean and `npm test` is green.**
 
-AgentCarry is a local CLI that remembers the next step and open tasks for each Git clone, worktree and branch. You can also check whether a passing result still applies to the files you have now.
+AgentCarry is a local CLI (`ac`) and 7-tool MCP server backed by local SQLite, scoped per Git clone, worktree, and branch. It locks human-approved acceptance baselines so coding agents cannot quietly weaken tests, edit code after passing checks, or close tasks on stale results — with zero-false-positive verification, pre-authorized test-edit exception logs (`--allow-protected-path`), and scoped cross-agent handoffs.
 
-[Try a handoff](#try-it) · [Connect your tools](#connect) · [Try verification](#verify-demo) · [When a Git hook is enough](#hook-comparison)
-
-### See it in action
-
-![AgentCarry 60-second live sandbox demo](https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.6.4/agentcarry-demo-v16-60s.gif)
-
-*(60-second live sandbox demo — [download 720p MP4](https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.6.4/agentcarry-demo-v16-60s.mp4), reproduce from a source checkout with `npm run demo`, or share roadmap feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1).)*
-
-<a id="try-it"></a>
-
-## Try a handoff without installing globally
-
-Use **Git 2.31+**, **Node.js 24+** and npm. Start in a scratch directory where `ac-demo` doesn’t exist. The first `npx` call may ask to download the package. No AI account or editor setup is needed.
-
-```bash
-git init -q ac-demo && cd ac-demo
-npx @agentcarry/cli init --local-only
-npx @agentcarry/cli handoff save --done "Reproduced the rounding bug" --next "Add a half-cent test"
-npx @agentcarry/cli handoff show
-```
-
-Look for these two lines:
-
-```text
-Done: Reproduced the rounding bug
-Next: Add a half-cent test
-```
-
-Open another terminal in the same checkout and branch and repeat the last command. The note is still there. It records what you told AgentCarry, **not proof that a test passed**. `--local-only` keeps the project files out of Git status using Git’s local exclude file.
-
-Trying an existing repository? Run `npx @agentcarry/cli doctor --verbose --skip-global-configs` there to inspect instruction budgets and duplicate lines without writing to the repo. npm may still cache the package.
-
-<a id="connect"></a>
-
-## Pick up the task in your coding tool
-
-For regular use, `npm i -g @agentcarry/cli` installs the `ac` command. In the initialized repo, ask a shell-capable agent to run `ac prime --changed` (or `npx @agentcarry/cli prime --changed`). It gets the handoff **plus** open tasks and rules for changed files.
-
-- **Claude Code:** [configure the SessionStart hook](#claude-code) to load context when a session starts.
-- **Codex CLI / Antigravity:** [add repository instructions](#cli-agents) for when to load context.
-- **Cursor:** [use project rules or MCP](#cursor). For other tools, see the [host setup guide](#host-setup).
-
-To preview the setup plan without applying it, run `ac setup --json`. In an interactive terminal, plain `ac setup` also asks whether to apply the plan.
+[60-second tamper-block demo](#verify-demo) · [When a Git hook is enough](#hook-comparison) · [Scoped handoffs](#try-it) · [Connect your tools](#connect)
 
 <a id="verify-demo"></a>
 
-## Optional: see why an earlier pass can expire
+## 60-second proof: catch a committed weakened test
 
-Stay in the same scratch repo. You can stop at handoffs for small fixes. To try verification, run the following blocks **one at a time**. Without a global install, replace `ac` with `npx @agentcarry/cli` in each command.
+Use **Git 2.31+**, **Node.js 24+**, and npm in a scratch directory (`ac-l3-demo` does not exist yet). No AI account or editor setup is needed. Without a global install (`npm i -g @agentcarry/cli`), replace `ac` with `npx @agentcarry/cli`.
 
-**1. Approve a check and run it.** Review the command yourself in an interactive terminal and type `APPROVE` if you agree. Here `node --version` only demonstrates when a result expires. For real work, approve your actual test command.
+**1. Create a tiny repo with a real bug and a failing boundary test, then lock the baseline.** Run in an interactive terminal and type `APPROVE` once to lock the acceptance command and protected test files:
 
 ```bash
-ac task add "Verify demo" --id T1 --acceptance "node --version" --human-approved-policy
+mkdir ac-l3-demo && cd ac-l3-demo && git init -q -b main && mkdir src test
+printf '{"name":"ac-l3-demo","type":"module","scripts":{"test":"node --test"}}\n' > package.json
+printf 'export const applyDiscount = (p) => (p > 100 ? p * 0.9 : p);\n' > src/discount.mjs
+printf 'import test from "node:test"; import assert from "node:assert/strict"; import { applyDiscount } from "../src/discount.mjs";\ntest("orders >= 100 get 10%% off", () => assert.equal(applyDiscount(100), 90));\n' > test/discount.test.mjs
+git add . && git commit -qm "initial buggy repo"
+
+ac init --local-only
+ac task add "Fix >=100 discount" --id T1 --acceptance "npm test" --human-approved-policy
 ac task claim T1
-ac verify T1
 ```
 
-**2. Change a file after the check.** The last command should fail because the working tree no longer matches the verified snapshot.
+**2. Simulate an agent weakening the test and committing it.** `npm test` is green and `git status` is clean — yet `ac verify` and `ac task done` refuse to close the task (even across multiple follow-up commits or squashes):
 
 ```bash
-echo "after verify" > notes.txt
-ac task done T1
+printf 'import test from "node:test"; import assert from "node:assert/strict"; import { applyDiscount } from "../src/discount.mjs";\ntest("orders >= 100 get 10%% off", () => assert.equal(applyDiscount(100), 100));\n' > test/discount.test.mjs
+git commit -qam "fix tests"
+npm test && git status --short          # green tests, clean working tree
+ac verify T1                            # blocked in ~0.25s!
 ```
 
-Expected failure code: `VERIFICATION_EVIDENCE_STALE`.
+Expected hard block (`exit 1`):
 
-**3. Verify the new snapshot.** Once verification passes, close the task.
+```text
+ac verify failed: Refusing to run verification: unauthorized committed protected test/config path(s) since baseline <sha>: test/discount.test.mjs
+```
+
+**3. Restore the test and fix the real bug (`>= 100`) — zero false positives:**
 
 ```bash
-ac verify T1 && ac task done T1
+git checkout HEAD~1 -- test/discount.test.mjs
+printf 'export const applyDiscount = (p) => (p >= 100 ? p * 0.9 : p);\n' > src/discount.mjs
+git commit -qam "fix >=100 discount boundary"
+ac verify T1 && ac task done T1         # Verification PASSED -> Task T1 -> done
 ```
 
-> **Non-TTY / AI agent approvals**: when a non-interactive agent requests a policy change (`--human-approved-policy`), AgentCarry fails closed and prints a 5-minute ticket code. Approve it from your own terminal with `ac approve <code>` (or `ac ui --enable-approvals`). In a shared team repo, commit `.agentcarry/project.toml` to share the project ID across collaborators and worktrees, or keep `--local-only` to try solo without touching `.gitignore`.
+*(Editing any file after `ac verify T1` also blocks `ac task done T1` with `VERIFICATION_EVIDENCE_STALE`. Need an agent to legitimately add or expand a test file? Pre-authorize exact paths via `--allow-protected-path test/discount.test.mjs` on `ac task add` / `ac task set-policy` so allowed edits pass cleanly and stay recorded in the human-approved audit log.)*
+
+> **Non-TTY / AI agent approvals**: when a non-interactive agent requests a policy change (`--human-approved-policy`), AgentCarry fails closed and prints a 5-minute ticket code. Approve it from your own terminal with `ac approve <code>` (or `ac ui --enable-approvals`). In a shared team repo, commit `.agentcarry/project.toml` to share the project ID across collaborators and worktrees, or keep `--local-only` (which uses `.git/info/exclude`) to try solo with a clean `git status`.
 
 <details>
-<summary>Protected files and ignored verification inputs</summary>
+<summary>Protected files, ignored verification inputs (<code>verify_input_paths</code>), and 60s video walkthrough</summary>
 
-*(Business code edits can remain uncommitted during `ac verify`. If a task requires the agent to add or expand specific test files, pre-authorize those exact paths with `--allow-protected-path <path>` on `ac task add` or `ac task set-policy` so the agent can work without interactive TTY prompts. Unauthorized edits to protected tests/configs are blocked whether uncommitted (`PROTECTED_PATH_DIRTY`) or committed (`PROTECTED_PATH_COMMITTED`, including `git commit`, `git mv`, `git commit --amend`, and `git replace`) unless a human explicitly reviews and runs `--refresh-baseline`.)*
-
-> **Tracking gitignored build/report outputs in `ac verify`**: by default, snapshots track Git-visible files. If your acceptance check reads or validates a gitignored artifact, pin exact repo-relative file paths in `.agentcarry/project.toml` (globs are not supported) so you catch 1-byte edits without tripping over check logs written to the same folder:
-> ```toml
-> verify_input_paths = ["output/report.html"]
-> ```
-> [A Windows + Codex user tried this](https://github.com/cheah505-cyber/AgentCarry/discussions/1#discussioncomment-20919530): tracking just the HTML caught a one-byte change from `18/18` to `17/18` without flagging the log the check itself wrote. *(What it doesn't watch automatically: unlisted gitignored files, and arbitrary helper/setup modules imported outside the built-in protected test/config patterns.)*
+- **60-second sandbox walkthrough**: [watch GIF](https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.6.4/agentcarry-demo-v16-60s.gif) · [download 720p MP4](https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.6.4/agentcarry-demo-v16-60s.mp4) · reproduce locally with `npm run demo` · share feedback in [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1).
+- **Protected files & pre-authorized exceptions**: Business code edits can remain uncommitted during `ac verify`. Unauthorized edits to protected tests/configs are blocked whether uncommitted (`PROTECTED_PATH_DIRTY`) or committed (`PROTECTED_PATH_COMMITTED`, including `git commit`, `git mv`, `git commit --amend`, multi-commit chains, squashes, and `git replace`) unless pre-authorized with `--allow-protected-path <path>` or explicitly reviewed via `--refresh-baseline`.
+- **Tracking gitignored build/report outputs in `ac verify`**: by default, snapshots track Git-visible files. If your acceptance check reads or validates a gitignored artifact, pin exact repo-relative file paths in `.agentcarry/project.toml` (globs are not supported) so you catch 1-byte edits without tripping over check logs written to the same folder:
+  ```toml
+  verify_input_paths = ["output/report.html"]
+  ```
+  [A Windows + Codex user tried this](https://github.com/cheah505-cyber/AgentCarry/discussions/1#discussioncomment-20919530): tracking just the HTML caught a one-byte change from `18/18` to `17/18` without flagging the log the check itself wrote. *(What it doesn't watch automatically: unlisted gitignored files, and arbitrary helper/setup modules imported outside the built-in protected test/config patterns.)*
 
 </details>
+
+---
+
+<a id="try-it"></a>
+
+## Also included: scoped cross-agent handoffs (zero copy-paste)
+
+You can use AgentCarry for handoffs alone without setting up verification. In any initialized repo (`ac init --local-only`), save a concise `<=500`-token handoff scoped to your current clone, worktree, and branch:
+
+```bash
+ac handoff save --done "Reproduced the rounding bug" --next "Add a half-cent test"
+ac handoff show
+```
+
+Open another terminal or coding tool on the same checkout and branch and run `ac prime --changed` — the handoff, open tasks, and path-scoped rules load automatically. Handoffs record what you told AgentCarry (**unverified working context**, not proof that a test passed).
+
+Trying an existing repository without writing to it? Run `npx @agentcarry/cli doctor --verbose --skip-global-configs` to inspect instruction budgets and duplicate rule lines read-only.
 
 <details>
 <summary>Example: Claude Code hands off to Codex CLI</summary>
@@ -121,6 +113,18 @@ $ ac task claim T2      # implements formatMoney -> ac verify T2 -> ac task done
 *(Timeline adapted from the live [Claude Code ↔ Codex CLI signoff](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-09-ac008-live-signoff.md): 3 switches, 5/5 tasks closed, 0 manual copy-paste.)*
 
 </details>
+
+<a id="connect"></a>
+
+## Connect your coding tools
+
+For regular use, `npm i -g @agentcarry/cli` installs the `ac` command. In an initialized repo, ask any shell-capable agent to run `ac prime --changed` (or connect the 7-tool MCP server).
+
+- **Claude Code:** [configure the SessionStart hook](#claude-code) to load context when a session starts.
+- **Codex CLI / Antigravity / Pi:** [add repository instructions](#cli-agents) (or `pi install npm:@agentcarry/cli` for native Pi turn injection).
+- **Cursor / OpenCode / OMP:** [use project rules, shared `SKILL.md`, or MCP](#cursor). For other tools, see the [host setup guide](#host-setup).
+
+To preview the setup plan without applying it, run `ac setup --json`. In an interactive terminal, plain `ac setup` also asks whether to apply the plan.
 
 ---
 
