@@ -204,9 +204,9 @@ describe("v1.6.9 safety & hygiene fixes", () => {
     try {
       initProject({ cwd: fx.repoDir, homeDir: fx.homeDir, localOnly: true });
 
-      const handlers = new Map<string, (...args: unknown[]) => unknown>();
+      const handlers = new Map<string, (...args: any[]) => any>();
       const api: PiExtensionAPI = {
-        on(event: string, handler: (...args: unknown[]) => unknown) {
+        on(event: string, handler: (...args: any[]) => any) {
           handlers.set(event, handler);
         },
         registerCommand() {
