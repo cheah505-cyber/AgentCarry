@@ -1611,6 +1611,40 @@ export class ApprovalRepository {
         );
       }
 
+      // Fail closed on wall-clock rollback (R43): if the current clock predates the ticket's own
+      // creation timestamp, or if the project's append-only audit log already advanced past
+      // expires_at after this ticket was created, TTL validity cannot be trusted.
+      const createdMs = Date.parse(current.createdAt);
+      const expiresMs = Date.parse(current.expiresAt);
+      if (Number.isFinite(createdMs) && now.getTime() < createdMs) {
+        throw new StoreError(
+          "APPROVAL_EXPIRED",
+          `Approval ${safeCode} cannot be approved because system clock (${nowIso}) predates ticket creation (${redactIfSecret(current.createdAt)}); re-issue the original command after clock sync`,
+        );
+      }
+      if (Number.isFinite(expiresMs)) {
+        const createdSeqRow = this.#core.db.get<{ readonly seq: number }>(
+          `SELECT seq FROM audit_events
+           WHERE project_id = ? AND entity_type = 'approval' AND entity_id = ? AND event_type = 'approval.requested'
+           ORDER BY seq DESC LIMIT 1`,
+          [current.projectId, current.requestId],
+        );
+        if (createdSeqRow && Number.isSafeInteger(createdSeqRow.seq)) {
+          const latestAfter = this.#core.db.get<{ readonly max_ts: string | null }>(
+            `SELECT MAX(created_at) AS max_ts FROM audit_events
+             WHERE project_id = ? AND seq > ?`,
+            [current.projectId, createdSeqRow.seq],
+          );
+          const latestAfterMs = latestAfter?.max_ts ? Date.parse(latestAfter.max_ts) : Number.NaN;
+          if (Number.isFinite(latestAfterMs) && latestAfterMs >= expiresMs) {
+            throw new StoreError(
+              "APPROVAL_EXPIRED",
+              `Approval ${safeCode} cannot be approved after clock rollback: project audit log already advanced past ${safeExpiresAt}; re-issue the original command to create a fresh ticket`,
+            );
+          }
+        }
+      }
+
       // approve: pending -> approved (CAS), execute, approved -> consumed. All-or-nothing.
       const approvedStep = buildTransitionFields({
         from: current,

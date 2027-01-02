@@ -140,6 +140,32 @@ Linux x86_64、Node 26.13.1、Git 2.56.1；主干基线 `d75631f`。配合既有
 
 - **复跑命令**：`npm run typecheck && node --test test/reliability-race-baseline.test.ts test/v169-safety-hygiene.test.ts`。
 
+## 第五批实施记录：`RELIABILITY-RESTORE-01`（R14、R16、R33、R42–R43，2027-01-02 实测）
+
+Linux x86_64、Node 26.13.1、Git 2.56.1；主干基线 `6d1e857`。本次排查并补齐了审批时钟回拨根因缺口，并在 [test/reliability-restore-baseline.test.ts](../test/reliability-restore-baseline.test.ts) 固化 5 组历史收据不可变、旧收据/兼容、备份后撤销恢复、迁移中断与时钟回拨基线（零 Schema 变更、零 `staticPrefixSha256` 漂移，全部在隔离临时仓与临时库演练）：
+
+- **根因修补（R43 审批时钟回拨防复活，`src/core/db/approval-repo.ts`）**：
+  - 审计发现 `resolveApprovalRequest` 的 `approve` 分支仅按 `now >= expires_at` 判断过期：若系统时钟回拨到票据 `created_at` 之前，或项目自身 `audit_events` 在票据创建之后已记录晚于 `expires_at` 的事件后再回拨时钟，旧逻辑仍会把未落库过期的 `pending` 票据放行。
+  - 已在 `approve` 路径（`BEGIN IMMEDIATE` 事务内、零 Schema 变更、不改只读路径）增加两项单调性硬门：① `now < created_at` 时立即报 `APPROVAL_EXPIRED`；② 查该票据 `approval.requested` 之后（`seq > createdSeq`）的项目 `audit_events` 最大时间戳，若已 `>= expires_at`，回拨时钟同样报 `APPROVAL_EXPIRED` 拒绝复活。诚实边界：若票据创建后至时钟回拨间项目库未发生任何新事件且无外部可信时钟源，本地 SQLite 无法独立观测空转时间流逝。
+- **R14 历史收据不可变与新版本复检另记**：`T-R14-V1` 在 `HEAD1` 闭环后，仓库推进至 `HEAD2`，对已 `done` 任务执行 `set-policy`/`verify`/`done` 均 fail-closed，原 `verification_evidence_json` 逐字节不变；新任务 `T-R14-V2` 独立记录 `HEAD2` 收据，清晰区分历史与当前适用对象（`TASK-REOPEN-01` 维持挂起，不提前扩面）。
+- **R16 旧收据与缺失字段不升格为强保证**：`parseVerificationEvidenceStrict` 与 `completeScopedTask` 均严格拒绝缺 `contentTreeDigest`/`commandVersionDigest`、旧 `schemaVersion: 0`、或 `passed: true` 与 `exitCode: 1`/`mutatedDuringVerify: true` 矛盾的收据（`INVALID_VERIFICATION_EVIDENCE`），重新验证后方可正常关闭。
+- **R33 备份后撤销再恢复、独立预恢复撤销时间线与旧连接隔离**：
+  - 备份 `B1` 后执行 `memory.retired`、`approval.rejected` 并推进 Git `HEAD2`；无 `--force` 或缺 `forceApproved: true` 均 fail-closed；另一连接持 `BEGIN IMMEDIATE` 写锁时恢复报 `RESTORE_DB_BUSY` 防止丢提交；
+  - 经人类明确 `--force` 批准恢复时，自动先生成 `preBackupPath`（`consistent_snapshot`）无损保留 `B1` 之后的撤销时间线（`memory.retired`、`approval.rejected`）并输出安全告警；POSIX 下恢复前持有的旧连接写入已解除链接的旧 inode，0 污染新恢复库；
+  - 实时 Git 绑定仍生效：恢复 `B1` 里的旧通过收据对已推进的 `HEAD2` 调用 `ac task done` 仍确定性拒关（`VERIFICATION_EVIDENCE_STALE`）。
+  - **诚实边界（R33）**：当前 `ac restore` 不维护独立于 `state.db` 的外部撤销总账，也不会自动把 `preBackupPath` 中的撤销重放到旧备份上；因此**仅凭旧备份本身不能证明其后未发生撤销**，恢复后须对照 `preBackupPath` 或重新审批/重验，绝不跨作用域直接复制状态。
+- **R42 未来 Schema 拒绝、迁移中断回滚与跨版目录收据兼容**：注入迁移中段抛错在 `BEGIN IMMEDIATE` 内原子回滚（0 残留 DDL、`schema_migrations` 停留在 `v10`）；高于本客户端的 `v99` 库报 `DB_SCHEMA_NEWER_THAN_CLIENT` 拒绝降级；旧端目录收据摘要不匹配当前目录闭包 v2 时 `done` 拒关，须在可信当前版本重验。
+- **R43 时钟回拨、已撤销/已消费不可复活与休眠唤醒重启**：实测回拨至 `created_at` 前拒批、审计日志越过 `expires_at` 后回拨拒批、`rejected`/`consumed` 票据在时钟回拨与 `hibernateScopedProject -> wakeScopedProject` 跨重启边界后均不可复活，而合法新任务在唤醒后可正常 `claim -> verify -> done`。
+- **第 05 批（评审 E 恢复与兼容子项）追踪回填**：
+
+| 来源键 | R 编号 / 归口 | 现有实现 | 裁决 | 理由、实测证据与剩余风险 |
+| --- | --- | --- | --- | --- |
+| `ES:267, 275–277` | R33 / R43 | `restoreProjectBackup` 强制 `--force` 人工确认 + 强制 `preBackupPath` 保留撤销前快照 + 告警；本批补齐 R43 审批时钟回拨防复活 | 部分采纳/实证 | 不采纳跨作用域直接复制状态；不引入独立外部撤销服务（守 `DEC-06` 与本地优先）。剩余风险：旧备份回档仍需人工核对 `preBackupPath` 撤销时间线后再信任非 Git 绑定的历史规则/待审票据。 |
+| `EK:169–172` | R33 / R42 | `restoreProjectBackup` 原子 `rename` + `linkSync` 发布、活跃写锁 `RESTORE_DB_BUSY` 拒绝、旧连接 inode 隔离、中断迁移原子回滚与 `DB_SCHEMA_NEWER_THAN_CLIENT` | 已有/实证 | [test/reliability-restore-baseline.test.ts](../test/reliability-restore-baseline.test.ts) 与 `test/v160-m3-restore-and-setup-transparency.test.ts` 覆盖；剩余风险：Windows 下打开文件句柄会阻止原子替换，需按告警先停 `ac mcp`/`ac ui`。 |
+| `EM:15, 253` | R14 / R16 / R42 / R43 | 最小恢复保持字节校验一致；`parseVerificationEvidenceStrict` 拒绝缺字段/矛盾旧收据；`done` 历史收据不可变 | 采纳/已有 | 实测确认缺失字段不被解释为强保证、历史收据不可覆写、未来 Schema 不降级；隐私标记传播（R47）留第 07 批 `RELIABILITY-COST-01` 专项核查。 |
+
+- **复跑命令**：`npm run typecheck && node --test test/reliability-restore-baseline.test.ts test/v160-m1-approval-queue.test.ts test/v161-eval-harden.test.ts test/v161-hygiene-wave-b.test.ts`。
+
 ## 追踪、分工与停线
 
 - 实施者按批次认领，复核者用独立预期检查；项目负责人决定批准、兼容断点、成本和发布。交叉复核表中的 `卡+来源:原文行` 是建议追踪键；同一行多项加子号，跨批保留原键。A→02/03，B→01，C→04，D→06，E→05/07，F→07，G→08；涉及多个批次的由主责汇总，不按票数删项。
