@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=89b5f6dd69c391167d37966fc26cc3ec7abc81f6063fac45ca68c5468f8517ad -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=00854d78b953368a63c89791e30713b94f34f8adf70c6450e70521d8eea5c65f -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -15,10 +15,10 @@
 - source_revision: `project:1, scope:1`
 
 ## 2. Active Focus
+- [in_progress][P0] `PRIME-BUDGET-01` 摘要预算对照：焦点、交接及规则裁剪须可核对，静态前缀和作用域不退化
 - [ready][P0] `STAGE1-GATE-01` 仅 Stage 2 选线：汇总 8–12 人现状对照试用与跨厂商实证，形成决策卡并选 A/B/C/D；Stage 1 有证据的工程与招募并行，不等反馈（路线图 §5.1）
 
 ## 3. Suspended Watchlist
-- [P0] `PRIME-BUDGET-01` 摘要预算对照：焦点、交接及规则裁剪须可核对，静态前缀和作用域不退化 [resume: 战略评估后经项目负责人确认恢复，或单独批准紧急缺陷修复。保留 R01–R48 要求。]
 - [P0] `POLICY-CONSISTENCY-01` 策略续接对照：区分条款交付、实际读取与行动，验证局部门槛、撤回和分支隔离 [resume: 战略评估后经项目负责人确认恢复，或单独批准紧急缺陷修复。保留 R01–R48 要求。]
 - [P0] `RELIABILITY-RACE-01` 并发与中断：认领、撤销、关闭交错及未知副作用对账 [resume: 战略评估后经项目负责人确认恢复，或单独批准紧急缺陷修复。保留 R01–R48 要求。]
 - [P0] `RELIABILITY-RESTORE-01` 恢复与兼容：旧备份撤销、混版写入、收据及时钟回退 [resume: 战略评估后经项目负责人确认恢复，或单独批准紧急缺陷修复。保留 R01–R48 要求。]
@@ -36,8 +36,8 @@
 - [P3] `AUDIT-AGENT-IDENTITY-01` Long-term team/compliance audit: verifiable agent identity binding and per-agent tool-list snapshot on claim/close [resume: 与 AC-014 团队/企业治理同层唤醒，或出现真实合规审计团队需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_c272cd1a-3b12-44d5-90cc-6cd8e402de64` (from: `cli:local`)
-- next_first_action: 可立即执行：1) 确认提交并推送第3步改动(evals/verify-coverage.mjs、docs/reliability-delivery-plan.md、TASKS.md、.agentcarry/PROJECT_INDEX.md)及是否删除旧存档分支wip/d4-verify-coverage；2) 确认是否恢复并推进第4步PRIME-BUDGET-01(零费用摘要预算与缓存底盘)。待外部条件(24-48h)：1) 复查01-01/01-02 UTC入桶的GH Traffic/npm与真实试用转化；2) Reddit维持冷却；3) 收反馈后拍板发v1.6.9；Show HN首评51155357(dead)按需人工申诉。
+- handoff_id: `hoff_0d2584c3-82b1-4ca1-8a70-cac8a938ffb9` (from: `cli:local`)
+- next_first_action: 可立即执行：1) 确认提交并git push本批改动(test/v169-safety-hygiene.test.ts、test/prime-budget-baseline.test.ts、docs/reliability-delivery-plan.md、.agentcarry/PROJECT_INDEX.md)立刻转绿3-OS CI；2) 提交后由用户在TTY审批PRIME-BUDGET-01验收策略(npm run typecheck && node --test test/prime-budget-baseline.test.ts)并执行ac verify + ac task done结单。待外部条件(24-48h)：复查01-01/01-02 UTC入桶的GH Traffic/npm与真实试用转化；Reddit维持冷却；收反馈后拍板发v1.6.9。
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`

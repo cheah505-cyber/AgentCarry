@@ -57,6 +57,7 @@ function createTempRepo(prefix: string): {
   mkdirSync(repoDir, { recursive: true });
   mkdirSync(homeDir, { recursive: true });
   git(repoDir, ["init", "-q", "-b", "main"]);
+  git(repoDir, ["config", "core.autocrlf", "false"]);
   git(repoDir, ["config", "user.name", "Test User"]);
   git(repoDir, ["config", "user.email", "test@example.com"]);
   writeFileSync(join(repoDir, "README.md"), "# Test Repo\n", "utf8");
@@ -68,7 +69,7 @@ function createTempRepo(prefix: string): {
     repoDir,
     homeDir,
     cleanup() {
-      rmSync(root, { recursive: true, force: true });
+      rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 });
     },
   };
 }
@@ -574,7 +575,7 @@ setTimeout(() => process.exit(0), 350);
         `import { appendFileSync, existsSync, writeFileSync } from "node:fs";
 appendFileSync(${JSON.stringify(counterFile)}, String(process.pid) + "\\n");
 if (existsSync(${JSON.stringify(hangSwitch)})) {
-  writeFileSync(${JSON.stringify(startedFlag)}, "started");
+  writeFileSync(${JSON.stringify(startedFlag)}, String(process.pid));
   setTimeout(() => process.exit(0), 2500);
 } else {
   process.exit(0);
@@ -628,6 +629,16 @@ if (existsSync(${JSON.stringify(hangSwitch)})) {
 
       child.kill("SIGKILL");
       await new Promise((resolve) => child.on("close", resolve));
+      // On Windows, killing the parent CLI process does not terminate its spawned grandchild script;
+      // clean up the grandchild PID so its cwd handle does not block temp-dir removal (EPERM).
+      const grandchildPid = Number(readFileSync(startedFlag, "utf8").trim());
+      if (Number.isSafeInteger(grandchildPid) && grandchildPid > 0) {
+        try {
+          process.kill(grandchildPid, "SIGKILL");
+        } catch {
+          // Already exited.
+        }
+      }
 
       const runsAfterCrash = readFileSync(counterFile, "utf8").trim().split("\n").filter(Boolean);
       assert.equal(runsAfterCrash.length, 2);
@@ -704,7 +715,7 @@ if (mode === "k1_slow") {
   writeFileSync(${JSON.stringify(k1Started)}, "1");
   setTimeout(() => process.exit(0), 650);
 } else if (mode === "k2_hang") {
-  writeFileSync(${JSON.stringify(k2Started)}, "1");
+  writeFileSync(${JSON.stringify(k2Started)}, String(process.pid));
   setTimeout(() => process.exit(0), 2500);
 } else {
   process.exit(0);
@@ -873,6 +884,14 @@ if (mode === "k1_slow") {
       assert.equal(existsSync(k2Started), true);
       p2.kill("SIGKILL");
       await new Promise((resolve) => p2.on("close", resolve));
+      const k2GrandchildPid = Number(readFileSync(k2Started, "utf8").trim());
+      if (Number.isSafeInteger(k2GrandchildPid) && k2GrandchildPid > 0) {
+        try {
+          process.kill(k2GrandchildPid, "SIGKILL");
+        } catch {
+          // Already exited.
+        }
+      }
 
       // Wait for earlier-started k1 to finish and commit task.verified_passed
       const r1 = await p1Promise;

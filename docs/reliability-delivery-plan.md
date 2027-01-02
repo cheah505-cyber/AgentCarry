@@ -81,6 +81,31 @@ node evals/verify-coverage.mjs "$old/dist/index.js"
 
 - **剩余诚实边界（不宣称已证）**：R08 未声明忽略输入覆盖、R09 运行期瞬时复原（`file:transient-restore` / `restore`）、R19 有限域穷举因果、R20 外部通道封闭、R22 规格变更证明、R23 冻结消费对象与真实远端服务重放均维持**未证/普通快照边界**，留待后续独立评定（第 08 批）与按需专项评估。
 
+## 第二批实施记录：`PRIME-BUDGET-01`（R04–R05，2027-01-02 实测）
+
+Linux x86_64、Node 26.13.1、Git 2.56.1；主干基线 `0e7e27c`。复用纯编译入口 `compilePrimeContext` 与独立临时 Git 多 worktree 仓，在 [test/prime-budget-baseline.test.ts](../test/prime-budget-baseline.test.ts) 固化预算、焦点、裁剪、分页与 CLI/MCP 边界基线（零 API 费用，未改动编译器贪心装箱算法）。
+
+- **全因素交叉对照（R05）**：固定输入交叉 `有无 9 项在研任务 × 短/长交接 × 无焦点/显式焦点/不存在焦点 × 匹配/不匹配 L2 × 紧/中/宽预算（650/950/1300/2400）`，验证：
+  - 低于静态前缀+红线最小开销（如 `120` tokens）时明确抛出 `PrimeBudgetExceededError`，绝不静默丢弃红线或 L1；
+  - 全部组合下 `staticPrefixSha256` 逐字节一致（`uniqueStaticPrefixSha256 = 1`），已批准 L1 正文完整保留，`totalTokens <= tokenBudget`；
+  - `includedItems` 与 `prunedItems` 互斥且与实际渲染正文（按任务行/规则行而非交接正文中偶然出现的任务 ID 核对）0 矛盾；
+  - 显式焦点不存在或因预算被裁剪时，`focusTaskWarning` 必给可操作提示（如 `ac task show <id>`）。
+- **升降预算对称性与非单调样本记录（R05）**：
+  - 拥挤负载（9 项 `in_progress` + 1 项 P0 `ready` + 超长交接）按 `700 → 820 → 950 → 1150 → 950 → 820 → 700` 往返扫描：同预算上升与下降输出逐字节一致；同时记录贪心装箱的非单调样本——`700` 时超长交接被裁（`activeHandoffDropped=true`）使 `TARGET-READY-01` 得以装入，`820`/`950` 时交接装入后挤出 `TARGET-READY-01`（显式记入 `prunedReadyTaskIds`），`1150` 时全部装入（`pruned=0`）。全程 **0 静默缺失**，按开工卡口径保留现有编译器并明示“普通任务全局单调性不是目标”。
+- **版本化 L2 分页、作用域隔离与 CLI/MCP 一致性（R04/R05/R06）**：
+  - 同项目双 worktree（`main` vs `feature/isolated`）共享 `staticPrefixSha256` 与已批准 L2 规则，但任务与交接在紧/宽预算下均 0 串台；
+  - 同参数紧预算（`850`）下，`ac prime --json` 与 MCP `carry_prime` 的 `staticPrefixSha256`、`totalTokens`、`includedItems`、`prunedItems`、`prunedScopedL2Ids`、`prunedReadyTaskIds`、`focusTaskWarning` 与 `fullText` 逐项一致；
+  - 规则分页（`--rules-page` / `carry_prime(rules_page, rules_cursor)`）在同版本下跨页完整找回全部 4 条被裁 L2 规则；任一规则被 `retire` 后，旧 `snapshotDigest` 游标在直接 API 与 MCP 入口均确定性拒绝（`RULES_PAGE_SNAPSHOT_CHANGED`）。
+- **第 02 批（评审 A 预算子项）追踪回填**：
+
+| 来源键 | R 编号 / 归口 | 现有实现 | 裁决 | 理由、实测证据与剩余风险 |
+| --- | --- | --- | --- | --- |
+| `AS:14` | R01–R03 / R05（行为对照交第 03 批） | 区分已批准 L1/L2 与未验交接/任务标题（`TRUST_BOUNDARY_NOTICE`）；本批先验交付完整性 | 条件触发/转第 03 批 | 交付一致性已由 [test/prime-budget-baseline.test.ts](../test/prime-budget-baseline.test.ts) 锁定；助手是否真正读取及遵守义务/许可边界留第 03 批 `POLICY-CONSISTENCY-01` 独立评测，不以摘要单测代替模型行为。 |
+| `AK:208–209` | R04 / R05 | 保留现有贪心编译器与显式焦点/分页，不先改编译器算法 | 采纳 | 实测确认 0 静默缺失、焦点警告与版本游标补载完备；在无实测交付缺口前不改动编译器以免破坏前缀与预算兼容。 |
+| `AM:182–187` | R05 | 静态前缀已独立分层且 `staticPrefixSha256` 100% 稳定；不追求普通任务全局单调装箱 | 部分采纳/拒绝单调改造 | 静态前缀分层已具备；实测记录贪心非单调样本且全部裁剪均有显式清单与焦点补救，避免为普通任务全局单调性引入额外复杂度或牺牲大块交接优先级。 |
+
+- **复跑命令**：`npm run typecheck && node --test test/prime-budget-baseline.test.ts`。本批仅验证确定性交付、裁剪可核对性与跨入口一致，**不代替第 03 批的助手读取与决策行为评测**。
+
 ## 追踪、分工与停线
 
 - 实施者按批次认领，复核者用独立预期检查；项目负责人决定批准、兼容断点、成本和发布。交叉复核表中的 `卡+来源:原文行` 是建议追踪键；同一行多项加子号，跨批保留原键。A→02/03，B→01，C→04，D→06，E→05/07，F→07，G→08；涉及多个批次的由主责汇总，不按票数删项。
