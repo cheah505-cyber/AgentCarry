@@ -192,6 +192,27 @@ Linux x86_64、Node 26.13.1、Git 2.56.1；主干基线 `1800bc5`。严格遵守
 
 - **复跑命令**：`npm run typecheck && node --test test/reliability-host-baseline.test.ts test/adapters-mcp.test.ts test/v161-hygiene-wave-b.test.ts`。
 
+## 第七批实施记录：`RELIABILITY-COST-01`（R41、R46–R48，2027-01-02 实测）
+
+Linux x86_64、Node 26.13.1、Git 2.56.1；主干基线 `c621d41`。零 API 费用、零 Schema 变更，在 [test/reliability-cost-baseline.test.ts](../test/reliability-cost-baseline.test.ts) 固化 4 组规模噪声、资源边界、合成隐私标记传播与强脚本基线对照：
+
+- **R41 规模累加与必要条款零遗漏**：固定 1 条核心 L1 + 1 条 `src/**` 路径 L2 + 1 条活跃任务，随后累加 35 条无关路径 L2、15 条已撤回 `src/**` 规则（`memory.retired`）及 25 次历史交接。复跑 `primeScope({ paths: ["src/discount.mjs"] })` 实测有效工作集 **0 遗漏**、无关与已撤回规则 **0 泄漏**、`staticPrefixSha256` 逐字节稳定，编译延迟 `< 2000ms`（实测通常 `< 50ms`）。
+- **R46 资源边界显式拒签（不静默截断放行）**：声明忽略目录 `out`——嵌套深度 15 层且文件大小在 4 MiB 内正常通过并结单；嵌套深度突破 `MAX_INPUT_CLOSURE_DIR_DEPTH = 16`（17 层）或单文件突破 `MAX_SINGLE_FINGERPRINT_FILE_BYTES = 4 MiB` 时均确定性抛错拒签，绝不截断后签发通过收据（大仓 10k/100k 跨 3-OS 基线另见 `v1.6.6` `perf-benchmark.mjs` 记录）。
+- **R47 合成隐私标记跨面传播审计**：向 `handoff save`、`addScopedMemory` 与 `verify` 命令 stdout 分别注入 3 个高置信合成令牌标记——写入入口均报 `SECRET_DETECTED` 且异常文案 0 回显；`verify` 命令 stdout 里的合成令牌在落库 `outputSnippet` 中被自动脱敏为占位符；全量扫描 SQLite `audit_events`/`tasks`、`ac prime`、`PROJECT_INDEX.md` 与 `createProjectBackup` 清单均为 **0 明文泄露**，同时 `ac doctor` 与 `listScopedTasks` 诊断正常可用。
+- **R48 强脚本基线对照与分口径边界**：
+  - **机械门禁对照（本批实测）**：构造能检查 `git diff <baseline>..HEAD -- test/` 的**强脚本基线**（非弱工作区 Hook）与 AgentCarry 正面比较——① 已提交弱化测试（`--no-verify`）：两者**均机械拦下**（不拿弱基线夸大优势）；② 合法修复：两者均为 0 误拒；③ 验后关前源码漂移：无绑定收据的脚本易漏过，AC 关单门机械拒签（`VERIFICATION_EVIDENCE_STALE`）；④ 合法扩展单测：固定拒改测试的强脚本误拒，AC 拒绝 Agent 自批（`UNTRUSTED_POLICY_MUTATION`）并在人类 `--allow-protected-path` 预授权后 0 误拒放行且留不可变审计链。
+  - **真模型配对成本与人工时间（已有实证 + 未测声明）**：既有同模型配对实证见 [76-run ESLint 跨厂商报告](reviews/2026-12-30-stage1-eval-cross-vendor-report.md)（3 厂商冷暖缓存、总花 `$0.3670`）与 [60-run 三臂对照](reviews/2026-12-30-route-a-three-arm-pilot-report.md)；针对“强基线脚本（含 `baseline..HEAD` 检查）vs AC”的新一轮真人计时/付费同模型配对实验需另行预算授权，本批不虚构人工工时收益。
+- **第 07 批（评审 F 及 E/R47 子项）追踪回填**：
+
+| 来源键 | R 编号 / 归口 | 现有实现 | 裁决 | 理由、实测证据与剩余风险 |
+| --- | --- | --- | --- | --- |
+| `FS:116–119` | R48 | 正面用可检已提交变化的强脚本作对照，明确列出“单看已提交弱化测试时强脚本同样能拦”，价值边界收束于验后关单绑定、预授权例外审计与防 Agent 自改策略 | 采纳/实证 | [test/reliability-cost-baseline.test.ts](../test/reliability-cost-baseline.test.ts) 固化 4 项机械对照；不拿弱工作区 Hook 当唯一对手。 |
+| `FK:152, 158–160` | R41 / R48 | 保留核心验收与交接能力，分栏记录机械拦截/误拒/合法完成，冷暖缓存与 Token 成本以既有 76-run 五栏报告为准 | 采纳/已有 | 实测 R41 累加 75 条历史噪声后核心工作集 0 遗漏；剩余风险：真实用户人工审批耗时仍需 `STAGE1-GATE-01` 外部试用样本补充。 |
+| `FM:171` | R46 / R48 | 保留显式资源上限拒绝（不静默降级为弱校验），轻重场景分层说明写入 README 诚实边界 | 部分采纳 | 单会话小改直接告知用户 52 行 Hook 已够用；不削弱 AC 已承诺的验收基线门禁。 |
+| `EM:247–353` | R47 | `secret-scanner` 覆盖写入拦截、错误脱敏、`outputSnippet` 脱敏、`PROJECT_INDEX.md` 与备份清单零泄露 | 采纳/实证 | 实测 3 类合成标记全链路 0 明文泄露；剩余风险：非标准内部低熵专有词库（`SEC-CUSTOM-RULES-01`）保持挂起待真实需求。 |
+
+- **复跑命令**：`npm run typecheck && node --test test/reliability-cost-baseline.test.ts test/adoption-risk-observability-and-rules.test.ts`。
+
 ## 追踪、分工与停线
 
 - 实施者按批次认领，复核者用独立预期检查；项目负责人决定批准、兼容断点、成本和发布。交叉复核表中的 `卡+来源:原文行` 是建议追踪键；同一行多项加子号，跨批保留原键。A→02/03，B→01，C→04，D→06，E→05/07，F→07，G→08；涉及多个批次的由主责汇总，不按票数删项。
