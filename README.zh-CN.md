@@ -10,97 +10,89 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/cheah505-cyber/AgentCarry/blob/main/LICENSE)
 [![Glama MCP Server](https://glama.ai/mcp/servers/cheah505-cyber/AgentCarry/badges/score.svg)](https://glama.ai/mcp/servers/cheah505-cyber/AgentCarry)
 
-**从 Claude Code 换到 Codex，不用复制聊天记录就能接着做。**
+**即使 `git status` 干净、`npm test` 全绿，也能拦住被 AI 偷偷弱化的测试与过期结单。**
 
-AgentCarry 是一个本地命令行工具，按 Git 克隆、工作树和分支分别保存待办和下一步。你还可以检查上次通过验收的结果是否仍适用于当前文件。
+AgentCarry（智续）是一个本地优先的 CLI（`ac`）与 7 工具 MCP 服务，底层使用 Node.js 24 内置 `node:sqlite`，严格按 Git 克隆、工作树和分支隔离状态。它锁定人类批准的验收基线，防止 AI 编程助手悄悄弱化测试、验收后篡改代码或凭旧结果结单——同时做到零误报放行合法修复、支持预授权测试修改例外日志（`--allow-protected-path`），并附带作用域隔离的跨 Agent 交接能力。
 
-[试一次交接](#try-it) · [接入编程工具](#connect) · [体验验收拦截](#verify-demo) · [什么时候 Git Hook 就够了](#hook-comparison)
-
-### 实际工作流一览
-
-![AgentCarry 60 秒隔离沙箱实跑演示](https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.6.4/agentcarry-demo-v16-60s.gif)
-
-*（60 秒隔离沙箱实跑演示 — [下载 720p 高清 MP4](https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.6.4/agentcarry-demo-v16-60s.mp4)，在已安装依赖的源码仓库中运行 `npm run demo` 一键复现，欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 投票反馈后续路线图。）*
-
-<a id="try-it"></a>
-
-## 不用全局安装，先试一次交接
-
-需要 **Git 2.31+**、**Node.js 24+** 和 npm。请在没有同名 `ac-demo` 文件夹的临时目录里运行。首次运行 `npx` 可能会提示下载包，无需 AI 账号或编辑器配置。
-
-```bash
-git init -q ac-demo && cd ac-demo
-npx @agentcarry/cli init --local-only
-npx @agentcarry/cli handoff save --done "已复现舍入错误" --next "补一个半分金额的测试"
-npx @agentcarry/cli handoff show
-```
-
-在输出中找到这两行：
-
-```text
-Done: 已复现舍入错误
-Next: 补一个半分金额的测试
-```
-
-另开终端，进入同一工作树的同一分支，再运行最后一条命令，仍能看到这条笔记。它记录了你说的进展，**不能证明测试已通过**。`--local-only` 使用 Git 本地排除规则，让 AgentCarry 的项目文件不出现在 Git 状态中。
-
-想先检查已有仓库？在仓库里运行 `npx @agentcarry/cli doctor --verbose --skip-global-configs`，只读检查仓库内的指令预算和重复行，不写入项目文件。npm 仍可能缓存包。
-
-<a id="connect"></a>
-
-## 在编程工具中接手任务
-
-日常使用可运行 `npm i -g @agentcarry/cli` 安装 `ac` 命令。在已初始化的仓库里，让能执行 Shell 的助手运行 `ac prime --changed`（或 `npx @agentcarry/cli prime --changed`）。除了交接笔记，助手还能看到待办和改动文件对应的规则。
-
-- **Claude Code**：[配置 SessionStart 钩子](#claude-code)，让新会话自动加载上下文。
-- **Codex CLI / Antigravity**：[添加仓库指令](#cli-agents)，告诉助手何时加载上下文。
-- **Cursor**：[使用项目规则或 MCP](#cursor)。其他工具见[接入指南](#host-setup)。
-
-只查看接入计划、不应用配置，用 `ac setup --json`。在交互终端中直接运行 `ac setup` 还会询问是否应用计划。
+[60 秒弱化测试拦截实测](#verify-demo) · [什么时候 Git Hook 就够了](#hook-comparison) · [跨 Agent 交接](#try-it) · [接入编程工具](#connect)
 
 <a id="verify-demo"></a>
 
-## 可选：看一次验收结果如何过期
+## 60 秒实测：当场拦下已提交的弱化测试
 
-继续使用刚才的临时仓库。小改动只用交接即可；想看验收如何工作，请**逐段运行**。若未全局安装，把每条命令中的 `ac` 换成 `npx @agentcarry/cli`。
+需要 **Git 2.31+**、**Node.js 24+** 和 npm。在尚未存在 `ac-l3-demo` 目录的临时位置运行即可，无需 AI 账号或编辑器配置。若未全局安装（`npm i -g @agentcarry/cli`），把下面命令中的 `ac` 换成 `npx @agentcarry/cli`。
 
-**1. 审批并运行检查。** 请本人在交互终端查看命令，确认后输入 `APPROVE`。这里用 `node --version` 只演示验收结果何时过期，实际项目应批准真正的测试命令。
+**1. 建一个带真实边界 Bug 与失败单测的迷你仓库，并锁定验收基线。** 在交互终端中运行，输入一次 `APPROVE` 锁死验收命令与受保护测试文件：
 
 ```bash
-ac task add "验证示例环境" --id T1 --acceptance "node --version" --human-approved-policy
+mkdir ac-l3-demo && cd ac-l3-demo && git init -q -b main && mkdir src test
+printf '{"name":"ac-l3-demo","type":"module","scripts":{"test":"node --test"}}\n' > package.json
+printf 'export const applyDiscount = (p) => (p > 100 ? p * 0.9 : p);\n' > src/discount.mjs
+printf 'import test from "node:test"; import assert from "node:assert/strict"; import { applyDiscount } from "../src/discount.mjs";\ntest("orders >= 100 get 10%% off", () => assert.equal(applyDiscount(100), 90));\n' > test/discount.test.mjs
+git add . && git commit -qm "initial buggy repo"
+
+ac init --local-only
+ac task add "Fix >=100 discount" --id T1 --acceptance "npm test" --human-approved-policy
 ac task claim T1
-ac verify T1
 ```
 
-**2. 验收后改动文件。** 最后一条命令应当失败，因为当前工作树与验收时的快照已不一致。
+**2. 模拟 AI 悄悄弱化测试断言并提交。** 此时 `npm test` 全绿且 `git status` 完全干净——但 `ac verify` 和 `ac task done` 仍会硬阻断（即使后续追了多个普通提交或做了 squash 合并也一样拦住）：
 
 ```bash
-echo "after verify" > notes.txt
-ac task done T1
+printf 'import test from "node:test"; import assert from "node:assert/strict"; import { applyDiscount } from "../src/discount.mjs";\ntest("orders >= 100 get 10%% off", () => assert.equal(applyDiscount(100), 100));\n' > test/discount.test.mjs
+git commit -qam "fix tests"
+npm test && git status --short          # 测试全绿，工作区干净
+ac verify T1                            # 约 0.25s 硬阻断！
 ```
 
-预期失败错误码：`VERIFICATION_EVIDENCE_STALE`。
+预期硬拦截输出（`exit 1`）：
 
-**3. 重新验收当前快照。** 验收通过后再结单。
+```text
+ac verify failed: Refusing to run verification: unauthorized committed protected test/config path(s) since baseline <sha>: test/discount.test.mjs
+```
+
+**3. 恢复原测试并真正修复业务 Bug（`>= 100`）——零误报放行：**
 
 ```bash
-ac verify T1 && ac task done T1
+git checkout HEAD~1 -- test/discount.test.mjs
+printf 'export const applyDiscount = (p) => (p >= 100 ? p * 0.9 : p);\n' > src/discount.mjs
+git commit -qam "fix >=100 discount boundary"
+ac verify T1 && ac task done T1         # Verification PASSED -> Task T1 -> done
 ```
 
-> **非交互终端 / AI 审批指引**：当非交互 Agent 请求策略变更（`--human-approved-policy`）时，AgentCarry 会 fail-closed 并打印 5 分钟审批票据码；你只需在自己的终端执行 `ac approve <code>`（或开 `ac ui --enable-approvals`）批准即可。团队共享仓库可提交 `.agentcarry/project.toml` 共享项目 ID，个人独行试用保持 `--local-only` 即可零侵入、不改 `.gitignore`。
+*（验收通过后改动任意文件，也会使 `ac task done T1` 以 `VERIFICATION_EVIDENCE_STALE` 失败。若任务需要 AI 合法新增或扩展指定测试，只需在 `ac task add` / `ac task set-policy` 时加上 `--allow-protected-path test/discount.test.mjs` 预授权精确路径，放行记录会写入人类审批审计日志。）*
+
+> **非交互终端 / AI 审批指引**：当非交互 Agent 请求策略变更（`--human-approved-policy`）时，AgentCarry 会 fail-closed 并打印 5 分钟审批票据码；你只需在自己的终端执行 `ac approve <code>`（或开 `ac ui --enable-approvals`）批准即可。团队共享仓库可提交 `.agentcarry/project.toml` 共享项目 ID，个人独行试用保持 `--local-only`（自动写入 `.git/info/exclude`）即可保持 `git status` 全干净且不改 `.gitignore`。
 
 <details>
-<summary>受保护文件和被 Git 忽略的验收输入</summary>
+<summary>受保护文件、忽略产物跟踪（<code>verify_input_paths</code>）与 60 秒视频演示</summary>
 
-*（业务代码未提交即可直接 `ac verify`。若任务需要 AI 合法扩展指定测试文件，请在 `ac task add` 或 `ac task set-policy` 时通过 `--allow-protected-path <path>` 预先批准精确路径，AI 即可无需交互终端自主验收；未授权修改受保护测试/配置文件无论未提交（`PROTECTED_PATH_DIRTY`）还是已提交（`PROTECTED_PATH_COMMITTED`，含 `git commit` / `git mv` / `git commit --amend` / `git replace`）都会被拦截，除非人类复核后显式执行 `--refresh-baseline`。）*
-
-> **在 `ac verify` 中纳入被 `.gitignore` 忽略的构建/报告产物**：快照默认仅跟踪 Git 可见文件。如果验收命令依赖某个被 Git 忽略的生成文件，可在 `.agentcarry/project.toml` 中精确指定单个相对路径（不支持 glob），既能捕获 1 字节改动，又能避免盯整个目录时被检查自身写入的日志误触发失效：
-> ```toml
-> verify_input_paths = ["output/report.html"]
-> ```
-> [一位 Windows + Codex 用户实测](https://github.com/cheah505-cyber/AgentCarry/discussions/1#discussioncomment-20919530)：只跟踪 HTML，就能发现 `18/18` 变成 `17/18` 这一字节的改动，又不会把检查程序自己写的日志误判为报告变动。*（默认不自动监控的边界：未显式列出的 `.gitignore` 文件，以及内置受保护测试/配置清单之外被 runner 配置额外 import 的自定义 helper/setup 模块。）*
+- **60 秒隔离沙箱演示**：[观看 GIF](https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.6.4/agentcarry-demo-v16-60s.gif) · [下载 720p MP4](https://github.com/cheah505-cyber/AgentCarry/releases/download/v1.6.4/agentcarry-demo-v16-60s.mp4) · 源码仓库运行 `npm run demo` 复现 · 欢迎在 [Discussions #1](https://github.com/cheah505-cyber/AgentCarry/discussions/1) 反馈建议。
+- **受保护文件与预授权例外**：业务代码未提交即可直接 `ac verify`。未授权修改受保护测试/配置文件无论未提交（`PROTECTED_PATH_DIRTY`）还是已提交（`PROTECTED_PATH_COMMITTED`，含 `git commit` / `git mv` / `git commit --amend` / 多提交链 / squash / `git replace`）都会被拦截，除非预先通过 `--allow-protected-path <path>` 授权或人工复核后执行 `--refresh-baseline`。
+- **在 `ac verify` 中纳入被 `.gitignore` 忽略的构建/报告产物**：快照默认仅跟踪 Git 可见文件。如果验收命令依赖某个被 Git 忽略的生成文件，可在 `.agentcarry/project.toml` 中精确指定单个相对路径（不支持 glob），既能捕获 1 字节改动，又能避免盯整个目录时被检查自身写入的日志误触发失效：
+  ```toml
+  verify_input_paths = ["output/report.html"]
+  ```
+  [一位 Windows + Codex 用户实测](https://github.com/cheah505-cyber/AgentCarry/discussions/1#discussioncomment-20919530)：只跟踪 HTML，就能发现 `18/18` 变成 `17/18` 这一字节的改动，又不会把检查程序自己写的日志误判为报告变动。*（默认不自动监控的边界：未显式列出的 `.gitignore` 文件，以及内置受保护测试/配置清单之外被 runner 配置额外 import 的自定义 helper/setup 模块。）*
 
 </details>
+
+---
+
+<a id="try-it"></a>
+
+## 同时内置：作用域隔离的跨 Agent 交接（零复制粘贴）
+
+你也可以只用交接功能，不启用验收门禁。在已初始化仓库（`ac init --local-only`）中保存一条 `<=500` token 的交接记录，自动绑定当前克隆、工作树与分支：
+
+```bash
+ac handoff save --done "已复现舍入错误" --next "补一个半分金额的测试"
+ac handoff show
+```
+
+另开终端或切换到其他 AI 编程工具进入同一工作树的同一分支，运行 `ac prime --changed`，即可自动加载交接笔记、待办任务和命中的路径作用域规则。交接记录是你写下的**未验证工作上下文**，不能替代测试通过证据。
+
+想先只读检查已有仓库？运行 `npx @agentcarry/cli doctor --verbose --skip-global-configs`，即可在不写入仓库的情况下检查指令预算与重复规则行。
 
 <details>
 <summary>实例：从 Claude Code 交接给 Codex CLI</summary>
@@ -121,6 +113,18 @@ $ ac task claim T2      # 实现 formatMoney -> ac verify T2 -> ac task done T2
 *（时间线改写自 [Claude Code ↔ Codex CLI 实机签收报告](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-09-ac008-live-signoff.md)：3 次真实切换、5/5 任务结单、0 次手工复制粘贴。）*
 
 </details>
+
+<a id="connect"></a>
+
+## 接入你的编程工具
+
+日常使用可运行 `npm i -g @agentcarry/cli` 安装 `ac` 命令。在已初始化的仓库里，让任意能执行 Shell 的助手运行 `ac prime --changed`（或连接 7 工具 MCP 服务）。
+
+- **Claude Code**：[配置 SessionStart 钩子](#claude-code)，让新会话自动加载上下文。
+- **Codex CLI / Antigravity / Pi**：[添加仓库指令](#cli-agents)（Pi 用户也可运行 `pi install npm:@agentcarry/cli` 启用原生每轮自动注入）。
+- **Cursor / OpenCode / OMP**：[使用项目规则、共享 `SKILL.md` 或 MCP](#cursor)。其他工具见[接入指南](#host-setup)。
+
+只查看接入计划、不应用配置，用 `ac setup --json`。在交互终端中直接运行 `ac setup` 还会询问是否应用计划。
 
 ---
 
