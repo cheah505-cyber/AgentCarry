@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=0736945eab7ed1a41646cd3cd2cea6921a3aa930a5b1d27d7e2234db51de5aee -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=d503708684a3d6be2ae589195a4f990c658a68cc3618e5781287ecb7dcf2a9a6 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -15,7 +15,6 @@
 - source_revision: `project:1, scope:1`
 
 ## 2. Active Focus
-- [in_progress][P0] `RELIABILITY-RESTORE-01` 恢复与兼容：旧备份撤销、混版写入、收据及时钟回退
 - [ready][P0] `STAGE1-GATE-01` 仅 Stage 2 选线：汇总 8–12 人现状对照试用与跨厂商实证，形成决策卡并选 A/B/C/D；Stage 1 有证据的工程与招募并行，不等反馈（路线图 §5.1）
 
 ## 3. Suspended Watchlist
@@ -34,8 +33,8 @@
 - [P3] `DOC-STALE-PLAN-01` 陈旧计划确定性提示（2时机×3信号×0-byte-when-clean：ac prime动态尾+handoff回执/doctor info，检失效/归档adr_ref、7天停滞in_progress、多方案分叉；零LLM/零Schema） [resume: 至少 2 位外部真实试用者反馈旧方案/过期在研任务导致续接跑偏，或 STAGE1-GATE-01 进入 Stage 2 治理深化]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_25fa9374-01a7-4990-9023-ad957d8cb997` (from: `cli:local`)
-- next_first_action: Immediate: publish Dev.to draft manually if desired; next patrol checks 01-01/01-02 UTC GitHub Traffic + npm delta and monitors replies across the 14 GitHub/Reddit outreach threads in monitor-targets.json (and confirms adc8410 3-OS CI green). Waiting on external feedback (STAGE1-GATE-01): keep v1.6.9 unreleased (zero-Schema v10) and keep remaining 4 reliability batches (RESTORE/HOST/COST/ASSESS) plus DOC-STALE-PLAN-01/SEC-CUSTOM-PROTECTED-01 suspended unless owner unblocks.
+- handoff_id: `hoff_f3a5d837-ab82-4a50-95a4-e71f6d5f1ac6` (from: `cli:local`)
+- next_first_action: Immediate: publish Dev.to draft manually if desired; next patrol checks 01-01/01-02 UTC GH Traffic + npm delta, monitors replies across the 14 outreach threads in monitor-targets.json, and confirms adc8410/28bd2b1 3-OS CI green. Waiting on external feedback (STAGE1-GATE-01): keep v1.6.9 unreleased (zero-Schema v10) and keep remaining 3 P1 reliability batches (HOST/COST/ASSESS) plus DOC-STALE-PLAN-01/SEC-CUSTOM-PROTECTED-01 suspended unless owner unblocks.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
