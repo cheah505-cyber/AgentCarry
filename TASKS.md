@@ -55,7 +55,7 @@
   - **唤醒条件**：Stage 2 选中 P-C 宿主集成深化，或 ≥2 位真实用户反馈强杀丢 handoff。
 - [ ] **`SEC-CUSTOM-RULES-01`** | status: `suspended` | priority: `P3` | 本地自定义敏感词/内部 Token 拦截规则（复用 `secret-scanner`，不做 LLM 代理）
   - **唤醒条件**：真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求。
-- [ ] **`DOC-STALE-PLAN-01`** | status: `suspended` | priority: `P3` | 在 `ac doctor` 增加纯只读、零 LLM、`info` 级确定性陈旧计划体检（检测长期停滞占额的 `in_progress` 任务或活跃任务 `adr_ref` 指向缺失/已归档文档），以确定性诊断补位规则层归档提醒软约束（零 `project.toml` 新键、不自动移动文件）
+- [ ] **`DOC-STALE-PLAN-01`** | status: `suspended` | priority: `P3` | 「2 时机 × 3 信号 × 0-byte-when-clean」纯只读确定性陈旧计划提醒（零 LLM、零 Schema、零 `project.toml` 新键、不自动移文件）：① 时机 A（`ac prime` 动态尾，正常 0 字节，绝不触碰 `staticPrefixSha256`）命中时吐 1 行事实——活跃任务 `adr_ref` 指向缺失/已归档文档，或 `in_progress` 任务超 7 天无事件且期间已有新提交/新交接；② 时机 B（`ac handoff save` 只读回执 + `ac doctor` `info`）命中同作用域活跃任务分叉引用多份 `docs/*.md` 时附 1 行清单提示整理。
   - **唤醒条件**：≥2 位外部真实试用者反馈旧方案/过期在研任务未清理导致跨工具续接跑偏，或 `STAGE1-GATE-01` 选线进入 Stage 2 治理深化。
 
 ---

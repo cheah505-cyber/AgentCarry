@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=ba5a0171d9c03ef6632daa5712d93a3e90f857dbeb28f04d21bddc1a78d45834 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=945a5a9b262ab6a1bb17867ec1493ab876b9cccf2524854c473c9379eba3b7c4 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -32,11 +32,11 @@
 - [P3] `HOST-BREADCRUMB-01` Add interrupt/kill fallback UNVERIFIED_BREADCRUMB recovery snapshot decoupled from verified state by label [resume: Stage 2 选中 P-C 宿主集成深化，或 >=2 位真实用户反馈强杀丢 handoff]
 - [P3] `MCP-NAMED-GATE-01` Evaluate named pre-registered verification gate trigger for shell-less MCP clients (no command strings; subject to DEC-06 7-tool review) [resume: >=2 位真实无 Shell MCP 宿主用户提出直接触发预注册验收门禁需求]
 - [P3] `AUDIT-AGENT-IDENTITY-01` Long-term team/compliance audit: verifiable agent identity binding and per-agent tool-list snapshot on claim/close [resume: 与 AC-014 团队/企业治理同层唤醒，或出现真实合规审计团队需求]
-- [P3] `DOC-STALE-PLAN-01` ac doctor 确定性陈旧计划体检（info 级检测长期停滞 in_progress 占额与失效 adr_ref，零 LLM、零新配置键） [resume: 至少 2 位外部真实试用者反馈旧方案/过期在研任务导致续接跑偏，或 STAGE1-GATE-01 进入 Stage 2 治理深化]
+- [P3] `DOC-STALE-PLAN-01` 陈旧计划确定性提示（2时机×3信号×0-byte-when-clean：ac prime动态尾+handoff回执/doctor info，检失效/归档adr_ref、7天停滞in_progress、多方案分叉；零LLM/零Schema） [resume: 至少 2 位外部真实试用者反馈旧方案/过期在研任务导致续接跑偏，或 STAGE1-GATE-01 进入 Stage 2 治理深化]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_e4894730-ff96-4dec-bf4a-358cb2cf964c` (from: `cli:local`)
-- next_first_action: 可立即执行(切回S9外部验证主线，暂不再推第04-08批本地工程)：1) 关注3-OS CI最终结果确认Windows全绿；2) 人工发邮件hn@ycombinator.com询问Show HN首评51155357(dead)能否放行(切勿重发)，按需回复X @notvibecoded与Reddit u/Educational-Deer-70。待外部条件(24-48h)：复查01-01/01-02 UTC入桶的GH Traffic/npm与真实试用转化；Reddit维持冷却；收反馈后拍板发v1.6.9。
+- handoff_id: `hoff_86b8a2a4-10f1-43f5-a8ae-a744ef42cdd6` (from: `cli:local`)
+- next_first_action: Immediate: next patrol checks 01-01/01-02 UTC GitHub Traffic + npm delta and monitors replies/peer test-swap responses across the 14 GitHub/Reddit comments (plus existing X @notvibecoded / Reddit u/Educational-Deer-70). Waiting on external feedback (STAGE1-GATE-01): keep v1.6.9 unreleased (zero-Schema v10) and keep reliability Batches 04-08, SEC-CUSTOM-RULES-01, DOC-STALE-PLAN-01 suspended until real user feedback triggers wake conditions.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
