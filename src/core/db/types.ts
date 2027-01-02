@@ -436,9 +436,34 @@ export interface RecordTaskVerificationInput {
   readonly taskId: string;
   readonly expectedRevision: number;
   readonly evidence: VerificationEvidence;
+  /** Optional monotonic audit_events.seq observed right before spawning an unkeyed verify command. */
+  readonly startedAfterSeq?: number;
+  /** Optional pre-execution `task.verify_claimed` event ID for exact 1:1 lifecycle pairing. */
+  readonly claimEventId?: string;
   readonly actor: ActorContext;
   readonly idempotencyKey?: string;
 }
+
+export interface ClaimTaskVerificationExecutionInput {
+  readonly projectId: string;
+  readonly scopeId: string;
+  readonly taskId: string;
+  readonly expectedRevision: number;
+  /** False when the caller omitted `--expected-revision`, allowing idempotent replay after revision advance. */
+  readonly explicitExpectedRevision: boolean;
+  readonly allowDirtyProtectedPaths: readonly string[];
+  readonly seed: string | null;
+  readonly isolatedWorktree: boolean;
+  /** When true, only checks existing replay/conflict/in-flight state without persisting a claim row. */
+  readonly dryRunLookupOnly?: boolean;
+  readonly actor: ActorContext;
+  readonly idempotencyKey: string;
+}
+
+export type ClaimTaskVerificationExecutionResult =
+  | { readonly kind: "available" }
+  | { readonly kind: "claimed"; readonly claimEventId: string; readonly claimSeq: number }
+  | { readonly kind: "replayed"; readonly result: MutationResult<TaskRecord> };
 
 export interface CompleteTaskInput {
   readonly projectId: string;

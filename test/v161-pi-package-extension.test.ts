@@ -78,6 +78,17 @@ function createMockPiHarness(): MockHarness {
   const handlers: {
     session_start: Array<(event: { reason?: string }, ctx: PiExtensionContext) => Promise<void> | void>;
     session_compact: Array<(event: { reason?: string }, ctx: PiExtensionContext) => Promise<void> | void>;
+    session_tree: Array<
+      (
+        event: {
+          readonly newLeafId?: string | null;
+          readonly oldLeafId?: string | null;
+          readonly summaryEntry?: unknown;
+          readonly fromExtension?: boolean;
+        },
+        ctx: PiExtensionContext,
+      ) => Promise<void> | void
+    >;
     session_shutdown: Array<(event: { reason?: string }, ctx: PiExtensionContext) => Promise<void> | void>;
     before_agent_start: Array<
       (
@@ -88,6 +99,7 @@ function createMockPiHarness(): MockHarness {
   } = {
     session_start: [],
     session_compact: [],
+    session_tree: [],
     session_shutdown: [],
     before_agent_start: [],
   };

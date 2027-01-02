@@ -16,11 +16,17 @@ import {
   type VerificationGateErrorCode,
 } from "../verify/policy.js";
 import type { StoreCore } from "./audit-repo.js";
-import { RevisionConflictError, StoreError, TaskClaimConflictError } from "./errors.js";
+import {
+  IdempotencyConflictError,
+  RevisionConflictError,
+  StoreError,
+  TaskClaimConflictError,
+} from "./errors.js";
 import { SCHEMA_VERSION } from "./migrations.js";
 import {
   actorFingerprint,
   computeTaskContentHash,
+  mapAuditEventRow,
   mapTaskRow,
   normalizeIdempotencyKey,
   sanitizeActorForBlockedAudit,
@@ -31,6 +37,8 @@ import {
 import type {
   ActorContext,
   ClaimTaskInput,
+  ClaimTaskVerificationExecutionInput,
+  ClaimTaskVerificationExecutionResult,
   CancelTaskInput,
   CompleteTaskInput,
   CreateTaskInput,
@@ -834,6 +842,322 @@ export class TaskRepository {
   }
 
   /**
+   * Returns the latest `audit_events.seq` for any verification lifecycle event on this task
+   * (`task.verify_claimed`, `task.verified_passed`, `task.verified_failed`), or `0` if none.
+   */
+  getLatestTaskVerifyAuditSeq(projectId: string, scopeId: string, taskId: string): number {
+    const row = this.#core.db.get<{ readonly seq: number }>(
+      `SELECT seq
+       FROM audit_events
+       WHERE project_id = ?
+         AND scope_id = ?
+         AND entity_type = 'task'
+         AND entity_id = ?
+         AND event_type IN ('task.verify_claimed', 'task.verified_passed', 'task.verified_failed')
+       ORDER BY seq DESC
+       LIMIT 1`,
+      [projectId, scopeId, taskId],
+    );
+    return row ? Number(row.seq) : 0;
+  }
+
+  /**
+   * Atomically reserves a pre-execution verification slot inside a short `BEGIN IMMEDIATE`
+   * transaction using the existing `audit_events.idempotency_key` UNIQUE constraint (zero
+   * schema migration). Releases the SQLite write lock BEFORE spawning the acceptance child
+   * process so concurrent duplicate keys fail closed without ever running the command twice,
+   * and crashes leave an immutable claim event that fails closed instead of auto-retrying.
+   */
+  claimTaskVerificationExecution(
+    input: ClaimTaskVerificationExecutionInput,
+  ): ClaimTaskVerificationExecutionResult {
+    const idempotencyKey = normalizeIdempotencyKey(input.idempotencyKey);
+    if (!idempotencyKey) {
+      throw new StoreError(
+        "INVALID_IDEMPOTENCY_KEY",
+        "Verification claim requires a non-empty idempotencyKey",
+      );
+    }
+    if (idempotencyKey.startsWith("verify-claim:")) {
+      throw new StoreError(
+        "INVALID_IDEMPOTENCY_KEY",
+        'Idempotency key prefix "verify-claim:" is reserved for internal verification claims',
+      );
+    }
+    const normalizedSeed =
+      input.seed !== undefined && input.seed !== null ? validateVerifySeed(input.seed) : null;
+    const normalizedDirtyPaths = [...input.allowDirtyProtectedPaths].sort((a, b) =>
+      a < b ? -1 : a > b ? 1 : 0,
+    );
+
+    // Scan secrets before any DB lookup or error echo that could surface untrusted key bytes.
+    const claimSecrets = scanFieldsForSecrets({
+      ...(normalizedSeed !== null ? { seed: normalizedSeed } : {}),
+      actorId: input.actor.actorId,
+      sourceOrigin: input.actor.sourceOrigin,
+      idempotencyKey,
+    });
+    if (claimSecrets.length > 0) {
+      throw new SecurityGateError(
+        "SECRET_DETECTED",
+        `Verification claim blocked: high-confidence secret pattern detected (${claimSecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never stored.`,
+        { findings: claimSecrets },
+      );
+    }
+
+    const claimKey = `verify-claim:${sha256Hex({ kind: "verify_claim_v1", idempotencyKey })}`;
+
+    return this.#core.db.transaction(() => {
+      const existingDoneRow = this.#core.db.get<Record<string, unknown>>(
+        "SELECT * FROM audit_events WHERE idempotency_key = ?",
+        [idempotencyKey],
+      );
+      const existingClaimRow = this.#core.db.get<Record<string, unknown>>(
+        "SELECT * FROM audit_events WHERE idempotency_key = ?",
+        [claimKey],
+      );
+
+      if (existingDoneRow) {
+        const doneEvent = mapAuditEventRow(existingDoneRow);
+        const isMatchingTaskVerify =
+          doneEvent.entityType === "task" &&
+          doneEvent.projectId === input.projectId &&
+          doneEvent.scopeId === input.scopeId &&
+          doneEvent.entityId === input.taskId &&
+          (doneEvent.eventType === "task.verified_passed" ||
+            doneEvent.eventType === "task.verified_failed");
+        if (!isMatchingTaskVerify) {
+          throw new IdempotencyConflictError(idempotencyKey);
+        }
+
+        const currentTask = this.getTask(input.projectId, input.scopeId, input.taskId);
+        const doneBefore = doneEvent.beforeJson
+          ? (JSON.parse(doneEvent.beforeJson) as {
+              readonly revision?: unknown;
+              readonly acceptanceCommand?: unknown;
+              readonly baselineGitHeadSha?: unknown;
+            })
+          : null;
+        // Hash the LIVE task policy (acceptanceCommand + baselineGitHeadSha), never self-referential
+        // doneBefore fields, so policy mutations invalidate historical replays with IdempotencyConflictError.
+        const liveAcceptanceCommand = currentTask?.acceptanceCommand ?? null;
+        const liveBaselineGitHeadSha = currentTask?.baselineGitHeadSha ?? null;
+        const liveMaxVerifyAttempts = currentTask?.maxVerifyAttempts ?? null;
+        const requestFingerprint = sha256Hex({
+          op: "claimTaskVerificationExecution",
+          projectId: input.projectId,
+          scopeId: input.scopeId,
+          taskId: input.taskId,
+          acceptanceCommand: liveAcceptanceCommand,
+          baselineGitHeadSha: liveBaselineGitHeadSha,
+          maxVerifyAttempts: liveMaxVerifyAttempts,
+          allowDirtyProtectedPaths: normalizedDirtyPaths,
+          seed: normalizedSeed,
+          isolatedWorktree: input.isolatedWorktree,
+          actor: actorFingerprint(input.actor),
+        });
+
+        if (existingClaimRow) {
+          const claimEvent = mapAuditEventRow(existingClaimRow);
+          if (claimEvent.requestFingerprint !== requestFingerprint) {
+            throw new IdempotencyConflictError(idempotencyKey);
+          }
+          if (input.explicitExpectedRevision) {
+            const claimPayload = JSON.parse(claimEvent.payloadJson) as {
+              readonly expectedRevision?: unknown;
+            };
+            if (claimPayload.expectedRevision !== input.expectedRevision) {
+              throw new IdempotencyConflictError(idempotencyKey);
+            }
+          }
+        } else {
+          // Compatibility check for historical verify events created before claim reservation existed.
+          if (
+            input.explicitExpectedRevision &&
+            doneBefore &&
+            typeof doneBefore.revision === "number" &&
+            doneBefore.revision !== input.expectedRevision
+          ) {
+            throw new IdempotencyConflictError(idempotencyKey);
+          }
+          if (
+            doneEvent.actorType !== input.actor.actorType ||
+            doneEvent.actorId !== input.actor.actorId ||
+            doneEvent.sourceOrigin !== input.actor.sourceOrigin
+          ) {
+            throw new IdempotencyConflictError(idempotencyKey);
+          }
+        if (doneBefore) {
+          const doneBeforeMax = (doneBefore as { readonly maxVerifyAttempts?: unknown })
+            .maxVerifyAttempts;
+          if (
+            (typeof doneBefore.acceptanceCommand === "string" &&
+              doneBefore.acceptanceCommand !== liveAcceptanceCommand) ||
+            (doneBefore.baselineGitHeadSha !== undefined &&
+              doneBefore.baselineGitHeadSha !== liveBaselineGitHeadSha) ||
+            (doneBeforeMax !== undefined && doneBeforeMax !== liveMaxVerifyAttempts)
+          ) {
+            throw new IdempotencyConflictError(idempotencyKey);
+          }
+        }
+          if (doneEvent.afterJson) {
+            const doneAfter = JSON.parse(doneEvent.afterJson) as TaskRecord;
+            const parsedEv = doneAfter.verificationEvidenceJson
+              ? parseVerificationEvidenceStrict(doneAfter.verificationEvidenceJson)
+              : null;
+            if (parsedEv) {
+              const evSeed = parsedEv.seed ?? null;
+              const evIso = parsedEv.isolatedWorktree === true;
+              const evDirtyPaths = [...(parsedEv.allowDirtyProtectedPaths ?? [])].sort((a, b) =>
+                a < b ? -1 : a > b ? 1 : 0,
+              );
+              if (
+                evSeed !== normalizedSeed ||
+                evIso !== input.isolatedWorktree ||
+                stableJson(evDirtyPaths) !== stableJson(normalizedDirtyPaths)
+              ) {
+                throw new IdempotencyConflictError(idempotencyKey);
+              }
+            }
+          }
+        }
+
+        if (!doneEvent.afterJson) {
+          throw new StoreError(
+            "CORRUPT_IDEMPOTENT_EVENT",
+            `Idempotent verification event ${doneEvent.eventId} is missing after_json snapshot`,
+          );
+        }
+        return {
+          kind: "replayed",
+          result: normalizeReplayedTaskRecord({
+            record: JSON.parse(doneEvent.afterJson) as TaskRecord,
+            eventId: doneEvent.eventId,
+            replayed: true,
+          }),
+        };
+      }
+
+      if (existingClaimRow) {
+        const claimEvent = mapAuditEventRow(existingClaimRow);
+        const sameTargetClaim =
+          claimEvent.entityType === "task" &&
+          claimEvent.projectId === input.projectId &&
+          claimEvent.scopeId === input.scopeId &&
+          claimEvent.entityId === input.taskId &&
+          claimEvent.eventType === "task.verify_claimed";
+        if (!sameTargetClaim) {
+          throw new IdempotencyConflictError(idempotencyKey);
+        }
+        throw new StoreError(
+          "VERIFICATION_IDEMPOTENCY_IN_FLIGHT",
+          `Verification idempotency key is already reserved by in-flight or interrupted run ${claimEvent.eventId} (task=${claimEvent.entityId}). Refusing to execute command twice; inspect the working tree and re-run with a fresh idempotency key if safe.`,
+        );
+      }
+
+      const before = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+      if (before.status !== "in_progress") {
+        throw new StoreError(
+          "INVALID_STATUS_TRANSITION",
+          `Task ${before.taskId} must be in_progress before running verify (current="${before.status}")`,
+        );
+      }
+      if (before.revision !== input.expectedRevision) {
+        throw new RevisionConflictError(before.taskId, input.expectedRevision, before.revision);
+      }
+      if (!before.acceptanceCommand) {
+        throw new VerificationGateError(
+          "MISSING_ACCEPTANCE_COMMAND",
+          `Task ${before.taskId} has no trusted acceptanceCommand configured`,
+        );
+      }
+
+      if (input.dryRunLookupOnly === true) {
+        return { kind: "available" };
+      }
+
+      const claimFingerprint = sha256Hex({
+        op: "claimTaskVerificationExecution",
+        projectId: input.projectId,
+        scopeId: input.scopeId,
+        taskId: input.taskId,
+        acceptanceCommand: before.acceptanceCommand,
+        baselineGitHeadSha: before.baselineGitHeadSha,
+        maxVerifyAttempts: before.maxVerifyAttempts,
+        allowDirtyProtectedPaths: normalizedDirtyPaths,
+        seed: normalizedSeed,
+        isolatedWorktree: input.isolatedWorktree,
+        actor: actorFingerprint(input.actor),
+      });
+
+      const claimEventId = this.#core.appendEvent({
+        workspaceId: before.workspaceId,
+        projectId: before.projectId,
+        scopeId: before.scopeId,
+        entityType: "task",
+        entityId: before.taskId,
+        entityRevision: before.revision,
+        eventType: "task.verify_claimed",
+        actor: input.actor,
+        idempotencyKey: claimKey,
+        requestFingerprint: claimFingerprint,
+        before: null,
+        after: null,
+        payload: {
+          claimState: "in_flight",
+          expectedRevision: input.expectedRevision,
+          seed: normalizedSeed,
+          ...(input.isolatedWorktree ? { isolatedWorktree: true } : {}),
+        },
+        now: new Date().toISOString(),
+      });
+      const inserted = this.#core.db.get<{ readonly seq: number }>(
+        "SELECT seq FROM audit_events WHERE event_id = ?",
+        [claimEventId],
+      );
+      return { kind: "claimed", claimEventId, claimSeq: inserted ? Number(inserted.seq) : 0 };
+    });
+  }
+
+  /**
+   * Records a terminal append-only `task.verify_aborted` audit event (without mutating `tasks`)
+   * when a claimed verification finishes execution but cannot commit evidence (e.g. concurrent
+   * RevisionConflictError). Pairs 1:1 with `claimEventId` so resolved aborts are distinguished
+   * from unknown SIGKILL crash orphans while still preventing duplicate same-key re-execution.
+   */
+  recordTaskVerificationAborted(input: {
+    readonly projectId: string;
+    readonly scopeId: string;
+    readonly taskId: string;
+    readonly claimEventId: string;
+    readonly reasonCode: string;
+    readonly actor: ActorContext;
+  }): string {
+    return this.#core.db.transaction(() => {
+      const task = this.#core.requireTaskInScope(input.projectId, input.scopeId, input.taskId);
+      return this.#core.appendEvent({
+        workspaceId: task.workspaceId,
+        projectId: task.projectId,
+        scopeId: task.scopeId,
+        entityType: "task",
+        entityId: task.taskId,
+        entityRevision: task.revision,
+        eventType: "task.verify_aborted",
+        actor: input.actor,
+        idempotencyKey: null,
+        requestFingerprint: null,
+        before: null,
+        after: null,
+        payload: {
+          claimEventId: input.claimEventId,
+          reasonCode: input.reasonCode,
+        },
+        now: new Date().toISOString(),
+      });
+    });
+  }
+
+  /**
    * Persists content-tree and command-version-bound verification evidence onto an
    * `in_progress` task in the same transaction as its audit event.
    */
@@ -859,6 +1183,28 @@ export class TaskRepository {
       | { readonly kind: "throw"; readonly error: Error };
 
     const outcome: RecordVerifyOutcome = this.#core.db.transaction(() => {
+      if (idempotencyKey) {
+        if (idempotencyKey.startsWith("verify-claim:")) {
+          return {
+            kind: "throw",
+            error: new StoreError(
+              "INVALID_IDEMPOTENCY_KEY",
+              'Idempotency key prefix "verify-claim:" is reserved for internal verification claims',
+            ),
+          };
+        }
+        const preKeySecrets = scanFieldsForSecrets({ idempotencyKey });
+        if (preKeySecrets.length > 0) {
+          return {
+            kind: "throw",
+            error: new SecurityGateError(
+              "SECRET_DETECTED",
+              `Verification write blocked: high-confidence secret pattern detected (${preKeySecrets.map((f) => `${f.ruleId}@${f.field}`).join(", ")}). Plaintext secrets are never stored.`,
+              { findings: preKeySecrets },
+            ),
+          };
+        }
+      }
       const replay = this.#core.findIdempotentEvent<TaskRecord>(idempotencyKey, fingerprint);
       if (replay) {
         return { kind: "result", value: normalizeReplayedTaskRecord(replay) };
@@ -1026,6 +1372,8 @@ export class TaskRepository {
           attempts,
           seed: normalizedSeed,
           ...(storedEvidence.isolatedWorktree ? { isolatedWorktree: true } : {}),
+          ...(input.startedAfterSeq !== undefined ? { startedAfterSeq: input.startedAfterSeq } : {}),
+          ...(input.claimEventId !== undefined ? { claimEventId: input.claimEventId } : {}),
           ...(before.maxVerifyAttempts !== null
             ? { maxVerifyAttempts: before.maxVerifyAttempts }
             : {}),
@@ -1424,6 +1772,126 @@ export class TaskRepository {
             `Task ${before.taskId} has no recorded verification evidence. Run "ac verify ${before.taskId}" first.`,
           ),
         );
+      }
+
+      // Fail closed if the most recent verify lifecycle event is an unresolved claim,
+      // OR if any unresolved claim (lacking a paired verified_passed/failed/aborted event)
+      // was started AFTER the latest passing run began.
+      const lifecycleRows = this.#core.db.all<{
+        readonly seq: number;
+        readonly event_id: string;
+        readonly event_type: string;
+        readonly idempotency_key: string | null;
+        readonly payload_json: string;
+      }>(
+        `SELECT seq, event_id, event_type, idempotency_key, payload_json
+         FROM audit_events
+         WHERE project_id = ?
+           AND scope_id = ?
+           AND entity_type = 'task'
+           AND entity_id = ?
+           AND event_type IN ('task.verify_claimed', 'task.verified_passed', 'task.verified_failed', 'task.verify_aborted')
+         ORDER BY seq ASC`,
+        [before.projectId, before.scopeId, before.taskId],
+      );
+
+      const resolvedClaimEventIds = new Set<string>();
+      const resolvedClaimKeys = new Set<string>();
+      for (const row of lifecycleRows) {
+        if (
+          row.event_type === "task.verified_passed" ||
+          row.event_type === "task.verified_failed" ||
+          row.event_type === "task.verify_aborted"
+        ) {
+          if (row.idempotency_key) {
+            resolvedClaimKeys.add(
+              `verify-claim:${sha256Hex({ kind: "verify_claim_v1", idempotencyKey: row.idempotency_key })}`,
+            );
+          }
+          try {
+            const p = JSON.parse(row.payload_json) as { readonly claimEventId?: unknown };
+            if (typeof p?.claimEventId === "string") {
+              resolvedClaimEventIds.add(p.claimEventId);
+            }
+          } catch {
+            // Ignore malformed legacy payload.
+          }
+        }
+      }
+
+      const isClaimUnresolved = (claimRow: (typeof lifecycleRows)[number]): boolean => {
+        if (resolvedClaimEventIds.has(claimRow.event_id)) {
+          return false;
+        }
+        if (claimRow.idempotency_key && resolvedClaimKeys.has(claimRow.idempotency_key)) {
+          return false;
+        }
+        return true;
+      };
+
+      const latestVerifyLifecycle = lifecycleRows[lifecycleRows.length - 1];
+      if (
+        latestVerifyLifecycle?.event_type === "task.verify_claimed" &&
+        isClaimUnresolved(latestVerifyLifecycle)
+      ) {
+        return rejectWithAudit(
+          before,
+          new VerificationGateError(
+            "VERIFICATION_EVIDENCE_STALE",
+            `Task ${before.taskId} has an unresolved in-flight or interrupted verification run (${latestVerifyLifecycle.event_id}). Inspect the working tree and run a fresh "ac verify ${before.taskId}" before marking done.`,
+          ),
+          { unresolvedVerifyClaimEventId: latestVerifyLifecycle.event_id },
+        );
+      }
+
+      const latestPassedRow = [...lifecycleRows]
+        .reverse()
+        .find((row) => row.event_type === "task.verified_passed");
+      if (latestPassedRow) {
+        let passStartSeq: number | null = null;
+        if (latestPassedRow.idempotency_key) {
+          const ownClaimKey = `verify-claim:${sha256Hex({ kind: "verify_claim_v1", idempotencyKey: latestPassedRow.idempotency_key })}`;
+          const ownClaim = lifecycleRows.find(
+            (r) => r.event_type === "task.verify_claimed" && r.idempotency_key === ownClaimKey,
+          );
+          if (ownClaim) {
+            passStartSeq = Number(ownClaim.seq);
+          }
+        } else {
+          try {
+            const payload = JSON.parse(latestPassedRow.payload_json) as {
+              readonly startedAfterSeq?: unknown;
+            };
+            if (
+              typeof payload?.startedAfterSeq === "number" &&
+              Number.isSafeInteger(payload.startedAfterSeq)
+            ) {
+              passStartSeq = payload.startedAfterSeq;
+            }
+          } catch {
+            // Legacy payload without startedAfterSeq.
+          }
+        }
+        if (passStartSeq !== null) {
+          const newerUnresolvedClaim = [...lifecycleRows]
+            .reverse()
+            .find(
+              (r) =>
+                r.event_type === "task.verify_claimed" &&
+                Number(r.seq) > passStartSeq &&
+                isClaimUnresolved(r),
+            );
+          if (newerUnresolvedClaim) {
+            return rejectWithAudit(
+              before,
+              new VerificationGateError(
+                "VERIFICATION_EVIDENCE_STALE",
+                `Task ${before.taskId} has a newer unresolved in-flight or interrupted verification run (${newerUnresolvedClaim.event_id}) started after the latest pass began. Inspect the working tree and run a fresh "ac verify ${before.taskId}" before marking done.`,
+              ),
+              { unresolvedVerifyClaimEventId: newerUnresolvedClaim.event_id },
+            );
+          }
+        }
       }
 
       if (

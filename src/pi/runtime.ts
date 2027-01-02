@@ -222,7 +222,11 @@ export function inspectPiScopeSnapshot(options: {
       );
       const pendingApprovals = store
         .listApprovalRequests(bound.projectId, { all: false })
-        .filter((item) => item.effectiveState === "pending");
+        .filter(
+          (item) =>
+            item.effectiveState === "pending" &&
+            (item.scopeId === null || item.scopeId === bound.scopeId),
+        );
 
       const inProgressTaskIds = tasks
         .filter((t) => t.status === "in_progress")

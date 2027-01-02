@@ -748,6 +748,14 @@ export interface VerifyScopedTaskResult extends MutationResult<TaskRecord> {
   readonly absentInputPaths: readonly string[];
 }
 
+class VerifyReplayShortCircuit extends Error {
+  readonly replay: MutationResult<TaskRecord>;
+  constructor(replay: MutationResult<TaskRecord>) {
+    super("VERIFY_REPLAY_SHORT_CIRCUIT");
+    this.replay = replay;
+  }
+}
+
 export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScopedTaskResult {
   const bound = resolveWorkflowBoundScope(options);
   const { db, store } = openWritableStore(bound);
@@ -757,7 +765,7 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
     if (!existing) {
       throw new EntityNotFoundError("task", options.taskId);
     }
-    if (existing.status !== "in_progress") {
+    if (options.idempotencyKey === undefined && existing.status !== "in_progress") {
       throw new StoreError(
         "INVALID_STATUS_TRANSITION",
         `Task ${existing.taskId} must be in_progress before running verify (current="${existing.status}")`,
@@ -783,7 +791,7 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
     }
 
     const expectedRevision = options.expectedRevision ?? existing.revision;
-    if (existing.revision !== expectedRevision) {
+    if (options.idempotencyKey === undefined && existing.revision !== expectedRevision) {
       throw new StoreError(
         "REVISION_CONFLICT",
         `Stale revision for ${existing.taskId}: expected ${expectedRevision}, actual ${existing.revision}`,
@@ -800,6 +808,7 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
       ...(rawDirtyPathsForScan.length > 0
         ? { allowDirtyProtectedPaths: rawDirtyPathsForScan.join("\n") }
         : {}),
+      ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
     });
     if (verifyPreSecrets.length > 0) {
       throw new SecurityGateError(
@@ -831,55 +840,190 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
       ...new Set(existing.allowedProtectedPaths.map(normalizePosixRelPath).filter(Boolean)),
     ].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0));
 
-    const execRes = executeAcceptanceVerification({
-      projectId: bound.projectId,
-      scopeId: bound.scopeId,
-      taskId: existing.taskId,
-      worktreePath: bound.worktreePath,
-      gitRef: bound.gitRef,
-      acceptanceCommand: existing.acceptanceCommand,
-      ...(effectiveDirtyAllowedProtectedPaths.length > 0
-        ? { allowDirtyProtectedPaths: effectiveDirtyAllowedProtectedPaths }
-        : {}),
-      ...(effectiveCommittedAllowedProtectedPaths.length > 0
-        ? { allowCommittedProtectedPaths: effectiveCommittedAllowedProtectedPaths }
-        : {}),
-      ...(existing.baselineGitHeadSha !== null
-        ? { baselineGitHeadSha: existing.baselineGitHeadSha }
-        : {}),
-      ...(validatedSeed !== undefined ? { seed: validatedSeed } : {}),
-      ...(options.isolatedWorktree === true ? { isolatedWorktree: true } : {}),
-      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-    });
+    let recorded: MutationResult<TaskRecord>;
+    let stdout = "";
+    let stderr = "";
+    let absentInputPaths: readonly string[] = [];
+    let fallbackEvidence: VerificationEvidence | undefined;
+    let unkeyedStartedAfterSeq: number | undefined;
 
-    const recorded = store.recordTaskVerification({
-      projectId: bound.projectId,
-      scopeId: bound.scopeId,
-      taskId: existing.taskId,
-      expectedRevision,
-      evidence: execRes.evidence,
-      actor,
-      ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
-    });
+    if (options.idempotencyKey !== undefined) {
+      // Fast O(1) lookup first: returns existing replay or fails closed on conflict/in-flight
+      // without snapshotting or creating an orphan claim if pre-spawn gates later throw.
+      const preCheck = store.claimTaskVerificationExecution({
+        projectId: bound.projectId,
+        scopeId: bound.scopeId,
+        taskId: existing.taskId,
+        expectedRevision,
+        explicitExpectedRevision: options.expectedRevision !== undefined,
+        allowDirtyProtectedPaths: effectiveDirtyAllowedProtectedPaths,
+        seed: validatedSeed ?? null,
+        isolatedWorktree: options.isolatedWorktree === true,
+        dryRunLookupOnly: true,
+        actor,
+        idempotencyKey: options.idempotencyKey,
+      });
+      if (preCheck.kind === "replayed") {
+        recorded = preCheck.result;
+      } else {
+        let activeClaimEventId: string | undefined;
+        try {
+          const execRes = executeAcceptanceVerification({
+            projectId: bound.projectId,
+            scopeId: bound.scopeId,
+            taskId: existing.taskId,
+            worktreePath: bound.worktreePath,
+            gitRef: bound.gitRef,
+            acceptanceCommand: existing.acceptanceCommand,
+            ...(effectiveDirtyAllowedProtectedPaths.length > 0
+              ? { allowDirtyProtectedPaths: effectiveDirtyAllowedProtectedPaths }
+              : {}),
+            ...(effectiveCommittedAllowedProtectedPaths.length > 0
+              ? { allowCommittedProtectedPaths: effectiveCommittedAllowedProtectedPaths }
+              : {}),
+            ...(existing.baselineGitHeadSha !== null
+              ? { baselineGitHeadSha: existing.baselineGitHeadSha }
+              : {}),
+            ...(validatedSeed !== undefined ? { seed: validatedSeed } : {}),
+            ...(options.isolatedWorktree === true ? { isolatedWorktree: true } : {}),
+            ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+            onBeforeExecute: () => {
+              const claim = store.claimTaskVerificationExecution({
+                projectId: bound.projectId,
+                scopeId: bound.scopeId,
+                taskId: existing.taskId,
+                expectedRevision,
+                explicitExpectedRevision: options.expectedRevision !== undefined,
+                allowDirtyProtectedPaths: effectiveDirtyAllowedProtectedPaths,
+                seed: validatedSeed ?? null,
+                isolatedWorktree: options.isolatedWorktree === true,
+                actor,
+                idempotencyKey: options.idempotencyKey!,
+              });
+              if (claim.kind === "replayed") {
+                throw new VerifyReplayShortCircuit(claim.result);
+              }
+              if (claim.kind === "claimed") {
+                activeClaimEventId = claim.claimEventId;
+              }
+            },
+          });
+          stdout = execRes.stdout;
+          stderr = execRes.stderr;
+          absentInputPaths = execRes.absentInputPaths;
+          fallbackEvidence = execRes.evidence;
+          try {
+            recorded = store.recordTaskVerification({
+              projectId: bound.projectId,
+              scopeId: bound.scopeId,
+              taskId: existing.taskId,
+              expectedRevision,
+              evidence: execRes.evidence,
+              ...(activeClaimEventId !== undefined ? { claimEventId: activeClaimEventId } : {}),
+              actor,
+              idempotencyKey: options.idempotencyKey,
+            });
+          } catch (recordErr) {
+            if (activeClaimEventId !== undefined) {
+              try {
+                const reasonCode =
+                  recordErr instanceof StoreError || recordErr instanceof VerificationGateError
+                    ? recordErr.code
+                    : "RECORD_FAILED";
+                store.recordTaskVerificationAborted({
+                  projectId: bound.projectId,
+                  scopeId: bound.scopeId,
+                  taskId: existing.taskId,
+                  claimEventId: activeClaimEventId,
+                  reasonCode,
+                  actor,
+                });
+              } catch {
+                // Preserve original persistence error if abort audit cannot be written.
+              }
+            }
+            throw recordErr;
+          }
+        } catch (error) {
+          if (error instanceof VerifyReplayShortCircuit) {
+            recorded = error.replay;
+          } else {
+            throw error;
+          }
+        }
+      }
+    } else {
+      const execRes = executeAcceptanceVerification({
+        projectId: bound.projectId,
+        scopeId: bound.scopeId,
+        taskId: existing.taskId,
+        worktreePath: bound.worktreePath,
+        gitRef: bound.gitRef,
+        acceptanceCommand: existing.acceptanceCommand,
+        ...(effectiveDirtyAllowedProtectedPaths.length > 0
+          ? { allowDirtyProtectedPaths: effectiveDirtyAllowedProtectedPaths }
+          : {}),
+        ...(effectiveCommittedAllowedProtectedPaths.length > 0
+          ? { allowCommittedProtectedPaths: effectiveCommittedAllowedProtectedPaths }
+          : {}),
+        ...(existing.baselineGitHeadSha !== null
+          ? { baselineGitHeadSha: existing.baselineGitHeadSha }
+          : {}),
+        ...(validatedSeed !== undefined ? { seed: validatedSeed } : {}),
+        ...(options.isolatedWorktree === true ? { isolatedWorktree: true } : {}),
+        ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+        onBeforeExecute: () => {
+          unkeyedStartedAfterSeq = store.getLatestTaskVerifyAuditSeq(
+            bound.projectId,
+            bound.scopeId,
+            existing.taskId,
+          );
+        },
+      });
+      stdout = execRes.stdout;
+      stderr = execRes.stderr;
+      absentInputPaths = execRes.absentInputPaths;
+      fallbackEvidence = execRes.evidence;
+      recorded = store.recordTaskVerification({
+        projectId: bound.projectId,
+        scopeId: bound.scopeId,
+        taskId: existing.taskId,
+        expectedRevision,
+        evidence: execRes.evidence,
+        ...(unkeyedStartedAfterSeq !== undefined
+          ? { startedAfterSeq: unkeyedStartedAfterSeq }
+          : {}),
+        actor,
+      });
+    }
 
-    const recordedEvidence: VerificationEvidence = recorded.record.verificationEvidenceJson
+    const recordedEvidence: VerificationEvidence | undefined = recorded.record
+      .verificationEvidenceJson
       ? (JSON.parse(recorded.record.verificationEvidenceJson) as VerificationEvidence)
-      : execRes.evidence;
+      : fallbackEvidence;
+    if (!recordedEvidence) {
+      throw new StoreError(
+        "CORRUPT_IDEMPOTENT_EVENT",
+        `Verification event ${recorded.eventId} is missing verification evidence`,
+      );
+    }
 
     // Close primary DB handle before recording best-effort checkpoint (avoids nested write handles)
     // and record BEFORE post-verify gate throws so every committed verify attempt is checkpointed.
     db.close();
     dbClosed = true;
 
-    try {
-      recordScopedRecoveryCheckpoint({
-        boundScope: bound,
-        triggerSource: "task_verify",
-        actor,
-        throttleMs: RECOVERY_WORKFLOW_THROTTLE_MS,
-      });
-    } catch {
-      // Checkpointing is best-effort observability; verify result/exception is authoritative.
+    if (!recorded.replayed) {
+      try {
+        recordScopedRecoveryCheckpoint({
+          boundScope: bound,
+          triggerSource: "task_verify",
+          actor,
+          throttleMs: RECOVERY_WORKFLOW_THROTTLE_MS,
+        });
+      } catch {
+        // Checkpointing is best-effort observability; verify result/exception is authoritative.
+      }
     }
 
     if (recordedEvidence.unexpectedDirtyProtectedPaths.length > 0) {
@@ -914,16 +1058,16 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
     }
 
     if (
-      existing.maxVerifyAttempts !== null &&
+      recorded.record.maxVerifyAttempts !== null &&
       typeof recordedEvidence.attempts === "number" &&
-      recordedEvidence.attempts > existing.maxVerifyAttempts
+      recordedEvidence.attempts > recorded.record.maxVerifyAttempts
     ) {
       throw new VerificationGateError(
         "VERIFICATION_ATTEMPTS_EXCEEDED",
-        `Verification for task ${existing.taskId} exceeded maxVerifyAttempts (${recordedEvidence.attempts}/${existing.maxVerifyAttempts}) on snapshot ${recordedEvidence.contentTreeDigest.slice(0, 16)}. Fix the code so the content tree changes before re-verifying.`,
+        `Verification for task ${existing.taskId} exceeded maxVerifyAttempts (${recordedEvidence.attempts}/${recorded.record.maxVerifyAttempts}) on snapshot ${recordedEvidence.contentTreeDigest.slice(0, 16)}. Fix the code so the content tree changes before re-verifying.`,
         {
           attempts: recordedEvidence.attempts,
-          maxVerifyAttempts: existing.maxVerifyAttempts,
+          maxVerifyAttempts: recorded.record.maxVerifyAttempts,
           contentTreeDigest: recordedEvidence.contentTreeDigest,
           evidence: recordedEvidence,
         },
@@ -934,9 +1078,9 @@ export function verifyScopedTask(options: VerifyScopedTaskOptions): VerifyScoped
       ...recorded,
       scope: bound,
       evidence: recordedEvidence,
-      stdout: execRes.stdout,
-      stderr: execRes.stderr,
-      absentInputPaths: execRes.absentInputPaths,
+      stdout,
+      stderr,
+      absentInputPaths,
     };
   } finally {
     if (!dbClosed) {
