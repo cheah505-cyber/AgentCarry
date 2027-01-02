@@ -42,6 +42,8 @@ import type {
   PromoteMemoryEntryInput,
   QuarantineMemoryEntryInput,
   RecordTaskVerificationInput,
+  ClaimTaskVerificationExecutionInput,
+  ClaimTaskVerificationExecutionResult,
   RegisterProjectInput,
   RetireMemoryEntryInput,
   ReviseMemoryEntryInput,
@@ -132,6 +134,8 @@ export {
   type PromoteMemoryEntryInput,
   type QuarantineMemoryEntryInput,
   type RecordTaskVerificationInput,
+  type ClaimTaskVerificationExecutionInput,
+  type ClaimTaskVerificationExecutionResult,
   type RecoveryCheckpointRecord,
   type RegisterProjectInput,
   type RegisterScopeInput,
@@ -217,6 +221,27 @@ export class AgentCarryStore {
 
   setTaskAcceptancePolicy(input: SetTaskAcceptancePolicyInput): MutationResult<TaskRecord> {
     return this.#tasks.setTaskAcceptancePolicy(input);
+  }
+
+  getLatestTaskVerifyAuditSeq(projectId: string, scopeId: string, taskId: string): number {
+    return this.#tasks.getLatestTaskVerifyAuditSeq(projectId, scopeId, taskId);
+  }
+
+  claimTaskVerificationExecution(
+    input: ClaimTaskVerificationExecutionInput,
+  ): ClaimTaskVerificationExecutionResult {
+    return this.#tasks.claimTaskVerificationExecution(input);
+  }
+
+  recordTaskVerificationAborted(input: {
+    readonly projectId: string;
+    readonly scopeId: string;
+    readonly taskId: string;
+    readonly claimEventId: string;
+    readonly reasonCode: string;
+    readonly actor: ActorContext;
+  }): string {
+    return this.#tasks.recordTaskVerificationAborted(input);
   }
 
   recordTaskVerification(input: RecordTaskVerificationInput): MutationResult<TaskRecord> {

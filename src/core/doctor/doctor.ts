@@ -1408,6 +1408,114 @@ export function runDoctor(options: RunDoctorOptions = {}): DoctorReport {
           });
         }
       }
+
+      // Read-only info check for legacy Pi dogfood shim (skips symlinks, silent when absent).
+      const probeSafeRegularFile = (baseDir: string, segments: readonly string[]): string | null => {
+        let p = baseDir;
+        for (let i = 0; i < segments.length; i += 1) {
+          p = join(p, segments[i]!);
+          try {
+            const st = lstatSync(p);
+            if (st.isSymbolicLink()) {
+              return null;
+            }
+            const isLeaf = i === segments.length - 1;
+            if (isLeaf ? !st.isFile() : !st.isDirectory()) {
+              return null;
+            }
+          } catch {
+            return null;
+          }
+        }
+        return p;
+      };
+
+      const piDogfoodPath = probeSafeRegularFile(skillHome, [
+        ".pi",
+        "agent",
+        "extensions",
+        "agentcarry-dogfood.js",
+      ]);
+      if (piDogfoodPath !== null) {
+        const hasAgentCarryPiPackageInSettings = (baseDir: string, segments: readonly string[]): boolean => {
+          const settingsPath = probeSafeRegularFile(baseDir, segments);
+          if (settingsPath === null) {
+            return false;
+          }
+          try {
+            const raw = readSmallRegularFileNoFollow(settingsPath, 64 * 1024);
+            if (!raw) {
+              return false;
+            }
+            const parsed = JSON.parse(raw) as { readonly packages?: unknown };
+            if (!Array.isArray(parsed?.packages)) {
+              return false;
+            }
+            return parsed.packages.some((entry) => {
+              const source =
+                typeof entry === "string"
+                  ? entry
+                  : entry && typeof entry === "object" && typeof (entry as { source?: unknown }).source === "string"
+                    ? (entry as { source: string }).source
+                    : "";
+              return /(?:^(?:npm:)?@agentcarry\/cli(?:$|@)|(?:^|[\\/])AgentCarry(?:\.git)?$)/i.test(
+                source.trim(),
+              );
+            });
+          } catch {
+            return false;
+          }
+        };
+
+        const hasOfficialPiInstall =
+          probeSafeRegularFile(skillHome, [
+            ".pi",
+            "agent",
+            "npm",
+            "node_modules",
+            "@agentcarry",
+            "cli",
+            "dist",
+            "pi",
+            "extension.js",
+          ]) !== null ||
+          probeSafeRegularFile(repoRoot, [
+            ".pi",
+            "npm",
+            "node_modules",
+            "@agentcarry",
+            "cli",
+            "dist",
+            "pi",
+            "extension.js",
+          ]) !== null ||
+          hasAgentCarryPiPackageInSettings(skillHome, [".pi", "agent", "settings.json"]) ||
+          hasAgentCarryPiPackageInSettings(repoRoot, [".pi", "settings.json"]);
+
+        if (!hasOfficialPiInstall) {
+          findings.push({
+            ruleId: "DOC-06",
+            severity: "info",
+            title: "Pi dogfood telemetry shim found without official AgentCarry Pi extension",
+            detail:
+              "~/.pi/agent/extensions/agentcarry-dogfood.js only records telemetry and does not inject AgentCarry context; no official @agentcarry/cli Pi package was detected in default ~/.pi/agent or project .pi package locations.",
+            path: piDogfoodPath,
+            remediation:
+              'If you have not installed it via another path, install the official Pi extension with "pi install npm:@agentcarry/cli".',
+          });
+        } else {
+          findings.push({
+            ruleId: "DOC-06",
+            severity: "info",
+            title: "Legacy Pi dogfood shim coexists with official AgentCarry Pi extension",
+            detail:
+              "Both an official @agentcarry/cli Pi package and ~/.pi/agent/extensions/agentcarry-dogfood.js are present.",
+            path: piDogfoodPath,
+            remediation:
+              "Remove ~/.pi/agent/extensions/agentcarry-dogfood.js if you no longer need separate dogfood telemetry.",
+          });
+        }
+      }
     }
   }
 

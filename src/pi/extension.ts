@@ -65,8 +65,67 @@ export function createAgentCarryPiExtension(
       }
     });
 
+    const findLatestBranchDynamicFingerprint = (ctx: PiExtensionContext): string | undefined => {
+      try {
+        const entries =
+          ctx.sessionManager?.buildContextEntries?.() ?? ctx.sessionManager?.getBranch?.();
+        if (!Array.isArray(entries)) {
+          return undefined;
+        }
+        for (let i = entries.length - 1; i >= 0; i -= 1) {
+          const entry = entries[i];
+          if (
+            entry &&
+            entry.type === "custom_message" &&
+            entry.customType === PI_DYNAMIC_MESSAGE_TYPE &&
+            entry.details &&
+            typeof entry.details === "object" &&
+            typeof (entry.details as { readonly fingerprint?: unknown }).fingerprint === "string"
+          ) {
+            return (entry.details as { readonly fingerprint: string }).fingerprint;
+          }
+        }
+        return undefined;
+      } catch {
+        // Fail open if host sessionManager throws during tree transition.
+        return undefined;
+      }
+    };
+
     pi.on("session_compact", (_event, ctx) => {
+      if (ctx.agent?.kind && ctx.agent.kind !== "main") {
+        return;
+      }
       forceDynamicNextTurn = true;
+      refreshStatus(ctx);
+    });
+
+    // Reconcile cached fingerprint on `/tree` branch switches without stacking duplicates:
+    // - Ignore same-leaf no-op selections (`oldLeafId === newLeafId`).
+    // - When Pi's `sessionManager` exposes active branch entries, restore the target branch's
+    //   latest dynamic fingerprint so unchanged sibling/round-trip leaves inject 0 duplicates
+    //   while stale leaves still re-deliver via fingerprint delta.
+    // - Intentionally do NOT force re-injection on `model_select`, which preserves message history.
+    pi.on("session_tree", (event, ctx) => {
+      if (ctx.agent?.kind && ctx.agent.kind !== "main") {
+        return;
+      }
+      if (
+        event.oldLeafId !== undefined &&
+        event.newLeafId !== undefined &&
+        event.oldLeafId === event.newLeafId
+      ) {
+        refreshStatus(ctx);
+        return;
+      }
+      const targetBranchFingerprint = findLatestBranchDynamicFingerprint(ctx);
+      if (targetBranchFingerprint !== undefined) {
+        lastFingerprint = targetBranchFingerprint;
+        forceDynamicNextTurn = false;
+      } else {
+        lastFingerprint = undefined;
+        forceDynamicNextTurn = true;
+      }
       refreshStatus(ctx);
     });
 
@@ -96,6 +155,7 @@ export function createAgentCarryPiExtension(
               customType: PI_DYNAMIC_MESSAGE_TYPE,
               content: turn.dynamicMessage,
               display: false,
+              details: { fingerprint: turn.fingerprint },
             },
           };
         }

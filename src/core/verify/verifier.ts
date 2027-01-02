@@ -1615,6 +1615,8 @@ export interface ExecuteAcceptanceVerificationInput {
   /** Execute command inside a temporary detached `git worktree add` checkout of HEAD ([VERIFY-02]). */
   readonly isolatedWorktree?: boolean;
   readonly timeoutMs?: number;
+  /** Optional hook invoked strictly after all pre-spawn snapshot/policy gates pass and immediately before spawning. */
+  readonly onBeforeExecute?: () => void;
 }
 
 export interface ExecuteAcceptanceVerificationResult {
@@ -1726,6 +1728,12 @@ export function executeAcceptanceVerification(
         isolatedDir,
         `detached:${preSnapshot.gitHeadSha}`,
       ).contentTreeDigest;
+    }
+
+    // Invoke pre-execution claim hook strictly after temporary worktree setup succeeds
+    // and immediately before spawning the child process so setup failures never leave orphans.
+    if (input.onBeforeExecute) {
+      input.onBeforeExecute();
     }
 
     const startMs = Date.now();

@@ -18,6 +18,17 @@ export interface PiUiContext {
   confirm(title: string, message: string): Promise<boolean>;
 }
 
+export interface PiSessionContextEntry {
+  readonly type: string;
+  readonly customType?: string;
+  readonly details?: unknown;
+}
+
+export interface PiSessionManager {
+  buildContextEntries?(): readonly PiSessionContextEntry[];
+  getBranch?(): readonly PiSessionContextEntry[];
+}
+
 export interface PiExtensionContext {
   readonly cwd: string;
   readonly hasUI: boolean;
@@ -25,6 +36,7 @@ export interface PiExtensionContext {
   readonly agent?: {
     readonly kind?: string;
   };
+  readonly sessionManager?: PiSessionManager;
 }
 
 export interface PiSessionStartEvent {
@@ -34,6 +46,13 @@ export interface PiSessionStartEvent {
 
 export interface PiSessionCompactEvent {
   readonly reason?: string;
+}
+
+export interface PiSessionTreeEvent {
+  readonly newLeafId?: string | null;
+  readonly oldLeafId?: string | null;
+  readonly summaryEntry?: unknown;
+  readonly fromExtension?: boolean;
 }
 
 export interface PiSessionShutdownEvent {
@@ -52,6 +71,7 @@ export interface PiBeforeAgentStartResult {
     readonly customType: string;
     readonly content: string;
     readonly display: boolean;
+    readonly details?: Readonly<Record<string, unknown>>;
   };
   readonly systemPrompt?: string;
 }
@@ -69,6 +89,10 @@ export interface PiExtensionAPI {
   on(
     event: "session_compact",
     handler: (event: PiSessionCompactEvent, ctx: PiExtensionContext) => Promise<void> | void,
+  ): void;
+  on(
+    event: "session_tree",
+    handler: (event: PiSessionTreeEvent, ctx: PiExtensionContext) => Promise<void> | void,
   ): void;
   on(
     event: "session_shutdown",

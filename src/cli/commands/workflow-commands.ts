@@ -618,7 +618,7 @@ export function handleHandoffCommand(args: readonly string[], io: CliIo): number
         );
         if (lessonResults.length > 0) {
           io.stdout(
-            `Captured ${lessonResults.length} proposed memory lesson(s): ${lessonResults.map((item) => item.entryId).join(", ")} (state=proposed; inspect via "ac memory list --state proposed")\n`,
+            `Captured ${lessonResults.length} proposed memory lesson(s): ${lessonResults.map((item) => item.entryId).join(", ")} (state=proposed; NOT visible in next "ac prime" until promoted — put active decisions/rejections in --done; inspect via "ac memory list --state proposed")\n`,
           );
         }
       }

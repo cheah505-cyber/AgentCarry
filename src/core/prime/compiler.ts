@@ -1396,7 +1396,11 @@ export function primeScope(options: PrimeScopeOptions = {}): PrimeCompileResult 
       try {
         pendingApprovalCount = store
           .listApprovalRequests(bound.projectId, { all: false })
-          .filter((ticket) => ticket.effectiveState === "pending").length;
+          .filter(
+            (ticket) =>
+              ticket.effectiveState === "pending" &&
+              (ticket.scopeId === null || ticket.scopeId === bound.scopeId),
+          ).length;
       } catch {
         pendingApprovalCount = 0; // Pre-v9 databases lack approval_requests table.
       }
