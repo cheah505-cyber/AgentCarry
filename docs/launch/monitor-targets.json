@@ -1,5 +1,5 @@
 {
-  "description": "AgentCarry v1.2–v1.6.7 社区发布监测目标清单与平台巡检工作配置（发帖后把各平台文章/帖子 URL 填入对应数组即可被巡检读取）",
+  "description": "AgentCarry v1.2–v1.6.8 社区发布监测目标清单与平台巡检工作配置（发帖后把各平台文章/帖子 URL 填入对应数组即可被巡检读取）",
   "github": {
     "repo": "cheah505-cyber/AgentCarry",
     "discussion_numbers": [1]
@@ -11,11 +11,13 @@
       "https://dev.to/willcheah/local-first-handoffs-and-a-snapshot-bound-verification-gate-for-coding-agents-claude-code-codex-1921"
     ],
     "juejin": [
+      "https://juejin.cn/post/7725672893115924514",
       "https://juejin.cn/post/7724729406769594368",
       "https://juejin.cn/post/7723919145222586368",
       "https://juejin.cn/post/7717189911606870052"
     ],
     "csdn": [
+      "https://blog.csdn.net/WillCheah/article/details/173405872",
       "https://blog.csdn.net/WillCheah/article/details/173294091",
       "https://blog.csdn.net/WillCheah/article/details/173196543",
       "https://blog.csdn.net/WillCheah/article/details/172149913"
@@ -25,6 +27,7 @@
       "https://my.oschina.net/u/9772756/blog/19864149"
     ],
     "hacker_news": [
+      "https://news.ycombinator.com/item?id=51155353",
       "https://news.ycombinator.com/item?id=51082345"
     ],
     "reddit_r_claudeai": [
@@ -47,6 +50,7 @@
       "https://www.reddit.com/r/AI_Agents/comments/1yx3qp3/76_equalinfo_coding_agent_evals_on_eslint_openai/"
     ],
     "reddit_v168_route_a": [
+      "https://www.reddit.com/r/OpenaiCodex/comments/1yz7yjp/codex_cli_saw_a_clean_git_status_and_passing/",
       "https://www.reddit.com/r/LLMDevs/comments/1yxnluu/we_tested_plain_agentsmd_vs_a_52loc_git_hook/",
       "https://www.reddit.com/r/codex/comments/1yygld9/a_clean_git_status_missed_a_weakened_test_in_my/"
     ],
@@ -65,6 +69,8 @@
       "https://www.reddit.com/r/ClaudeCode/comments/1yvjgtd/comment/19uz3spmd7d6r/"
     ],
     "x_twitter": [
+      "https://x.com/cheah505/status/2139198344308334866",
+      "https://x.com/cheah505/status/2139198521463247134",
       "https://x.com/cheah505/status/2138153372108874222",
       "https://x.com/cheah505/status/2137422161040310599",
       "https://x.com/cheah505/status/2137421829245677705",
@@ -152,7 +158,7 @@
     ]
   },
   "last_patrol": {
-    "date": "2027-01-01",
+    "date": "2027-01-02",
     "platforms_checked": [
       "github",
       "dev_to",
@@ -165,15 +171,15 @@
       "npm"
     ],
     "summary": {
-      "github": "1 star、0 forks、0 open issues；Discussion #1 4 条评论。26a3cd8 CI 和 CodeQL 通过。12 月 17–30 日 UTC 浏览 18（独立 14），克隆 1228（独立 300）。",
-      "npm": "@agentcarry/cli 12 月 24–30 日 2046 次下载，前周 540；30 天 4636。统计窗口尚未覆盖本轮新帖。",
-      "dev_to": "76-run 文章 0 评论。",
-      "juejin": "76-run 文章 25 阅读、4 评论；资料仍在审核。",
-      "csdn": "76-run 文章 280 阅读、0 评论。",
-      "oschina": "76-run 文章 76 阅读、1 评论，新头像和简介已公开。",
-      "hacker_news": "51082345 仍为 dead:true。",
-      "reddit": "08:29 UTC+8 快照见 docs/reviews/2027-01-01-stage1-patrol.md。Karma 23+2。快照后回复 SideProject 19uz51ayjhmg5 并邀请试用（19uz7hmynfug0）；尚非试用证据。node 1yygsme 及 indiehackers 1yygtmj 已移除。",
-      "x_twitter": "76-run 可见主题串未见外部回复；未检查私信。"
+      "github": "13:15 UTC+8：3 stars（今日 +2：sepulvedag、tkersey）、0 forks、0 open issues；Discussion #1 无新增评论；f03dc01 CI/CodeQL 绿灯。Traffic 截至 12-31 UTC：14 天 views 19（独立 15）、clones 1305（独立 324），01-01/01-02 尚未入桶。",
+      "npm": "@agentcarry/cli 近 7 天（12-25–12-31 UTC）2137 次、近 30 天 4751 次；01-01/01-02 仍返回 0 尚未入桶。",
+      "dev_to": "76-run 文章 1 reaction / 0 评论；v1.6.0 文章 4 reactions / 0 评论。",
+      "juejin": "L3 新文 7725672893115924514 已发布（0 展现 / 2 阅读 / 0 评）；76-run 文 29 阅读 / 4 评；通知与私信无新增。",
+      "csdn": "L3 新文 173405872 已发布（66 阅读）；76-run 文 323 阅读；消息中心无新增评论。",
+      "oschina": "草稿 3400734 已手动发布（我的创作计数升至 3）；评论管理无新增外部评论。",
+      "hacker_news": "Show HN 51155353 存活（newstories #58，score 1，未进 showstories），但作者首评 51155357 为 dead:true；旧帖 51082345 仍 dead:true。",
+      "reddit": "13:15 UTC+8 只读复查：r/OpenaiCodex 1yz7yjp 468 浏览 / 0 评，r/mcp 1yygytw 318 / 15 评，r/SideProject 1yygshq 236 / 8 评，个人置顶 72 / 0 评，r/codex 1yygld9 3.4K / 0 评；最新通知为 5h 前 u/Educational-Deer-70，0 新增外部试用，保持冷却期。",
+      "x_twitter": "L3 EN Thread(2139198344308334866) 与 ZH 单条(2139198521463247134) 暂 0 外部回复；已完成 2 条 0 外链外发回复（@byheaven0912 -> 2139229963681497251，@0xvasanthkumar -> 2139230177871921190），第 3 条（@aChow_hz）遇页内提示未发出且未盲目重试；未查加密私信。"
     }
   },
   "retention_policy": {
