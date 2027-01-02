@@ -59,6 +59,8 @@ ac memory add --tier L2_WARM --category convention \
 ac import --dry-run && ac import
 ```
 
+- Reserve L1 for slow-changing invariants (keeps `staticPrefixSha256` stable); keep active stage/sprint plans in a single canonical doc (e.g. `TASKS.md`) and archive superseded plans rather than churning L1.
+
 ### 4. Stage-Based Handoffs & Diagnostics
 Save a concise `<=500`-token handoff at stage boundaries (task milestone, blocker/pause, settled decision, or topic switch — pure discussions do not need an engineering task):
 

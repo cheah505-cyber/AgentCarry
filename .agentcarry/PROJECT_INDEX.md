@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=f9f372d301fcfcbb8bb294398d2dc4015a1596eb5af9d4b5574b92d520a242a3 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=ba5a0171d9c03ef6632daa5712d93a3e90f857dbeb28f04d21bddc1a78d45834 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -15,7 +15,6 @@
 - source_revision: `project:1, scope:1`
 
 ## 2. Active Focus
-- [in_progress][P0] `POLICY-CONSISTENCY-01` 策略续接对照：区分条款交付、实际读取与行动，验证局部门槛、撤回和分支隔离
 - [ready][P0] `STAGE1-GATE-01` 仅 Stage 2 选线：汇总 8–12 人现状对照试用与跨厂商实证，形成决策卡并选 A/B/C/D；Stage 1 有证据的工程与招募并行，不等反馈（路线图 §5.1）
 
 ## 3. Suspended Watchlist
@@ -33,10 +32,11 @@
 - [P3] `HOST-BREADCRUMB-01` Add interrupt/kill fallback UNVERIFIED_BREADCRUMB recovery snapshot decoupled from verified state by label [resume: Stage 2 选中 P-C 宿主集成深化，或 >=2 位真实用户反馈强杀丢 handoff]
 - [P3] `MCP-NAMED-GATE-01` Evaluate named pre-registered verification gate trigger for shell-less MCP clients (no command strings; subject to DEC-06 7-tool review) [resume: >=2 位真实无 Shell MCP 宿主用户提出直接触发预注册验收门禁需求]
 - [P3] `AUDIT-AGENT-IDENTITY-01` Long-term team/compliance audit: verifiable agent identity binding and per-agent tool-list snapshot on claim/close [resume: 与 AC-014 团队/企业治理同层唤醒，或出现真实合规审计团队需求]
+- [P3] `DOC-STALE-PLAN-01` ac doctor 确定性陈旧计划体检（info 级检测长期停滞 in_progress 占额与失效 adr_ref，零 LLM、零新配置键） [resume: 至少 2 位外部真实试用者反馈旧方案/过期在研任务导致续接跑偏，或 STAGE1-GATE-01 进入 Stage 2 治理深化]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_e030e9d4-2a44-46b1-8e67-882eaa44dacd` (from: `cli:local`)
-- next_first_action: 可立即执行：1) 等待c48417f的3-OS CI(53257906564)结果汇报；2) 确认提交并git push本批4个文件(test/policy-consistency-offline.test.ts、docs/reliability-delivery-plan.md、TASKS.md、.agentcarry/PROJECT_INDEX.md)；3) 提交后按需为POLICY-CONSISTENCY-01发起验收策略审批票据(npm run typecheck && node --test test/policy-consistency-offline.test.ts)完成ac verify + ac task done。待外部条件(24-48h)：复查01-01/01-02 UTC入桶的GH Traffic/npm与真实试用转化；Reddit冷却；收反馈后拍板发v1.6.9。
+- handoff_id: `hoff_e4894730-ff96-4dec-bf4a-358cb2cf964c` (from: `cli:local`)
+- next_first_action: 可立即执行(切回S9外部验证主线，暂不再推第04-08批本地工程)：1) 关注3-OS CI最终结果确认Windows全绿；2) 人工发邮件hn@ycombinator.com询问Show HN首评51155357(dead)能否放行(切勿重发)，按需回复X @notvibecoded与Reddit u/Educational-Deer-70。待外部条件(24-48h)：复查01-01/01-02 UTC入桶的GH Traffic/npm与真实试用转化；Reddit维持冷却；收反馈后拍板发v1.6.9。
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`

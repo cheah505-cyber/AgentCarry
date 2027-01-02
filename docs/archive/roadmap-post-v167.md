@@ -1,5 +1,7 @@
 # AgentCarry（智续）正式发展战略与落地执行策划书
 
+> **已归档（Partially Superseded by S9，2027-01-02）**：本文件于 2027-01-02 由 `docs/roadmap-post-v167.md` 无损归档至此。对外主钩与执行顺序已被 [S9 终局决策卡](../reviews/2027-01-02-s9-final-decision-card.md) 覆盖（单点押 L3 防篡改验收、放弃 `X`、外部真实留存优先），本文件仅保留作为 Stage 1 预算封顶、红线与历史排期参考（仅调整相对源码链接层级）。
+
 - **文档版本**：正式执行版（`v3.1` 终局定稿 · 已融合四模型 Token Efficiency 评审、源码核查及 GPT-6.3-Astra 红队终检 2 项阻塞修复）
 - **日期**：2026-12-30（北京时间）
 - **项目基线**：AgentCarry `v1.6.7`（`main@61c46e2`，工作树干净，活跃工程任务 `0`）
@@ -22,9 +24,9 @@
 
 | 类别 | `v3.1` 拍板修订 | 根因与依据 |
 | :--- | :--- | :--- |
-| **Token 路线裁决（4:0 共识）** | ① **彻底否决路线 X**（通用 CLI 输出压缩代理、代码切片、工具裁剪）；② **路线 Y 不立新产品线**，仅借现有只读 `ac doctor --verbose` 做 30 秒零写入第二 CTA，门面第一主钩仍死守“换助手先看现在还能相信什么”；③ **严禁夸大 `doctor` 与 `cache-probe` 口径**（`DOC-02` 重复行跨互斥宿主属漂移风险而非单会话重复扣费；`cache-probe` 仅是 OpenAI 兼容合成探针，非仓库 Hook 体检产品）。 | 源码实核 [doctor.ts](../src/core/doctor/doctor.ts#L1526-L1568) 与 [openai-compatible-runner.mjs](../evals/agent-bench/openai-compatible-runner.mjs#L1215-L1360)；防止撞红线（`DEC-07`/`NO-01`/`NO-04`）及被简单任务 `2.5x` 反噬。 |
-| **自身优化边界与基线隔离** | ① **不动 `prime` 静态正文、不做 `--compact`/`slim`、不动 Claude `SessionStart(compact)` 全量重注、不设状态旁路缓存**；② Stage 0 `UX-HELP-TIER-01` **仅改面向人类的 `--help` 与 `README`**（把 `approve` 明确标为人类 TTY 专用门、推荐 CLI-first / MCP opt-in），**面向模型的 Bridge 与 `SKILL.md` 在 Stage 1 保持 `v1.6.7` 原样冻结**；③ 合轮引导（`prime --path` 并行读源码、`ac verify && ac task done`）放 Batch 2 同二进制单变量消融，0 安全退化才升格默认；④ **Pi 动态尾重复去重**列为 Stage 2 触发式条件项（`<=6h`），不挤占 Stage 1 冻结期。 | 源码实核 [delta-reminder.ts](../src/adapters/delta-reminder.ts#L395-L410)；彻底杜绝“边测边改污染 Stage 1 基线”与非 TTY 审批死循环。 |
-| **补齐资金安全硬断路器** | 强制把 **runner 断路器补齐与离线 mock 验收** 设为 Batch 0 付费放行死前提：新增 `max_tokens`、**每次 HTTP attempt 发送前独立原子预扣最坏成本（计费不明的超时/断连请求保留最坏占额直至对账，防 `requestChatCompletion()` 重试穿透）**、单 run token/美元 cap、**连续 3 次「规范化命令 + 规范化错误指纹」均相同触发 `LOOP_GUARD`（补同命令不同错误不熔断反例 mock）**、串行单一全局账本，并修正 Anthropic `cacheMissTokens` 包含 `cacheCreationTokens` 的计费口径。 | 源码实核 [openai-compatible-runner.mjs](../evals/agent-bench/openai-compatible-runner.mjs#L280-L285) 与 [L989-L1002](../evals/agent-bench/openai-compatible-runner.mjs#L989-L1002) 尚无上述断路器，且 `requestChatCompletion()` 内置 HTTP 重试。 |
+| **Token 路线裁决（4:0 共识）** | ① **彻底否决路线 X**（通用 CLI 输出压缩代理、代码切片、工具裁剪）；② **路线 Y 不立新产品线**，仅借现有只读 `ac doctor --verbose` 做 30 秒零写入第二 CTA，门面第一主钩仍死守“换助手先看现在还能相信什么”；③ **严禁夸大 `doctor` 与 `cache-probe` 口径**（`DOC-02` 重复行跨互斥宿主属漂移风险而非单会话重复扣费；`cache-probe` 仅是 OpenAI 兼容合成探针，非仓库 Hook 体检产品）。 | 源码实核 [doctor.ts](../../src/core/doctor/doctor.ts#L1526-L1568) 与 [openai-compatible-runner.mjs](../../evals/agent-bench/openai-compatible-runner.mjs#L1215-L1360)；防止撞红线（`DEC-07`/`NO-01`/`NO-04`）及被简单任务 `2.5x` 反噬。 |
+| **自身优化边界与基线隔离** | ① **不动 `prime` 静态正文、不做 `--compact`/`slim`、不动 Claude `SessionStart(compact)` 全量重注、不设状态旁路缓存**；② Stage 0 `UX-HELP-TIER-01` **仅改面向人类的 `--help` 与 `README`**（把 `approve` 明确标为人类 TTY 专用门、推荐 CLI-first / MCP opt-in），**面向模型的 Bridge 与 `SKILL.md` 在 Stage 1 保持 `v1.6.7` 原样冻结**；③ 合轮引导（`prime --path` 并行读源码、`ac verify && ac task done`）放 Batch 2 同二进制单变量消融，0 安全退化才升格默认；④ **Pi 动态尾重复去重**列为 Stage 2 触发式条件项（`<=6h`），不挤占 Stage 1 冻结期。 | 源码实核 [delta-reminder.ts](../../src/adapters/delta-reminder.ts#L395-L410)；彻底杜绝“边测边改污染 Stage 1 基线”与非 TTY 审批死循环。 |
+| **补齐资金安全硬断路器** | 强制把 **runner 断路器补齐与离线 mock 验收** 设为 Batch 0 付费放行死前提：新增 `max_tokens`、**每次 HTTP attempt 发送前独立原子预扣最坏成本（计费不明的超时/断连请求保留最坏占额直至对账，防 `requestChatCompletion()` 重试穿透）**、单 run token/美元 cap、**连续 3 次「规范化命令 + 规范化错误指纹」均相同触发 `LOOP_GUARD`（补同命令不同错误不熔断反例 mock）**、串行单一全局账本，并修正 Anthropic `cacheMissTokens` 包含 `cacheCreationTokens` 的计费口径。 | 源码实核 [openai-compatible-runner.mjs](../../evals/agent-bench/openai-compatible-runner.mjs#L280-L285) 与 [L989-L1002](../../evals/agent-bench/openai-compatible-runner.mjs#L989-L1002) 尚无上述断路器，且 `requestChatCompletion()` 内置 HTTP 重试。 |
 | **修平 240h 账目与零和置换** | ① 修正 `v3.0` §3.1（`96/84/60`）与 §5.1（`96/79/65`）的 `5h` 差，全篇统一为 **增长 `96h` / 实证 `84h` / 工程 `60h` = `240h`**；② **延后 `evals/perf-benchmark.mjs` ABBA 交错至 8 周后**、预制 holdout 锁定 **4 个**，腾出工时给断路器与账本；③ 周五复盘加报“真实写代码总工时（含 `evals/` 编码）”，防借评测滑回写代码舒适区。 | `v1.6.7` 已过 3-OS 100k+15 压测，本地微秒级性能非当前瓶颈；保 `96h` 外部增长 1 小时不动。 |
 | **预算两段式整数封顶** | 消除 `v3.0` 区间上限相加 `$110 > $100` 漏洞，改为 **`$50`（阶段一，停跑 `$45`）+ `$40`（过闸门后阶段二，累计停跑 `$85`）= `$90` 授权预留**（另留 `$10` 结算余量，距 `$100` 硬天花板有 `$15` 安全垫）。全链路跑 OpenAI + DeepSeek；Anthropic 压缩直连探针降级为按需条件项；双会话编排设 `2h` 校准止损（超时降级固定先验快照单段测试）。 | 复用现有 `/chat/completions` runner，省下 `12–16h` Anthropic 工具循环重写税，同时守住现金流风控。 |
 
@@ -102,7 +104,7 @@ flowchart LR
 
 ### 3.2 两段式整数 API 预算表（总授权预留 `$90`，永不触及 `$100` 天花板）
 
-> **付费前死前提（未达标不花一分钱）**：[openai-compatible-runner.mjs](../evals/agent-bench/openai-compatible-runner.mjs) 必须先合入并经离线 mock 验证 6 项硬护栏——① 显式 `max_tokens`（默认 `2048–4096`）；② **按次 HTTP attempt 原子预扣（防重试穿透）**：在 `requestChatCompletion()` **每次实际 HTTP attempt 发送前**独立原子预扣最坏成本（UTF-8 字节估算输入上界 + `max_tokens` + 在途占额 `<=` 单 run cap 且 `<=` 段停跑线）；对超时、断连或无 usage 返回等**计费不明请求保留最坏成本占额直至账单对账释放**；③ 单 run token 上限（如 `150k`）与美元 cap 取最严者；④ 连续 3 次**「规范化命令 + 规范化错误指纹」均相同**，或连续 2 轮重复工具参数且无 diff 变化触发 `LOOP_GUARD_STOP`（计入 `FAIL/UNKNOWN` 分母；**同命令但错误指纹不同不得熔断**，避免误杀正常迭代修复）；⑤ **串行单进程跑批**（原子全局账本，禁并发抢预算）；⑥ 修正 Anthropic 形状普通输入 `u = cacheMissTokens - cacheCreationTokens`（绝不重复计费），`provider_omitted` 单列不充零。
+> **付费前死前提（未达标不花一分钱）**：[openai-compatible-runner.mjs](../../evals/agent-bench/openai-compatible-runner.mjs) 必须先合入并经离线 mock 验证 6 项硬护栏——① 显式 `max_tokens`（默认 `2048–4096`）；② **按次 HTTP attempt 原子预扣（防重试穿透）**：在 `requestChatCompletion()` **每次实际 HTTP attempt 发送前**独立原子预扣最坏成本（UTF-8 字节估算输入上界 + `max_tokens` + 在途占额 `<=` 单 run cap 且 `<=` 段停跑线）；对超时、断连或无 usage 返回等**计费不明请求保留最坏成本占额直至账单对账释放**；③ 单 run token 上限（如 `150k`）与美元 cap 取最严者；④ 连续 3 次**「规范化命令 + 规范化错误指纹」均相同**，或连续 2 轮重复工具参数且无 diff 变化触发 `LOOP_GUARD_STOP`（计入 `FAIL/UNKNOWN` 分母；**同命令但错误指纹不同不得熔断**，避免误杀正常迭代修复）；⑤ **串行单进程跑批**（原子全局账本，禁并发抢预算）；⑥ 修正 Anthropic 形状普通输入 `u = cacheMissTokens - cacheCreationTokens`（绝不重复计费），`provider_omitted` 单列不充零。
 
 | 授权阶段 | 批次 / 槽位 | 精确样本与单 run cap（预注册锁定） | 批次硬上限 | 停跑线与放行条件 |
 | :--- | :--- | :--- | :---: | :--- |
@@ -165,7 +167,7 @@ flowchart TD
 **Stage 1 工程准入修订（2026-12-31）**：取消等待外部反馈才可推进的限制，取代原轨道 1C 的全面特性冻结。适用于单项工作，不改变 Stage 2 选线与发版权限。
 
 - **先核实问题，再投入开发**：在任务中关联可复现的失败、可核查的真实案例或有对照的测量，说明现有办法缺在哪里、最小改动及验收条件。开发前明确应修复的场景和不应受影响的对照；交付时用同口径复测，遵守 `DEC-07`。只有建议或猜想时先做调查，不直接立项开发。
-- **证据只支持对应结论**：例如 [Windows + Codex 实测](https://github.com/cheah505-cyber/AgentCarry/discussions/1#discussioncomment-20919530) 支持改善 `verify_input_paths` 的可发现性；[三组对照](reviews/2026-12-30-route-a-three-arm-pilot-report.md) 支持解释已提交的受保护文件改动。两者都不能推算用户留存或事故频率。
+- **证据只支持对应结论**：例如 [Windows + Codex 实测](https://github.com/cheah505-cyber/AgentCarry/discussions/1#discussioncomment-20919530) 支持改善 `verify_input_paths` 的可发现性；[三组对照](../reviews/2026-12-30-route-a-three-arm-pilot-report.md) 支持解释已提交的受保护文件改动。两者都不能推算用户留存或事故频率。
 - **招募与工程分开评估**：8–12 人试用、用户现状对照和第 7 天复用仍用于 `STAGE1-GATE-01`。样本不足时明确标注未知，不以评论量或合成实验代替留存，也不因此停掉已有证据支持的工作。原预算、专项阈值、基线隔离与安全审查继续生效。
 
 ### 5.2 第 4 周末四选一互斥分支（Stage 2 唯一产品主线）与长期版本阶梯

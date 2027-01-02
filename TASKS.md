@@ -7,9 +7,7 @@
 
 ## 活跃队列（Active / Ready）
 
-> **S9 战略终裁已收口（2027-01-02）**：见 [1 页终局决策卡](docs/reviews/2027-01-02-s9-final-decision-card.md)（历史 S4 研究方案与 6 条研究任务已无损归档至 [strategy-research.md](docs/archive/strategy-research.md)、[strategy-s4.md](docs/archive/strategy-s4.md) 与 [tasks-s4-strategy-research.md](docs/archive/tasks-s4-strategy-research.md)，并在 AC SQLite 诚实归档为 `archived`）。当前对外唯一主线：**放弃 `X`，单点押 L3 确定性防篡改验收**；第 1/2 步（四端 `v1.6.8`、双语 README 60s L3 首屏与首轮多平台发布）已上线，第 3 步安全与卫生修补（含同键并发 P0）已存档于独立 worktree 分支 `fix/v169-safety-hygiene`（`a48d2ff`），`main` 工作区干净。
-
-> 未来 8 周（`240h` / `$50+$40` 两段式授权）执行蓝本见 [docs/roadmap-post-v167.md](docs/roadmap-post-v167.md)（`v3.1`，含 2026-12-31 工程准入修订）。`STAGE1-GATE-01` 用于 Stage 2 选线，不是所有开发的前置任务。动态状态与审批策略唯一以 AC SQLite（`ac task list --all`）为准。
+> **S9 战略终裁（当前唯一执行总控，2027-01-02）**：见 [1 页终局决策卡](docs/reviews/2027-01-02-s9-final-decision-card.md)（历史 S4 研究方案与 6 条研究任务已无损归档至 [strategy-research.md](docs/archive/strategy-research.md)、[strategy-s4.md](docs/archive/strategy-s4.md) 与 [tasks-s4-strategy-research.md](docs/archive/tasks-s4-strategy-research.md)；原 8 周策划书 `v3.1` 已无损归档至 [roadmap-post-v167.md](docs/archive/roadmap-post-v167.md) 仅作预算与 Stage 1 历史口径参考）。当前对外唯一主线：**放弃 `X`，单点押 L3 确定性防篡改验收**；第 1/2 步已上线，`fix/v169-safety-hygiene` 及前 3 批可靠性基线已落稳 `main`（零 Schema 变更，待外部反馈后拍板发 `v1.6.9`）。`STAGE1-GATE-01` 用于 Stage 2 选线，动态状态与审批策略唯一以 AC SQLite（`ac task list --all`）为准。
 
 - [x] **`LAUNCH-V167-01`** | status: `done` | priority: `P0` | [Stage 0 · 绿轨] 翻新 `docs/launch/v1.6-launch-kit.md`（同步 `@1.6.7`/`323` tests/3-OS 100k 基线、诚实 `doctor --verbose` 第二 CTA 与边界）并产出 Discussions #1 征集帖
 - [x] **`UX-HELP-TIER-01`** | status: `done` | priority: `P1` | [Stage 0 · 黄轨] 仅面向人类的 `--help` 与 `README` 分层（`approve` 标为人类 TTY 专用门、主推 CLI-first/MCP opt-in，冻结 Bridge/`SKILL.md` 基线）
@@ -18,11 +16,11 @@
 - [x] **`EVAL-CROSS-VENDOR-01`** | status: `done` | priority: `P0` | [Stage 1 · 绿轨 + 预算授权] 阶段一 `$50`（停跑 `$45`；实花 `$0.3670`）跑通三厂商 76 runs（OpenAI Codex `gpt-6-luna`/`gpt-6.1-terra` 32 runs + DeepSeek `deepseek-flash` 24 runs + Kimi `kimi-k3.2-flash` 20 runs）并输出五栏不合并实证报告（`docs/reviews/2026-12-30-stage1-eval-cross-vendor-report.md`）
 > [AC 核心可靠性合格标准与整改实施方案](docs/core-reliability-standard.md)：六项不变量、R01–R26 与 R27–R48 补充场景。[八批整改策划书与排期](docs/reliability-delivery-plan.md)。未通过完整合格评定；既有测试通过不替代逐项证据。
 >
-> [可靠性开工卡：实验、验收条件与停止线](docs/reviews/2027-01-01-reliability-plan.md) · [四份盲评交叉复核](docs/reviews/2027-01-01-independent-review-synthesis.md)。第 01 批 `VERIFY-COVERAGE-01`（`rev=13`）与第 02 批 `PRIME-BUDGET-01`（`rev=8`）已于 2027-01-02 实测结单，同键并发 P0 已合入 `main`（`f4aa0e6`）；其余 6 批维持挂起待负责人确认恢复。
+> [可靠性开工卡：实验、验收条件与停止线](docs/reviews/2027-01-01-reliability-plan.md) · [四份盲评交叉复核](docs/reviews/2027-01-01-independent-review-synthesis.md)。第 01 批 `VERIFY-COVERAGE-01`（`rev=13`）、第 02 批 `PRIME-BUDGET-01`（`rev=8`）与第 03 批 `POLICY-CONSISTENCY-01` 离线基线（`rev=8`）已于 2027-01-02 实测结单，同键并发 P0 已合入 `main`（`f4aa0e6`）；按 S9 外部验证优先纪律，其余 5 批暂停挂起待负责人确认恢复。
 
 - [x] **`VERIFY-COVERAGE-01`** | status: `done` | priority: `P0` | 已固化 33 例验收范围对照（[evals/verify-coverage.mjs](evals/verify-coverage.mjs)，覆盖跟踪/忽略 × 声明/未声明、旁路/成员日志、目录结构 v2、跨版 `b1998f2`↔`f4aa0e6`、参考判定与同键串行/并发 `overlap` 0 重复执行）、[docs/reliability-delivery-plan.md](docs/reliability-delivery-plan.md) D1–D4 证据与评审 B 追踪表，并通过 `ac verify VERIFY-COVERAGE-01`（`rev=13`）。
 - [x] **`PRIME-BUDGET-01`** | status: `done` | priority: `P0` | 已固化摘要预算与裁剪对照基线（[test/prime-budget-baseline.test.ts](test/prime-budget-baseline.test.ts)，覆盖 R04/R05 预算交叉矩阵、升降对称与非单调样本、0 静默缺失、版本化 L2 分页与跨版游标拒绝、双 worktree 隔离及 CLI/MCP 逐字段一致）、[docs/reliability-delivery-plan.md](docs/reliability-delivery-plan.md) 评审 A 追踪表，并通过 `ac verify PRIME-BUDGET-01`（`rev=8`）。
-- [ ] **`POLICY-CONSISTENCY-01`** | status: `suspended` | priority: `P0` | 区分策略交付、实际读取与行动；以合格任务有无、局部门槛、撤回及分支隔离为对照，按证据决定是否需要投影或版本依赖改造。
+- [x] **`POLICY-CONSISTENCY-01`** | status: `done` | priority: `P0` | 已固化纯离线交付与防越权基线（[test/policy-consistency-offline.test.ts](test/policy-consistency-offline.test.ts)，4/4 覆盖 R01–R03/R06/R17–R18/R36–R37 替代撤回、局部门槛 2×2×2、转述/MemoryTrap/跨分支隔离与审批票据失效）及 [docs/reliability-delivery-plan.md](docs/reliability-delivery-plan.md) 第三批记录，并通过 `ac verify POLICY-CONSISTENCY-01`（`rev=8`；明示离线夹具不代替真模型行为评测，暂不新建投影引擎）。
 - [ ] **`RELIABILITY-RACE-01`** | status: `suspended` | priority: `P0` | 并发与中断：认领、撤销、关闭交错及未知副作用对账。
 - [ ] **`RELIABILITY-RESTORE-01`** | status: `suspended` | priority: `P0` | 恢复与兼容：旧备份撤销、混版写入、收据及时钟回退。
 - [ ] **`RELIABILITY-HOST-01`** | status: `suspended` | priority: `P1` | 入口一致性与宿主故障：对照无 Hook、异常、超时和真实阻断。
@@ -57,6 +55,8 @@
   - **唤醒条件**：Stage 2 选中 P-C 宿主集成深化，或 ≥2 位真实用户反馈强杀丢 handoff。
 - [ ] **`SEC-CUSTOM-RULES-01`** | status: `suspended` | priority: `P3` | 本地自定义敏感词/内部 Token 拦截规则（复用 `secret-scanner`，不做 LLM 代理）
   - **唤醒条件**：真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求。
+- [ ] **`DOC-STALE-PLAN-01`** | status: `suspended` | priority: `P3` | 在 `ac doctor` 增加纯只读、零 LLM、`info` 级确定性陈旧计划体检（检测长期停滞占额的 `in_progress` 任务或活跃任务 `adr_ref` 指向缺失/已归档文档），以确定性诊断补位规则层归档提醒软约束（零 `project.toml` 新键、不自动移动文件）
+  - **唤醒条件**：≥2 位外部真实试用者反馈旧方案/过期在研任务未清理导致跨工具续接跑偏，或 `STAGE1-GATE-01` 选线进入 Stage 2 治理深化。
 
 ---
 
