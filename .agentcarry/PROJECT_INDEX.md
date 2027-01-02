@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=3e8ebe524a0ea1d5eb5d8f5c87976718781880cfebe45b96fb1ff0f6c9b93600 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=37df46064d09f4edcc17acffe0c2cad05a41ff6d1caaaf9c792a7074ec08e9c8 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -15,12 +15,11 @@
 - source_revision: `project:1, scope:1`
 
 ## 2. Active Focus
-- [in_progress][P1] `RELIABILITY-COST-01` 规模、隐私与成本：独立清单、合成标记及强基线对照
+- [in_progress][P1] `RELIABILITY-ASSESS-01` 独立合格评定：复核前七批及 R01–R48，列出未测和阻断项
 - [ready][P0] `STAGE1-GATE-01` 仅 Stage 2 选线：汇总 8–12 人现状对照试用与跨厂商实证，形成决策卡并选 A/B/C/D；Stage 1 有证据的工程与招募并行，不等反馈（路线图 §5.1）
 
 ## 3. Suspended Watchlist
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
-- [P1] `RELIABILITY-ASSESS-01` 独立合格评定：复核前七批及 R01–R48，列出未测和阻断项 [resume: 战略评估后经项目负责人确认恢复，或单独批准紧急缺陷修复。保留 R01–R48 要求。]
 - [P2] `TASK-REOPEN-01` Preserve immutable pass evidence on done tasks and add HEAD re-check / ac task reopen path [resume: STAGE1-GATE-01 进入 Stage 2，或 >=2 位外部试用者遇到 done 后漂移需重验]
 - [P2] `UX-POLICY-SURFACE-01` Surface approved allowed_protected_paths in ac task claim/show and evaluate reasoning-model turn-batching ablation [resume: Stage 2 选中 P-B 减摩擦主线，或外部试用复现试错命令/推理回合摩擦]
 - [P2] `SEC-CUSTOM-PROTECTED-01` Allow human-approved custom protected paths/patterns in SQLite policy (zero breaking project.toml keys) [resume: STAGE1-GATE-01 进入 Stage 2，或 >=2 位真实试用者遇到自定义测试 helper/setup 文件绕过默认保护集]

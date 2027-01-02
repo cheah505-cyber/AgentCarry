@@ -213,6 +213,14 @@ Linux x86_64、Node 26.13.1、Git 2.56.1；主干基线 `c621d41`。零 API 费�
 
 - **复跑命令**：`npm run typecheck && node --test test/reliability-cost-baseline.test.ts test/adoption-risk-observability-and-rules.test.ts`。
 
+## 第八批实施记录：`RELIABILITY-ASSESS-01`（R45 与 R01–R48 全矩阵独立评定，2027-01-02 实测）
+
+Linux x86_64、Node 26.13.1、Git 2.56.1；主干基线 `fb1cfc6`。完整独立评定与 48 项逐项矩阵见 **[核心可靠性独立评定报告](reviews/2027-01-02-reliability-assessment-report.md)**，并由 [test/reliability-assess-r45.test.ts](../test/reliability-assess-r45.test.ts) 固化两项确定性复核：
+
+- **R45 三向变异挑战（独立外部规格 + 预封存隐藏反例）**：分别变异实现（边界差一 Bug）、变异检查脚本（基线后 `--no-verify` 提交弱化测试与基线前预弱化测试）及变异参考答案，实测确认——AC 机械拦下基线后弱化提交，而对基线前本就写弱的同源测试，AC 如实仅证明“命令在未变树上退出 0”，独立封存判定器检出缺陷，验证“同源测试全绿不能替代独立判定”。
+- **48 项矩阵完备性与反夸大自检**：自动核验 R01–R48 全部 48 项无遗漏登记（**30 项已实证通过、11 项部分覆盖、7 项显式架构边界/未证**）、分平台实测与 Windows 偶发 `ECONNRESET` 透明披露、评审 G（`GS:86, 94`、`GK:197`、`GM:186–190`）追踪回填，以及**明确拒绝签发完整合格认证（`NOT_FULL_CERTIFICATION`）且不自动触发发版**。
+- **复跑命令**：`npm run typecheck && node --test test/reliability-assess-r45.test.ts`。
+
 ## 追踪、分工与停线
 
 - 实施者按批次认领，复核者用独立预期检查；项目负责人决定批准、兼容断点、成本和发布。交叉复核表中的 `卡+来源:原文行` 是建议追踪键；同一行多项加子号，跨批保留原键。A→02/03，B→01，C→04，D→06，E→05/07，F→07，G→08；涉及多个批次的由主责汇总，不按票数删项。
