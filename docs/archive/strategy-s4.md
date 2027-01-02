@@ -1,6 +1,8 @@
 # S4｜项目连续性与治理专项研究
 
-2027-01-01 · `STRATEGY-RESEARCH-01` · 研究计划与证据记录，不是开发授权。前置材料：[负责人需求与取样协议](strategy-research.md)、[S1 证据](reviews/2027-01-01-market-ecosystem-s1.md)、[G1 核查](reviews/2027-01-01-g1-calibration.md)、[G2 核查](reviews/2027-01-02-g2-calibration.md)、[S7 综合决策卡](reviews/2027-01-02-s7-strategy-synthesis-card.md)、**[S8 四方复审与 S9 终裁底稿](reviews/2027-01-02-s8-adjudication-card.md)**。S1–S3 形成首轮输入，尚未证明市场规模、留存或最佳架构。
+> **已归档（Closed by S9，2027-01-02）**：战略研究期已随 [S9 终局决策卡](../reviews/2027-01-02-s9-final-decision-card.md) 正式收口，本文件于 2027-01-02 由 `docs/strategy-s4.md` 无损归档至此（仅调整相对链接路径，正文保留原样）；对应 AC 任务 `STRATEGY-S4-A`–`E` 已按规范诚实归档为 `archived`。
+
+2027-01-01 · `STRATEGY-RESEARCH-01` · 研究计划与证据记录，不是开发授权。前置材料：[负责人需求与取样协议](strategy-research.md)、[S1 证据](../reviews/2027-01-01-market-ecosystem-s1.md)、[G1 核查](../reviews/2027-01-01-g1-calibration.md)、[G2 核查](../reviews/2027-01-02-g2-calibration.md)、[S7 综合决策卡](../reviews/2027-01-02-s7-strategy-synthesis-card.md)、**[S8 四方复审与 S9 终裁底稿](../reviews/2027-01-02-s8-adjudication-card.md)**。S1–S3 形成首轮输入，尚未证明市场规模、留存或最佳架构。
 
 ## 固定问题，再比较方案
 
@@ -40,12 +42,12 @@
 
 ## A/B/D 第二轮：任务状态与交接意图的分离
 
-[四入口对照与可复核反例](reviews/2027-01-01-s4-resume-observations.md)：CLI、stdio MCP、Pi 模拟回调、Claude 启动入口都能交付新交接，也都可能交付指向已结束任务的旧下一步。即使交接 ID 匹配，任务仍可能已完成或归档；终态禁止再次认领，但不代表旧正文已撤回。反例是 X 已归档、交接明确转到 Y，不能按 X 的状态丢掉整个交接。仅更新恢复检查点也不能补出未传入的决定。
+[四入口对照与可复核反例](../reviews/2027-01-01-s4-resume-observations.md)：CLI、stdio MCP、Pi 模拟回调、Claude 启动入口都能交付新交接，也都可能交付指向已结束任务的旧下一步。即使交接 ID 匹配，任务仍可能已完成或归档；终态禁止再次认领，但不代表旧正文已撤回。反例是 X 已归档、交接明确转到 Y，不能按 X 的状态丢掉整个交接。仅更新恢复检查点也不能补出未传入的决定。
 
 下一项先比较原样、附当前状态、明确下一步目标三种接续方式；分别看误做旧项、遗漏新项和漏掉必要重验。区分接口输出、宿主投递和模型行动，尚不据此选定新数据结构。
 
 ## 执行与停线
 
-- `STRATEGY-RESEARCH-01` 已于 2027-01-02 完成 [G2 交叉核查](reviews/2027-01-02-g2-calibration.md)、[S4-C](reviews/2027-01-02-s4-c-usability-observations.md)/[S4-E](reviews/2027-01-02-s4-e-decision-continuity.md)/[S4-B](reviews/2027-01-02-s4-b-cross-host-boundaries.md) 独立取证、[S7 综合决策卡](reviews/2027-01-02-s7-strategy-synthesis-card.md)及 **[S8 四方独立复审与 S9 终裁底稿](reviews/2027-01-02-s8-adjudication-card.md)**（汇总两份跨厂商盲审 `CONDITIONAL_PASS` / `REJECT` + 内部双只读源码核查；**全程零产品代码改动，维持开发暂停与八批可靠性整改挂起**）。S8 四方一致否决 S7“实验前先修 C1/C2”建议，现提交 **S9 负责人终裁（`S9-D01`–`S9-D07`）**。每个结论标明来源、观察、不可推断项、反例及下一步。技术复核走 S5，需新实现或外部用户的比较留 S6 审批；本轮仅公开资料、现有代码和本地隔离的合成场景。不改变生产策略或宿主配置。
+- `STRATEGY-RESEARCH-01` 已于 2027-01-02 完成 [G2 交叉核查](../reviews/2027-01-02-g2-calibration.md)、[S4-C](../reviews/2027-01-02-s4-c-usability-observations.md)/[S4-E](../reviews/2027-01-02-s4-e-decision-continuity.md)/[S4-B](../reviews/2027-01-02-s4-b-cross-host-boundaries.md) 独立取证、[S7 综合决策卡](../reviews/2027-01-02-s7-strategy-synthesis-card.md)及 **[S8 四方独立复审与 S9 终裁底稿](../reviews/2027-01-02-s8-adjudication-card.md)**（汇总两份跨厂商盲审 `CONDITIONAL_PASS` / `REJECT` + 内部双只读源码核查；**全程零产品代码改动，维持开发暂停与八批可靠性整改挂起**）。S8 四方一致否决 S7“实验前先修 C1/C2”建议，现提交 **S9 负责人终裁（`S9-D01`–`S9-D07`）**。每个结论标明来源、观察、不可推断项、反例及下一步。技术复核走 S5，需新实现或外部用户的比较留 S6 审批；本轮仅公开资料、现有代码和本地隔离的合成场景。不改变生产策略或宿主配置。
 - 每个场景预先说明项目版本、有效决定、不能执行的动作与正确下一步；分别计找回时间、首步正确、补述及纠正、无理由重做、必要重验遗漏、准备成本。无机会切换不计为弃用。采集失败或只能看到文档时标未知。
-- [Gemini G2 任务卡](reviews/2027-01-01-strategy-g2-card.md) 对应的独立报告已完成来源、版本、分母、反例核对及 `G2-F01`–`G2-Q06` 逐项保留（见 [G2 核查](reviews/2027-01-02-g2-calibration.md)）。遇到缺证或冲突先保留，不靠增加相似文章数投票。各项产出为继续、缩小、替代或不做的候选意见；S7 合稿、S8 复审、S9 负责人裁决后再讨论实施。
+- [Gemini G2 任务卡](../reviews/2027-01-01-strategy-g2-card.md) 对应的独立报告已完成来源、版本、分母、反例核对及 `G2-F01`–`G2-Q06` 逐项保留（见 [G2 核查](../reviews/2027-01-02-g2-calibration.md)）。遇到缺证或冲突先保留，不靠增加相似文章数投票。各项产出为继续、缩小、替代或不做的候选意见；S7 合稿、S8 复审、S9 负责人裁决后再讨论实施。

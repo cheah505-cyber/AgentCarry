@@ -7,14 +7,9 @@
 
 ## 活跃队列（Active / Ready）
 
-- [ ] **`STRATEGY-RESEARCH-01`** | status: `in_progress` | priority: `P0` | **S9 终裁已拍板（研究期收口，转入 3 步外部验证期）**：见 [1 页终局决策卡](docs/reviews/2027-01-02-s9-final-decision-card.md)（历史底稿：[S8 四方复审](docs/reviews/2027-01-02-s8-adjudication-card.md) · [23 场 Kill-Test](docs/reviews/2027-01-02-killtest-4arm-report.md) · [Stage 1 24h 检查](docs/reviews/2027-01-02-stage1-24h-check.md)）。当前唯一主线：**直接放弃 `X`；对外单点押 L3 确定性防篡改验收（先实测陌生人首演耗时与多提交边界 → 60 秒公开 Demo + README 首屏 + 补齐 v1.6.8 Release + 精准回访社区）**；代码安全债与八批整改延至第 3 步干净分支发 `v1.6.9` 前统一收口，继续保留当前工作树 D4 现场。
-- [ ] **`STRATEGY-S4-A`** | status: `suspended` | priority: `P0` | 阶段性交接与非计划中断（研究期已随 S9 收口）。
-- [ ] **`STRATEGY-S4-B`** | status: `in_progress` | priority: `P0` | 换模型、换端、跨框架往返与原生替代（已完成 [Cursor IDE/Grok/OMP 补核](docs/reviews/2027-01-02-s4-b-cross-host-boundaries.md)，研究期已随 S9 收口）。
-- [ ] **`STRATEGY-S4-C`** | status: `in_progress` | priority: `P0` | 首次价值、自动化与可感知收益（已完成 [三旅程实测](docs/reviews/2027-01-02-s4-c-usability-observations.md)，研究期已随 S9 收口）。
-- [ ] **`STRATEGY-S4-D`** | status: `suspended` | priority: `P0` | 连续性与治理：状态冲突、过期与未知结果（研究期已随 S9 收口）。
-- [ ] **`STRATEGY-S4-E`** | status: `in_progress` | priority: `P1` | 决策依据与规则精简对照（已完成 [决策连续性与盲审包取证](docs/reviews/2027-01-02-s4-e-decision-continuity.md)，研究期已随 S9 收口）。
+> **S9 战略终裁已收口（2027-01-02）**：见 [1 页终局决策卡](docs/reviews/2027-01-02-s9-final-decision-card.md)（历史 S4 研究方案与 6 条研究任务已无损归档至 [strategy-research.md](docs/archive/strategy-research.md)、[strategy-s4.md](docs/archive/strategy-s4.md) 与 [tasks-s4-strategy-research.md](docs/archive/tasks-s4-strategy-research.md)，并在 AC SQLite 诚实归档为 `archived`）。当前对外唯一主线：**放弃 `X`，单点押 L3 确定性防篡改验收**；第 1/2 步（四端 `v1.6.8`、双语 README 60s L3 首屏与首轮多平台发布）已上线，第 3 步安全与卫生修补（含同键并发 P0）已存档于独立 worktree 分支 `fix/v169-safety-hygiene`（`a48d2ff`），`main` 工作区干净。
 
-> 未来 8 周（`240h` / `$50+$40` 两段式授权）执行蓝本见 [docs/roadmap-post-v167.md](docs/roadmap-post-v167.md)（`v3.1`，含 2026-12-31 工程准入修订）。原工程与招募并行口径暂由下述战略研究阶段覆盖；`STAGE1-GATE-01` 用于 Stage 2 选线，不是所有开发的前置任务。动态状态与审批策略唯一以 AC SQLite（`ac task list --all`）为准。
+> 未来 8 周（`240h` / `$50+$40` 两段式授权）执行蓝本见 [docs/roadmap-post-v167.md](docs/roadmap-post-v167.md)（`v3.1`，含 2026-12-31 工程准入修订）。`STAGE1-GATE-01` 用于 Stage 2 选线，不是所有开发的前置任务。动态状态与审批策略唯一以 AC SQLite（`ac task list --all`）为准。
 
 - [x] **`LAUNCH-V167-01`** | status: `done` | priority: `P0` | [Stage 0 · 绿轨] 翻新 `docs/launch/v1.6-launch-kit.md`（同步 `@1.6.7`/`323` tests/3-OS 100k 基线、诚实 `doctor --verbose` 第二 CTA 与边界）并产出 Discussions #1 征集帖
 - [x] **`UX-HELP-TIER-01`** | status: `done` | priority: `P1` | [Stage 0 · 黄轨] 仅面向人类的 `--help` 与 `README` 分层（`approve` 标为人类 TTY 专用门、主推 CLI-first/MCP opt-in，冻结 Bridge/`SKILL.md` 基线）
@@ -23,7 +18,7 @@
 - [x] **`EVAL-CROSS-VENDOR-01`** | status: `done` | priority: `P0` | [Stage 1 · 绿轨 + 预算授权] 阶段一 `$50`（停跑 `$45`；实花 `$0.3670`）跑通三厂商 76 runs（OpenAI Codex `gpt-6-luna`/`gpt-6.1-terra` 32 runs + DeepSeek `deepseek-flash` 24 runs + Kimi `kimi-k3.2-flash` 20 runs）并输出五栏不合并实证报告（`docs/reviews/2026-12-30-stage1-eval-cross-vendor-report.md`）
 > [AC 核心可靠性合格标准与整改实施方案](docs/core-reliability-standard.md)：六项不变量、R01–R26 与 R27–R48 补充场景。[八批整改策划书与排期](docs/reliability-delivery-plan.md)。未通过完整合格评定；既有测试通过不替代逐项证据。
 >
-> [可靠性开工卡：实验、验收条件与停止线](docs/reviews/2027-01-01-reliability-plan.md) · [四份盲评交叉复核](docs/reviews/2027-01-01-independent-review-synthesis.md)。八批暂停，保留 D4 工作树和同键并发 P0 反例。战略评估后由项目负责人确认恢复，紧急修复另行批准。
+> [可靠性开工卡：实验、验收条件与停止线](docs/reviews/2027-01-01-reliability-plan.md) · [四份盲评交叉复核](docs/reviews/2027-01-01-independent-review-synthesis.md)。八批维持挂起待负责人确认恢复；原 D4 现场已归档至分支 `wip/d4-verify-coverage`（`9cd7b39`），同键并发 P0 修补已存档于 `fix/v169-safety-hygiene`（`a48d2ff`）。
 
 - [ ] **`VERIFY-COVERAGE-01`** | status: `suspended` | priority: `P0` | 固化已跟踪/忽略 × 声明/未声明、旁路日志、目录成员与运行期变化对照；验收失败后不能沿用旧通过结果。
 - [ ] **`PRIME-BUDGET-01`** | status: `suspended` | priority: `P0` | 固定负载升降预算，对照焦点、交接与规则交付；核对静态前缀、裁剪告警和作用域隔离。

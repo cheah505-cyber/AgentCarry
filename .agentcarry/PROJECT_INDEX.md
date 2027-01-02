@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=0bdc76cfb8b5b76134c5344f5b31d776c5cffde9a0acd254c2ed4f4559c05890 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=62b31a49648b40adb5fa7c66a36073ed2db833fb0c2f0d98531d1f7ec3341ca0 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -15,10 +15,18 @@
 - source_revision: `project:1, scope:1`
 
 ## 2. Active Focus
-- [ready][P0] `STAGE1-GATE-01` Stage 1: Synthesize 8-12 external trials (user-baseline) and cross-vendor evals into Stage 1 Decision Card and pick sole Stage 2 track (P-A/B/C/D)
+- [ready][P0] `STAGE1-GATE-01` 仅 Stage 2 选线：汇总 8–12 人现状对照试用与跨厂商实证，形成决策卡并选 A/B/C/D；Stage 1 有证据的工程与招募并行，不等反馈（路线图 §5.1）
 
 ## 3. Suspended Watchlist
+- [P0] `VERIFY-COVERAGE-01` 验收范围对照：报告漂移拦截、日志不误拦、目录与瞬时边界、重验失败不得回退旧通过 [resume: 战略评估后经项目负责人确认恢复，或单独批准紧急缺陷修复。保留 D4 现场及并发 P0，恢复后重验。]
+- [P0] `PRIME-BUDGET-01` 摘要预算对照：焦点、交接及规则裁剪须可核对，静态前缀和作用域不退化 [resume: 战略评估后经项目负责人确认恢复，或单独批准紧急缺陷修复。保留 R01–R48 要求。]
+- [P0] `POLICY-CONSISTENCY-01` 策略续接对照：区分条款交付、实际读取与行动，验证局部门槛、撤回和分支隔离 [resume: 战略评估后经项目负责人确认恢复，或单独批准紧急缺陷修复。保留 R01–R48 要求。]
+- [P0] `RELIABILITY-RACE-01` 并发与中断：认领、撤销、关闭交错及未知副作用对账 [resume: 战略评估后经项目负责人确认恢复，或单独批准紧急缺陷修复。保留 R01–R48 要求。]
+- [P0] `RELIABILITY-RESTORE-01` 恢复与兼容：旧备份撤销、混版写入、收据及时钟回退 [resume: 战略评估后经项目负责人确认恢复，或单独批准紧急缺陷修复。保留 R01–R48 要求。]
 - [P1] `AC-014` [Phase 3] AgentCarry Pro E2EE 云同步与订阅支付闭环 [resume: GitHub Stars ≥300–500 或 npm 周下载稳定起量 / ≥5 位真实用户询问跨机同步或团队共享 / 明确付费意愿或重度多机自用刚需]
+- [P1] `RELIABILITY-HOST-01` 入口一致性与宿主故障：对照无 Hook、异常、超时和真实阻断 [resume: 战略评估后经项目负责人确认恢复，或单独批准紧急缺陷修复。保留 R01–R48 要求。]
+- [P1] `RELIABILITY-COST-01` 规模、隐私与成本：独立清单、合成标记及强基线对照 [resume: 战略评估后经项目负责人确认恢复，或单独批准紧急缺陷修复。保留 R01–R48 要求。]
+- [P1] `RELIABILITY-ASSESS-01` 独立合格评定：复核前七批及 R01–R48，列出未测和阻断项 [resume: 战略评估后经项目负责人确认恢复，或单独批准紧急缺陷修复。保留 R01–R48 要求。]
 - [P2] `TASK-REOPEN-01` Preserve immutable pass evidence on done tasks and add HEAD re-check / ac task reopen path [resume: STAGE1-GATE-01 进入 Stage 2，或 >=2 位外部试用者遇到 done 后漂移需重验]
 - [P2] `UX-POLICY-SURFACE-01` Surface approved allowed_protected_paths in ac task claim/show and evaluate reasoning-model turn-batching ablation [resume: Stage 2 选中 P-B 减摩擦主线，或外部试用复现试错命令/推理回合摩擦]
 - [P2] `SEC-CUSTOM-PROTECTED-01` Allow human-approved custom protected paths/patterns in SQLite policy (zero breaking project.toml keys) [resume: STAGE1-GATE-01 进入 Stage 2，或 >=2 位真实试用者遇到自定义测试 helper/setup 文件绕过默认保护集]
@@ -29,8 +37,8 @@
 - [P3] `AUDIT-AGENT-IDENTITY-01` Long-term team/compliance audit: verifiable agent identity binding and per-agent tool-list snapshot on claim/close [resume: 与 AC-014 团队/企业治理同层唤醒，或出现真实合规审计团队需求]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_adfecada-4d27-4d9b-a7d0-3b98309273c0` (from: `cli:local`)
-- next_first_action: Push commit to origin/main (user authorized). Monitor genuine cross-branch trials (>=2 before HANDOFF-BRANCH-01 wake) and Juejin profile review. Do not wake feature work without trigger.
+- handoff_id: `hoff_92e25465-3885-497e-9473-270e7c24b20f` (from: `cli:local`)
+- next_first_action: 可立即执行：1) 确认提交第1步归档与TASKS.md改动；2) 按序推进第2步：对fix/v169-safety-hygiene(a48d2ff)做rebase/全量测试复核并准备合入main(视授权发v1.6.9)；3) 随后视负责人确认恢复VERIFY-COVERAGE-01(从wip/d4-verify-coverage 9cd7b39续接)与PRIME-BUDGET-01。待外部条件(24-48h)：复查01-01/01-02 UTC入桶的GH Traffic/npm与试用转化；Reddit冷却；Show HN首评51155357(dead)按需人工申诉。
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
