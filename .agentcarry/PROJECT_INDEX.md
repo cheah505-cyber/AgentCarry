@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=d78f3f8baf92c39fbf785ae40889b7e4fe553ed6730b1088d4ecc2ad91eb6cae -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=64d2c97a281756c6b9beb3647d2481aa6b4037516dbba9570ac4595aedd9ad30 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -23,6 +23,7 @@
 - [P2] `UX-POLICY-SURFACE-01` Surface approved allowed_protected_paths in ac task claim/show and evaluate reasoning-model turn-batching ablation [resume: Stage 2 选中 P-B 减摩擦主线，或外部试用复现试错命令/推理回合摩擦]
 - [P2] `SEC-CUSTOM-PROTECTED-01` Allow human-approved custom protected paths/patterns in SQLite policy (zero breaking project.toml keys) [resume: STAGE1-GATE-01 进入 Stage 2，或 >=2 位真实试用者遇到自定义测试 helper/setup 文件绕过默认保护集]
 - [P2] `HANDOFF-BRANCH-01` Evaluate explicit branch-note handoff with source attribution, no transfer of task state or verification evidence [resume: 至少 2 位独立外部试用者提供实际跨分支手动交接案例，说明现有流程及成本。]
+- [P2] `UX-TRY-SANDBOX-01` 单命令零污染 L3 弱化测试拦截沙箱体验（npx @agentcarry/cli try）：在临时目录真实演示 0.25s 基线阻断与合法修复，退出自动清理并给真实项目 2 行指引（零 Schema/零新 MCP 工具） [resume: piotrwozn 或 >=1-2 位外部读者反馈 60s 手动脚本步骤偏多，或负责人拍板发 v1.6.9 前决定提升陌生人首试转化率]
 - [P3] `SEC-CUSTOM-RULES-01` Post-v1.6.1 idea: 本地自定义敏感词/内部 Token 拦截规则（复用 secret-scanner，不做 LLM 代理） [resume: 真实项目出现 ≥2 次非标准内部凭据漏扫，或有真实团队/企业用户提出自定义内网 Token/域名拦截需求]
 - [P3] `HOST-BREADCRUMB-01` Add interrupt/kill fallback UNVERIFIED_BREADCRUMB recovery snapshot decoupled from verified state by label [resume: Stage 2 选中 P-C 宿主集成深化，或 >=2 位真实用户反馈强杀丢 handoff]
 - [P3] `MCP-NAMED-GATE-01` Evaluate named pre-registered verification gate trigger for shell-less MCP clients (no command strings; subject to DEC-06 7-tool review) [resume: >=2 位真实无 Shell MCP 宿主用户提出直接触发预注册验收门禁需求]
