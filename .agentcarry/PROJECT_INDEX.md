@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=b27204b6be63d0739451e40f292d4bcb1466d49eed192f419fd92bc1e6da87f1 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=3ed11e1b23b273185aca780b83061742191c94fe1c22ddad7467ef45a8211391 -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -15,7 +15,6 @@
 - source_revision: `project:1, scope:1`
 
 ## 2. Active Focus
-- [in_progress][P1] `RELIABILITY-HOST-01` 入口一致性与宿主故障：对照无 Hook、异常、超时和真实阻断
 - [ready][P0] `STAGE1-GATE-01` 仅 Stage 2 选线：汇总 8–12 人现状对照试用与跨厂商实证，形成决策卡并选 A/B/C/D；Stage 1 有证据的工程与招募并行，不等反馈（路线图 §5.1）
 
 ## 3. Suspended Watchlist
@@ -33,8 +32,8 @@
 - [P3] `DOC-STALE-PLAN-01` 陈旧计划确定性提示（2时机×3信号×0-byte-when-clean：ac prime动态尾+handoff回执/doctor info，检失效/归档adr_ref、7天停滞in_progress、多方案分叉；零LLM/零Schema） [resume: 至少 2 位外部真实试用者反馈旧方案/过期在研任务导致续接跑偏，或 STAGE1-GATE-01 进入 Stage 2 治理深化]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_f3a5d837-ab82-4a50-95a4-e71f6d5f1ac6` (from: `cli:local`)
-- next_first_action: Immediate: publish Dev.to draft manually if desired; next patrol checks 01-01/01-02 UTC GH Traffic + npm delta, monitors replies across the 14 outreach threads in monitor-targets.json, and confirms adc8410/28bd2b1 3-OS CI green. Waiting on external feedback (STAGE1-GATE-01): keep v1.6.9 unreleased (zero-Schema v10) and keep remaining 3 P1 reliability batches (HOST/COST/ASSESS) plus DOC-STALE-PLAN-01/SEC-CUSTOM-PROTECTED-01 suspended unless owner unblocks.
+- handoff_id: `hoff_3d2a88d0-be33-4b74-8109-9d6c1147a4ac` (from: `cli:local`)
+- next_first_action: Immediate: publish Dev.to draft manually if desired; next patrol checks 01-01/01-02 UTC GH Traffic + npm delta, monitors replies across the 14 outreach threads in monitor-targets.json, and confirms 28bd2b1/5b0271e 3-OS CI green. Remaining 2 P1 reliability batches (RELIABILITY-COST-01, RELIABILITY-ASSESS-01) and STAGE1-GATE-01/v1.6.9 release await owner decision or external feedback.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
