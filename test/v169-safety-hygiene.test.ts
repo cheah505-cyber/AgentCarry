@@ -704,16 +704,24 @@ if (existsSync(${JSON.stringify(hangSwitch)})) {
 
       const slowScript = join(fx.root, "slow-pass.mjs");
       const k1Started = join(fx.root, "k1-started.flag");
+      const k1Release = join(fx.root, "k1-release.flag");
       const k2Started = join(fx.root, "k2-started.flag");
       const modeFile = join(fx.root, "mode.txt");
       writeFileSync(modeFile, "fast", "utf8");
       writeFileSync(
         slowScript,
-        `import { readFileSync, writeFileSync } from "node:fs";
+        `import { existsSync, readFileSync, writeFileSync } from "node:fs";
 const mode = readFileSync(${JSON.stringify(modeFile)}, "utf8").trim();
 if (mode === "k1_slow") {
-  writeFileSync(${JSON.stringify(k1Started)}, "1");
-  setTimeout(() => process.exit(0), 650);
+  writeFileSync(${JSON.stringify(k1Started)}, String(process.pid));
+  const deadline = Date.now() + 15000;
+  const poll = () => {
+    if (existsSync(${JSON.stringify(k1Release)}) || Date.now() >= deadline) {
+      process.exit(0);
+    }
+    setTimeout(poll, 20);
+  };
+  poll();
 } else if (mode === "k2_hang") {
   writeFileSync(${JSON.stringify(k2Started)}, String(process.pid));
   setTimeout(() => process.exit(0), 2500);
@@ -893,7 +901,8 @@ if (mode === "k1_slow") {
         }
       }
 
-      // Wait for earlier-started k1 to finish and commit task.verified_passed
+      // Wait for earlier-started k1 to finish and commit task.verified_passed (released deterministically via barrier)
+      writeFileSync(k1Release, "1", "utf8");
       const r1 = await p1Promise;
       assert.equal(r1.exitCode, 0, r1.stderr);
 
@@ -929,6 +938,7 @@ if (mode === "k1_slow") {
       claimScopedTask({ cwd: fx.repoDir, homeDir: fx.homeDir, taskId: "T-ABORT" });
 
       rmSync(k1Started, { force: true });
+      rmSync(k1Release, { force: true });
       writeFileSync(modeFile, "k1_slow", "utf8");
       const mk1Promise = spawnCliAsync(
         ["verify", "T-ABORT", "--idempotency-key", "mk1-slow", "--cwd", fx.repoDir, "--home", fx.homeDir],
@@ -947,6 +957,8 @@ if (mode === "k1_slow") {
       );
       assert.equal(mk2Res.exitCode, 0, mk2Res.stderr);
 
+      // Release mk1 only after mk2 has committed rev=3 so mk1 deterministically hits RevisionConflictError.
+      writeFileSync(k1Release, "1", "utf8");
       const mk1Res = await mk1Promise;
       assert.notEqual(mk1Res.exitCode, 0);
       assert.match(mk1Res.stderr, /stale revision/i);

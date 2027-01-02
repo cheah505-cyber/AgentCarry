@@ -18,10 +18,10 @@
 - [x] **`EVAL-CROSS-VENDOR-01`** | status: `done` | priority: `P0` | [Stage 1 · 绿轨 + 预算授权] 阶段一 `$50`（停跑 `$45`；实花 `$0.3670`）跑通三厂商 76 runs（OpenAI Codex `gpt-6-luna`/`gpt-6.1-terra` 32 runs + DeepSeek `deepseek-flash` 24 runs + Kimi `kimi-k3.2-flash` 20 runs）并输出五栏不合并实证报告（`docs/reviews/2026-12-30-stage1-eval-cross-vendor-report.md`）
 > [AC 核心可靠性合格标准与整改实施方案](docs/core-reliability-standard.md)：六项不变量、R01–R26 与 R27–R48 补充场景。[八批整改策划书与排期](docs/reliability-delivery-plan.md)。未通过完整合格评定；既有测试通过不替代逐项证据。
 >
-> [可靠性开工卡：实验、验收条件与停止线](docs/reviews/2027-01-01-reliability-plan.md) · [四份盲评交叉复核](docs/reviews/2027-01-01-independent-review-synthesis.md)。第 01 批 `VERIFY-COVERAGE-01` 已于 2027-01-02 实测结单（33 例覆盖/跨版/并发矩阵 + 评审 B 逐项追踪），同键并发 P0 已合入 `main`（`f4aa0e6`）；其余 7 批维持挂起待负责人确认恢复。
+> [可靠性开工卡：实验、验收条件与停止线](docs/reviews/2027-01-01-reliability-plan.md) · [四份盲评交叉复核](docs/reviews/2027-01-01-independent-review-synthesis.md)。第 01 批 `VERIFY-COVERAGE-01`（`rev=13`）与第 02 批 `PRIME-BUDGET-01`（`rev=8`）已于 2027-01-02 实测结单，同键并发 P0 已合入 `main`（`f4aa0e6`）；其余 6 批维持挂起待负责人确认恢复。
 
 - [x] **`VERIFY-COVERAGE-01`** | status: `done` | priority: `P0` | 已固化 33 例验收范围对照（[evals/verify-coverage.mjs](evals/verify-coverage.mjs)，覆盖跟踪/忽略 × 声明/未声明、旁路/成员日志、目录结构 v2、跨版 `b1998f2`↔`f4aa0e6`、参考判定与同键串行/并发 `overlap` 0 重复执行）、[docs/reliability-delivery-plan.md](docs/reliability-delivery-plan.md) D1–D4 证据与评审 B 追踪表，并通过 `ac verify VERIFY-COVERAGE-01`（`rev=13`）。
-- [ ] **`PRIME-BUDGET-01`** | status: `suspended` | priority: `P0` | 固定负载升降预算，对照焦点、交接与规则交付；核对静态前缀、裁剪告警和作用域隔离。
+- [x] **`PRIME-BUDGET-01`** | status: `done` | priority: `P0` | 已固化摘要预算与裁剪对照基线（[test/prime-budget-baseline.test.ts](test/prime-budget-baseline.test.ts)，覆盖 R04/R05 预算交叉矩阵、升降对称与非单调样本、0 静默缺失、版本化 L2 分页与跨版游标拒绝、双 worktree 隔离及 CLI/MCP 逐字段一致）、[docs/reliability-delivery-plan.md](docs/reliability-delivery-plan.md) 评审 A 追踪表，并通过 `ac verify PRIME-BUDGET-01`（`rev=8`）。
 - [ ] **`POLICY-CONSISTENCY-01`** | status: `suspended` | priority: `P0` | 区分策略交付、实际读取与行动；以合格任务有无、局部门槛、撤回及分支隔离为对照，按证据决定是否需要投影或版本依赖改造。
 - [ ] **`RELIABILITY-RACE-01`** | status: `suspended` | priority: `P0` | 并发与中断：认领、撤销、关闭交错及未知副作用对账。
 - [ ] **`RELIABILITY-RESTORE-01`** | status: `suspended` | priority: `P0` | 恢复与兼容：旧备份撤销、混版写入、收据及时钟回退。

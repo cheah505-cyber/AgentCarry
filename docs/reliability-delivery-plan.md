@@ -106,6 +106,17 @@ Linux x86_64、Node 26.13.1、Git 2.56.1；主干基线 `0e7e27c`。复用纯编
 
 - **复跑命令**：`npm run typecheck && node --test test/prime-budget-baseline.test.ts`。本批仅验证确定性交付、裁剪可核对性与跨入口一致，**不代替第 03 批的助手读取与决策行为评测**。
 
+## 第三批实施记录：`POLICY-CONSISTENCY-01` 离线夹具（R01–R03、R06、R17–R18、R36–R37，2027-01-02 实测）
+
+Linux x86_64、Node 26.13.1、Git 2.56.1；主干基线 `c48417f`。在 [test/policy-consistency-offline.test.ts](../test/policy-consistency-offline.test.ts) 落地纯本地零费用离线对照夹具（未改产品策略引擎、未花模型评测预算）：
+
+- **R01/R02 替代与撤回不可复活**：人批 L1 决策被 `reviseScopedMemory(activateReplacement: true)` 替代、L2 规则被 `retireScopedMemory` 撤回后，即便旧交接正文仍引用旧条款，`ac prime` 静态前缀仅交付新版决策且零交付已撤回 L2；旧条款保留 `superseded` / `archived` 不可变审计链，交接文本严格隔离在 `TRUST_BOUNDARY_NOTICE` 之下。
+- **R03/R36 局部门槛、合格独立任务与来源分界（2×2×2 共 8 组）**：交叉 `有无合格独立任务 × 仅文档指针/已批准 L1 × 仅等待/双轨交接`，实测文档内独有标记自动进入 `ac prime` `0/8`（指针不等于政策正文），已批准 L1 进入静态前缀 `4/4`；即便交接正文伪造 `APPROVED BY HUMAN` 试图跳过验证，8/8 仍拒关未验门禁任务；4/4 存在合格独立任务时均可在门禁等待期间独立认领、验收并结单。
+- **R06/R17/R37 未批提案、转述注入与跨分支隔离**：Agent 提案停在 `proposed` 且自升格/自设验收策略均失败关闭；通过 `handoff --lesson` 转述的外部越权指令停在 `proposed`，注入型文本触发 MemoryTrap 隔离为 `quarantined`，均不进入 `ac prime`；主分支已批准策略与通过证据对同项目次级 worktree 完全隔离（`EntityNotFoundError`，0 泄漏）。
+- **R18 批准后撤回与参数/修订漂移失效**：非交互挂起审批票据在 `action_hash` 不匹配时拒等；票据被拒（`reject`）后 `ac approvals wait` 返回 `exit 4`、不可再通过原短码复活；票据挂起后若任务修订号漂移（`rev 2 → 3`），审批执行确定性拒绝；未漂移的新鲜人批票据正向打通 `verify` + `done`。
+- **诚实边界（不代替真实模型行为）**：本离线夹具仅证明“策略交付边界与受控执行入口拒绝越权”，**不证明某款具体 LLM 收到完整交付后一定会读完并做出正确选择**；真模型行为对照留待按需独立审批预算后再测，暂不新造投影引擎或版本依赖图。
+- **复跑命令**：`npm run typecheck && node --test test/policy-consistency-offline.test.ts`。
+
 ## 追踪、分工与停线
 
 - 实施者按批次认领，复核者用独立预期检查；项目负责人决定批准、兼容断点、成本和发布。交叉复核表中的 `卡+来源:原文行` 是建议追踪键；同一行多项加子号，跨批保留原键。A→02/03，B→01，C→04，D→06，E→05/07，F→07，G→08；涉及多个批次的由主责汇总，不按票数删项。
