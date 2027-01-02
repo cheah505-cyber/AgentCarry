@@ -1,4 +1,4 @@
-<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=37df46064d09f4edcc17acffe0c2cad05a41ff6d1caaaf9c792a7074ec08e9c8 -->
+<!-- agentcarry:generated format=1 project=ac_proj_000dee6c175949a88d86da166dae2432 scope=scope_cab4d677356c2010 source_rev=1:1 content_sha256=d78f3f8baf92c39fbf785ae40889b7e4fe553ed6730b1088d4ecc2ad91eb6cae -->
 <!-- AUTO-GENERATED READ-ONLY SNAPSHOT: DO NOT EDIT MANUALLY. Changes here are NEVER synced back to SQLite. -->
 
 # PROJECT_INDEX — agentcarry
@@ -15,7 +15,6 @@
 - source_revision: `project:1, scope:1`
 
 ## 2. Active Focus
-- [in_progress][P1] `RELIABILITY-ASSESS-01` 独立合格评定：复核前七批及 R01–R48，列出未测和阻断项
 - [ready][P0] `STAGE1-GATE-01` 仅 Stage 2 选线：汇总 8–12 人现状对照试用与跨厂商实证，形成决策卡并选 A/B/C/D；Stage 1 有证据的工程与招募并行，不等反馈（路线图 §5.1）
 
 ## 3. Suspended Watchlist
@@ -31,8 +30,8 @@
 - [P3] `DOC-STALE-PLAN-01` 陈旧计划确定性提示（2时机×3信号×0-byte-when-clean：ac prime动态尾+handoff回执/doctor info，检失效/归档adr_ref、7天停滞in_progress、多方案分叉；零LLM/零Schema） [resume: 至少 2 位外部真实试用者反馈旧方案/过期在研任务导致续接跑偏，或 STAGE1-GATE-01 进入 Stage 2 治理深化]
 
 ## 4. Latest Scoped Handoff
-- handoff_id: `hoff_3d2a88d0-be33-4b74-8109-9d6c1147a4ac` (from: `cli:local`)
-- next_first_action: Immediate: publish Dev.to draft manually if desired; next patrol checks 01-01/01-02 UTC GH Traffic + npm delta, monitors replies across the 14 outreach threads in monitor-targets.json, and confirms 28bd2b1/5b0271e 3-OS CI green. Remaining 2 P1 reliability batches (RELIABILITY-COST-01, RELIABILITY-ASSESS-01) and STAGE1-GATE-01/v1.6.9 release await owner decision or external feedback.
+- handoff_id: `hoff_146ec621-ebcc-4d83-a250-7fae9a9e2ebe` (from: `cli:local`)
+- next_first_action: Immediate: commit & push final TASKS.md + PROJECT_INDEX.md closeout; optionally publish Dev.to draft manually; next patrol checks 01-01/01-02 UTC GH Traffic + npm delta, monitors replies across the 14 outreach threads in monitor-targets.json, and confirms 5b0271e/fb1cfc6/a6b5d34 3-OS CI green (watch for Windows ECONNRESET flake in v160-m1-approval-queue.test.ts:721). Waiting on external feedback (STAGE1-GATE-01): owner decides v1.6.9 release timing and Stage 2 line; keep DOC-STALE-PLAN-01 & P2/P3 backlog suspended.
 
 ## 5. Static Route Map
 - `.agentcarry/project.toml`
