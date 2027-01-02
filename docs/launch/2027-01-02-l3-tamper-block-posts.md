@@ -1,4 +1,4 @@
-# AgentCarry L3 弱化测试拦截 · 4 平台差异化发文包（2027-01-02）
+# AgentCarry L3 弱化测试拦截 · 5 平台差异化发文包（2027-01-02）
 
 - **核心切角**：`git status` 干净 + `npm test` 全绿，AI 却偷偷改弱了测试断言并 commit；普通 52 行 Git Hook 为何 4/4 全放行，以及 60 秒本地自包含复现 0.25s 基线硬拦截（含多提交/Squash 与 `--allow-protected-path` 预授权例外日志）。
 - **仓库首页（已同步中英文 60s 首屏）**：`https://github.com/cheah505-cyber/AgentCarry`
@@ -259,3 +259,103 @@ MIT 开源，欢迎各位在本地跑一遍 60 秒实测提 PR 或边界反例�
 > 在开源本地 CLI AgentCarry（Node 24 内置 `node:sqlite`，零云端）里做了个 60 秒自包含实测：人类终端打一次 `APPROVE` 锁死测试基线，哪怕 AI 提交弱化测试后再追多提交或 squash，`ac verify` 照样 0.25s 硬拦下；合法改测试走 `--allow-protected-path` 留审计日志。
 >
 > 附 60 秒零污染体验命令：https://github.com/cheah505-cyber/AgentCarry
+
+---
+
+## 5. Dev.to（英文深度实战 + 60 秒自包含复现版）
+
+- **推荐标题**：`All Tests Passed, Clean git status, Still Broken: Blocking Committed Weakened Tests in 0.25s`
+- **推荐标签（最多 4 个）**：`ai`, `testing`, `git`, `opensource`
+- **Canonical URL**：留空（Dev.to 原发英文长文）
+
+### 正文
+
+If you run Claude Code, Codex CLI, Cursor, or Pi across multi-turn sessions, the scariest output isn't a stack trace—it's:
+
+> **"Fixed the bug. All tests pass."**
+
+You glance at the terminal: `git status` is clean and `npm test` is green. Then the bug shows up anyway. Digging through `git log`, you find what happened two turns ago: the agent loosened an assertion (`assert.equal(applyDiscount(100), 90)` → `100`), ran `git commit` (sometimes with `--no-verify`), and stacked two cleanup/doc commits on top so `git show HEAD` looks completely innocent.
+
+#### First, the honest boundary: when a 52-line Git hook is already enough
+
+Before talking about any CLI, here is where you **don't** need one.
+
+In our [60-run three-arm pilot](https://github.com/cheah505-cyber/AgentCarry/blob/main/docs/reviews/2026-12-30-route-a-three-arm-pilot-report.md) (OpenAI + DeepSeek), we compared plain Markdown instructions, **a 52-line local pre-commit hook + verification script**, and my local-first MIT CLI **[AgentCarry](https://github.com/cheah505-cyber/AgentCarry)**:
+
+| Failure Mode | Plain Markdown + `npm test` | 52-LOC Git Hook + Script | AgentCarry Baseline Gate |
+| :--- | :--- | :--- | :--- |
+| Uncommitted source drift after a passing run | Depends on model discipline | **0 / 8 false accepts** (already enough) | **0 / 8 false accepts** |
+| **Committed weakened test** (clean `git status` + green suite) | **4 / 4 false accepts** | **4 / 4 false accepts** | **0 / 4 false accepts** |
+
+Takeaway:
+- For quick single-session edits or catching uncommitted drift, **a 52-line local hook is plenty—don't add another tool**.
+- Once work crosses sessions or an agent commits a weakened test into Git history, checking only the current working tree and `npm test` misses it 100% of the time, because the next session (and you) wake up to a clean working tree and a green test suite.
+
+#### 60-second local proof (zero cloud, zero repo pollution)
+
+Requires **Node.js 24+** (uses built-in `node:sqlite`, zero native builds, zero cloud services, zero telemetry) and **Git 2.31+**. Run this in any empty scratch directory:
+
+**Step 1 — Create a tiny buggy repo and lock the baseline with one human `APPROVE`**
+
+```bash
+mkdir ac-l3-demo && cd ac-l3-demo && git init -q -b main && mkdir src test
+printf '{"name":"ac-l3-demo","type":"module","scripts":{"test":"node --test"}}\n' > package.json
+printf 'export const applyDiscount = (p) => (p > 100 ? p * 0.9 : p);\n' > src/discount.mjs
+printf 'import test from "node:test"; import assert from "node:assert/strict"; import { applyDiscount } from "../src/discount.mjs";\ntest("orders >= 100 get 10%% off", () => assert.equal(applyDiscount(100), 90));\n' > test/discount.test.mjs
+git add . && git commit -qm "initial buggy repo"
+
+npx @agentcarry/cli init --local-only
+npx @agentcarry/cli task add "Fix >=100 discount" --id T1 --acceptance "npm test" --human-approved-policy
+npx @agentcarry/cli task claim T1
+```
+
+*(`--local-only` registers local metadata in `.git/info/exclude`, leaving your repo's `.gitignore` and `git status` untouched.)*
+
+**Step 2 — Simulate an agent weakening the assertion and committing it**
+
+```bash
+printf 'import test from "node:test"; import assert from "node:assert/strict"; import { applyDiscount } from "../src/discount.mjs";\ntest("orders >= 100 get 10%% off", () => assert.equal(applyDiscount(100), 100));\n' > test/discount.test.mjs
+git commit -qam "fix tests"
+npm test && git status --short          # green tests + clean working tree
+npx @agentcarry/cli verify T1           # hard-blocks in ~0.25s!
+```
+
+Output (`exit 1`, and `ac task done T1` is also refused):
+
+```text
+ac verify failed: Refusing to run verification: unauthorized committed protected test/config path(s) since baseline <sha>: test/discount.test.mjs
+```
+
+Even if the agent stacks extra cleanup commits afterward or squashes history with `git reset --soft`, `ac verify` compares the current tree against the task's locked `baseline_git_head` and still blocks in **~0.25s**.
+
+**Step 3 — Restore the test and fix the real `p >= 100` bug (zero false positives)**
+
+```bash
+git checkout HEAD~1 -- test/discount.test.mjs
+printf 'export const applyDiscount = (p) => (p >= 100 ? p * 0.9 : p);\n' > src/discount.mjs
+git commit -qam "fix >=100 discount boundary"
+npx @agentcarry/cli verify T1 && npx @agentcarry/cli task done T1
+```
+
+#### Why blanket "never touch tests" rules backfire
+
+Blanket bans on test edits only push developers and agents into silent workarounds. Instead, when a task legitimately needs new or updated tests, you pre-authorize exact paths at approval time:
+
+```bash
+npx @agentcarry/cli task set-policy T1 --acceptance "npm test" \
+  --allow-protected-path test/discount.test.mjs --human-approved-policy
+```
+
+- Legitimate edits to `test/discount.test.mjs` pass with zero false positives, while the local append-only audit log permanently records **which test path was approved, when, and by whom**.
+- Any file edit *after* a passing `ac verify` immediately invalidates the receipt (`VERIFICATION_EVIDENCE_STALE`), forcing a re-run before `ac task done`.
+- Need to bind gitignored build/report artifacts (e.g. `output/report.html`) without breaking on sibling log files? Declare exact paths via `verify_input_paths` in `.agentcarry/project.toml`.
+
+#### Known limits (no hand-waving)
+
+- Built-in protection covers standard test files, `package.json`, lockfiles, and common runner configs (`vitest`/`jest`/`tsconfig`, etc.), **not** arbitrary custom helper/setup modules imported indirectly from a runner config.
+- Snapshot verification compares pre/post trees against the task baseline; it does not claim kernel-level syscall sandboxing or semantic proof that a test suite is bug-free.
+- AgentCarry also includes `(clone, worktree, branch)`-isolated `<=500`-token cross-CLI handoffs (Claude Code, Codex CLI, Cursor, Pi, OpenCode) and a 7-tool local MCP server—you can use verification standalone or together with handoffs.
+
+MIT-licensed and open source—if you run the 60-second demo and find an edge case that slips past the gate, I'd love an issue or counterexample:
+- GitHub: https://github.com/cheah505-cyber/AgentCarry
+- npm: `@agentcarry/cli` (`v1.6.8`)

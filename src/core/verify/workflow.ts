@@ -473,28 +473,54 @@ export interface CancelScopedTaskOptions extends ScopedCommandBaseOptions {
   readonly expectedRevision?: number;
 }
 
+function resolveReplayBeforeRevision(
+  store: AgentCarryStore,
+  projectId: string,
+  scopeId: string,
+  taskId: string,
+  eventType: string,
+  idempotencyKey: string | undefined,
+): number | undefined {
+  if (idempotencyKey === undefined) {
+    return undefined;
+  }
+  const prior = store
+    .listScopeAuditEvents(projectId, scopeId, taskId)
+    .find((event) => event.eventType === eventType && event.idempotencyKey === idempotencyKey);
+  if (!prior?.beforeJson) {
+    return undefined;
+  }
+  try {
+    const before = JSON.parse(prior.beforeJson) as { revision?: unknown } | null;
+    if (before && typeof before.revision === "number") {
+      return before.revision;
+    }
+  } catch {
+    // Corrupt historical beforeJson falls back to current revision so store validation handles it safely.
+  }
+  return undefined;
+}
+
 export function cancelScopedTask(options: CancelScopedTaskOptions): MutationResult<TaskRecord> & { readonly scope: BoundScopeResolution } {
   const bound = resolveWorkflowBoundScope(options);
   const { db, store } = openWritableStore(bound);
   try {
     const existing = store.getTask(bound.projectId, bound.scopeId, options.taskId);
     if (!existing) throw new EntityNotFoundError("task", options.taskId);
-    let expectedRevision = options.expectedRevision;
-    if (expectedRevision === undefined && options.idempotencyKey !== undefined) {
-      const prior = store.listScopeAuditEvents(bound.projectId, bound.scopeId, options.taskId)
-        .find((event) => event.eventType === "task.cancelled" && event.idempotencyKey === options.idempotencyKey);
-      if (prior?.beforeJson) {
-        try {
-          const before = JSON.parse(prior.beforeJson) as { revision?: unknown } | null;
-          if (before && typeof before.revision === "number") expectedRevision = before.revision;
-        } catch {
-          // Corrupt historical beforeJson falls back to current revision so store validation handles it safely.
-        }
-      }
-    }
+    const replayExpectedRevision =
+      options.expectedRevision === undefined
+        ? resolveReplayBeforeRevision(
+            store,
+            bound.projectId,
+            bound.scopeId,
+            options.taskId,
+            "task.cancelled",
+            options.idempotencyKey,
+          )
+        : undefined;
     const result = store.cancelTask({
       projectId: bound.projectId, scopeId: bound.scopeId, taskId: options.taskId,
-      expectedRevision: expectedRevision ?? existing.revision, reason: options.reason,
+      expectedRevision: options.expectedRevision ?? replayExpectedRevision ?? existing.revision, reason: options.reason,
       actor: options.actor ?? defaultCliActor("cli:task:cancel"),
       ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
     });
@@ -628,11 +654,22 @@ export function claimScopedTask(
     if (!existing) {
       throw new EntityNotFoundError("task", options.taskId);
     }
+    const replayExpectedRevision =
+      options.expectedRevision === undefined
+        ? resolveReplayBeforeRevision(
+            store,
+            bound.projectId,
+            bound.scopeId,
+            options.taskId,
+            "task.claimed",
+            options.idempotencyKey,
+          )
+        : undefined;
     result = store.claimTask({
       projectId: bound.projectId,
       scopeId: bound.scopeId,
       taskId: options.taskId,
-      expectedRevision: options.expectedRevision ?? existing.revision,
+      expectedRevision: options.expectedRevision ?? replayExpectedRevision ?? existing.revision,
       actor,
       ...(options.idempotencyKey !== undefined ? { idempotencyKey: options.idempotencyKey } : {}),
     });
@@ -672,7 +709,19 @@ export function suspendScopedTask(
     if (!existing) {
       throw new EntityNotFoundError("task", options.taskId);
     }
-    if (existing.status !== "ready" && existing.status !== "in_progress") {
+    const priorReplayRevision = resolveReplayBeforeRevision(
+      store,
+      bound.projectId,
+      bound.scopeId,
+      options.taskId,
+      "task.updated",
+      options.idempotencyKey,
+    );
+    if (
+      priorReplayRevision === undefined &&
+      existing.status !== "ready" &&
+      existing.status !== "in_progress"
+    ) {
       throw new StoreError(
         "INVALID_STATUS_TRANSITION",
         `Task ${existing.taskId} cannot be suspended from status "${existing.status}"`,
@@ -682,7 +731,7 @@ export function suspendScopedTask(
       projectId: bound.projectId,
       scopeId: bound.scopeId,
       taskId: options.taskId,
-      expectedRevision: options.expectedRevision ?? existing.revision,
+      expectedRevision: options.expectedRevision ?? priorReplayRevision ?? existing.revision,
       status: "suspended",
       resumeTrigger: options.resumeTrigger ?? null,
       actor: options.actor ?? defaultCliActor("cli:task:suspend"),
@@ -709,7 +758,15 @@ export function resumeScopedTask(
     if (!existing) {
       throw new EntityNotFoundError("task", options.taskId);
     }
-    if (existing.status !== "suspended") {
+    const priorReplayRevision = resolveReplayBeforeRevision(
+      store,
+      bound.projectId,
+      bound.scopeId,
+      options.taskId,
+      "task.updated",
+      options.idempotencyKey,
+    );
+    if (priorReplayRevision === undefined && existing.status !== "suspended") {
       throw new StoreError(
         "INVALID_STATUS_TRANSITION",
         `Task ${existing.taskId} can only be resumed from status "suspended" (current="${existing.status}")`,
@@ -719,7 +776,7 @@ export function resumeScopedTask(
       projectId: bound.projectId,
       scopeId: bound.scopeId,
       taskId: options.taskId,
-      expectedRevision: options.expectedRevision ?? existing.revision,
+      expectedRevision: options.expectedRevision ?? priorReplayRevision ?? existing.revision,
       status: "ready",
       resumeTrigger: null,
       actor: options.actor ?? defaultCliActor("cli:task:resume"),
@@ -1116,28 +1173,19 @@ export function setScopedTaskPolicy(
     if (!existing) {
       throw new EntityNotFoundError("task", options.taskId);
     }
-    let expectedRevision = options.expectedRevision;
-    if (expectedRevision === undefined && options.idempotencyKey !== undefined) {
-      const prior = store
-        .listScopeAuditEvents(bound.projectId, bound.scopeId, options.taskId)
-        .find(
-          (event) =>
-            event.eventType === "task.acceptance_policy_updated" &&
-            event.idempotencyKey === options.idempotencyKey,
-        );
-      if (prior?.beforeJson) {
-        try {
-          const before = JSON.parse(prior.beforeJson) as { revision?: unknown } | null;
-          if (before && typeof before.revision === "number") {
-            expectedRevision = before.revision;
-          }
-        } catch {
-          // Fall back to approvalRevision / current revision so store validation handles it safely.
-        }
-      }
-    }
+    const replayExpectedRevision =
+      options.expectedRevision === undefined
+        ? resolveReplayBeforeRevision(
+            store,
+            bound.projectId,
+            bound.scopeId,
+            options.taskId,
+            "task.acceptance_policy_updated",
+            options.idempotencyKey,
+          )
+        : undefined;
     const effectiveExpectedRevision =
-      expectedRevision ?? options.approvalRevision ?? existing.revision;
+      options.expectedRevision ?? replayExpectedRevision ?? options.approvalRevision ?? existing.revision;
     const actor = options.actor ?? defaultCliActor("cli:task:set-policy");
     const explicitBaselineGitHeadSha =
       options.baselineGitHeadSha !== undefined
@@ -1216,7 +1264,19 @@ export function completeScopedTask(
       throw new EntityNotFoundError("task", options.taskId);
     }
     const actor = options.actor ?? defaultCliActor("cli:task:done");
-    const targetExpectedRevision = options.expectedRevision ?? existing.revision;
+    const replayExpectedRevision =
+      options.expectedRevision === undefined
+        ? resolveReplayBeforeRevision(
+            store,
+            bound.projectId,
+            bound.scopeId,
+            existing.taskId,
+            "task.completed",
+            options.idempotencyKey,
+          )
+        : undefined;
+    const targetExpectedRevision =
+      options.expectedRevision ?? replayExpectedRevision ?? existing.revision;
 
     if (!existing.acceptanceCommand) {
       if (options.expectedRevision !== undefined && options.expectedRevision !== existing.revision) {

@@ -117,6 +117,29 @@ Linux x86_64、Node 26.13.1、Git 2.56.1；主干基线 `c48417f`。在 [test/po
 - **诚实边界（不代替真实模型行为）**：本离线夹具仅证明“策略交付边界与受控执行入口拒绝越权”，**不证明某款具体 LLM 收到完整交付后一定会读完并做出正确选择**；真模型行为对照留待按需独立审批预算后再测，暂不新造投影引擎或版本依赖图。
 - **复跑命令**：`npm run typecheck && node --test test/policy-consistency-offline.test.ts`。
 
+## 第四批实施记录：`RELIABILITY-RACE-01`（R13、R27–R32、R34–R35，2027-01-02 实测）
+
+Linux x86_64、Node 26.13.1、Git 2.56.1；主干基线 `d75631f`。配合既有 [test/v169-safety-hygiene.test.ts](../test/v169-safety-hygiene.test.ts)（同键双进程并发 `verify` 原子占位、`SIGKILL` 崩溃孤儿 fail-closed、跨键重叠 `task.verify_aborted` 配对），本次排查并补齐了工作流层幂等重放根因缺口，并在 [test/reliability-race-baseline.test.ts](../test/reliability-race-baseline.test.ts) 固化 6 组并发、交错、故障注入与外部副作用对账基线（零 Schema 变更、零 `staticPrefixSha256` 漂移）：
+
+- **根因修补（未覆盖写路径幂等重放，`src/core/verify/workflow.ts`）**：
+  - 审计发现 `cancelScopedTask` 与 `setScopedTaskPolicy` 已在调用方省略 `--expected-revision` 时按 `idempotencyKey` 反查历史 `before.revision`，但 `claimScopedTask`、`suspendScopedTask`、`resumeScopedTask` 与 `completeScopedTask` 仍直接取当前 `existing.revision`（且 `suspend`/`resume` 在进事务查重放前先抛 `INVALID_STATUS_TRANSITION`），导致丢响应后原命令带同键重试误报 `IdempotencyConflictError` 或状态错误。
+  - 已抽取共享只读辅助 `resolveReplayBeforeRevision`，统一 6 条作用域任务写路径的无 `--expected-revision` 同键重放：显式传入 `expectedRevision`、换 actor、换参数或 `done` 后工作树变更仍严格按指纹拒绝（fail-closed），绝不把历史重放回执冒充当前变化状态。
+- **R27 双客户端并发认领与顺序转交**：真实双 CLI 进程以同 `expectedRevision=1` 并发 `ac task claim` 严格仅 1 胜 1 败（`audit_events` 仅 1 条 `task.claimed`，无互斥双持有人）；胜方不带 `--expected-revision` 同键重放返回 `replayed=true` 且 0 新增事件；异主体盗用同键拒签；`suspend`（含同键重放）→ `resume`（含同键重放）→ 第二主体 `claim` 顺序转交清晰可核。
+- **R28 验收读前/读后/关闭前进程屏障**：验收脚本读到 `"good"` 后经文件屏障挂起，并发写入改为 `"bad"` 再放行，脚本虽退出 0 但 `ac verify` 检测运行期漂移硬拦截且 `done` 拒关；验收通过后、关闭前并发改写亦触发 `VERIFICATION_EVIDENCE_STALE` 拒关；恢复后重验可正常关闭。
+- **R29 审批撤销与策略更新交错**：审批票据被 `reject` 后不可再以原短码/哈希批准；`verify` 在途期间人类调用 `setScopedTaskPolicy` 升级策略，在途 `verify` 落库报 `Stale revision` 并记录 `task.verify_aborted`，`done` 拒关；`verify` 通过后策略再变更，`done` 同样拒关，须在新策略下重验方可通过。
+- **R30 验后换树/换暂存区索引/换声明产物与 `done` 重放边界**：验证通过后即使工作树字节与 `HEAD` 一致、仅通过 `git add` 替换 Git 暂存区索引（index），或仅改 1 字节已声明忽略产物 `out/artifact.txt`，`done` 均拒关；相同对象对照可顺利关闭并同键重放，但关闭后再改工作树重放同一 `done` 键确定性报 `IdempotencyConflictError`（绝不把旧完成回执签给新树）。
+- **R31 & R32 事务中断、`SQLITE_BUSY` 忙锁与只读故障注入**：事务内注入异常完整回滚（0 半提交、0 孤立审计事件）；另一连接持有 `BEGIN IMMEDIATE` 写锁时写入确定性报忙锁且 0 伪成功，释锁后恢复正常；POSIX 非 root 下将数据库置 `0o444` 时写入失败关闭，只读 `ac doctor` 与 `listScopedTasks` 仍正常可用，恢复数据库及 `-wal`/`-shm` 权限后正常写入恢复。
+- **R13 / R34 / R35 合成外部副作用服务（丢响应 vs 未到达与重连对账）**：本地测试用 HTTP 计数器服务（不进入产品依赖）核对服务侧真实执行次数——预检失败（未到达）`serviceHits=0`；已执行（`serviceHits=1`）后客户端 `SIGKILL` 模拟丢响应，同键重试确定性 fail-closed 且 `serviceHits` 保持 `1`（绝不盲重跑制造重复副作用），`done` 亦拒关；操作者对账后以新键显式重验（`serviceHits=2`）及后续同键重放（仍为 `2`）方可正常结单。
+- **第 04 批（评审 C）追踪回填**：
+
+| 来源键 | R 编号 / 归口 | 现有实现 | 裁决 | 理由、实测证据与剩余风险 |
+| --- | --- | --- | --- | --- |
+| `CS:165` | R27 / R31 / R32 | 全作用域任务写路径均带 `expectedRevision`、可选 `idempotencyKey`、SQLite `BEGIN IMMEDIATE` 事务与原子占位 | 采纳/已修补 | 本批补齐 `claim`/`suspend`/`resume`/`done` 无显式 `--expected-revision` 同键重放缺口，不强迫旧调用新增必填字段；剩余风险：SQLite 事务无法锁住外部进程文件或远端服务（见 R28/R34 诚实边界）。 |
+| `CK:171` | R28 / R29 / R30 | `completeTask` 在 `BEGIN IMMEDIATE` 事务内复核修订号、未决 `verify_claimed` 生命周期、树/索引/声明产物摘要与命令策略摘要 | 已有/实证 | [test/reliability-race-baseline.test.ts](../test/reliability-race-baseline.test.ts) 覆盖读后并发改写、在途撤权/换策略、换索引与换声明产物；剩余风险：快照计算在事务外执行，不宣称 OS 级文件锁或全程隔离。 |
+| `CM:210–212` | R13 / R34 / R35 | 重放返回明确 `replayed: true`；`completeTask` 指纹绑定实时 `contentTreeDigest`；崩溃孤儿保留 `task.verify_claimed` 未决态，不盲重跑 | 采纳/实证 | 实测 `done` 后换树同键重放被拒、丢响应后同键重试 `serviceHits` 严格为 1 且需新键显式对账；剩余风险：AC 不连接真实外部业务系统，跨系统对账仍需调用方/人工核实外部状态后决定是否换新键重跑。 |
+
+- **复跑命令**：`npm run typecheck && node --test test/reliability-race-baseline.test.ts test/v169-safety-hygiene.test.ts`。
+
 ## 追踪、分工与停线
 
 - 实施者按批次认领，复核者用独立预期检查；项目负责人决定批准、兼容断点、成本和发布。交叉复核表中的 `卡+来源:原文行` 是建议追踪键；同一行多项加子号，跨批保留原键。A→02/03，B→01，C→04，D→06，E→05/07，F→07，G→08；涉及多个批次的由主责汇总，不按票数删项。
